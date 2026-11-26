@@ -1,0 +1,861 @@
+package com.ovsplay.app.ui.screens.player
+
+import android.text.format.Formatter
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.QueueMusic
+import androidx.compose.material.icons.automirrored.rounded.VolumeOff
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.BluetoothAudio
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
+import androidx.compose.material.icons.rounded.Repeat
+import androidx.compose.material.icons.rounded.RepeatOne
+import androidx.compose.material.icons.rounded.Shuffle
+import androidx.compose.material.icons.rounded.SkipNext
+import androidx.compose.material.icons.rounded.SkipPrevious
+import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material3.Button
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.ovsplay.app.core.preferences.AudioChannelMode
+import com.ovsplay.app.core.preferences.SoundProfilePreset
+import com.ovsplay.app.core.preferences.SoundSettings
+import com.ovsplay.app.playback.engine.PlaybackStatus
+import com.ovsplay.app.playback.repository.RepeatMode
+import com.ovsplay.app.playback.repository.SleepTimerOption
+import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.roundToInt
+
+private val AUDIO_SURFACE_CARD = Color(0xFF121212)
+private val AUDIO_BORDER_SUBTLE = Color(0xFF242424)
+private val AUDIO_TEXT_SECONDARY = Color(0xFFA0A0A0)
+private val AUDIO_SPEED_OPTIONS = listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+fun AudioPlayerScreen(
+    uiState: PlayerUiState,
+    onPlayPauseClicked: () -> Unit,
+    onSeekTo: (Long) -> Unit,
+    onScrubTo: (Long) -> Unit,
+    onPreviousClicked: () -> Unit,
+    onNextClicked: () -> Unit,
+    onToggleShuffle: () -> Unit,
+    onCycleRepeatMode: () -> Unit,
+    onSpeedSelected: (Float) -> Unit,
+    onToggleMute: () -> Unit,
+    onSoftwareVolumeBoostChanged: (Int) -> Unit,
+    onSleepTimerSelected: (SleepTimerOption) -> Unit,
+    onCustomSleepTimerSelected: (Int) -> Unit,
+    onBluetoothAutoSyncToggled: (Boolean) -> Unit,
+    onBluetoothDelayChanged: (Long) -> Unit,
+    onSoundProfileSelected: (SoundProfilePreset) -> Unit,
+    onAudioChannelModeSelected: (AudioChannelMode) -> Unit,
+    onSoundEqualizerBandChanged: (Int, Float) -> Unit,
+    onSoundPreampChanged: (Float) -> Unit,
+    onResetSoundSettings: () -> Unit,
+    onPlayQueueIndex: (Int) -> Unit,
+    onMinimize: () -> Unit
+) {
+    val context = LocalContext.current
+    val media = uiState.media
+    val engineState = uiState.engineState
+    val isPlaying = engineState.status == PlaybackStatus.PLAYING
+
+    var showQueueSheet by remember { mutableStateOf(false) }
+    var showMoreSheet by remember { mutableStateOf(false) }
+    var showSpeedStrip by remember { mutableStateOf(false) }
+    var isScrubbing by remember { mutableStateOf(false) }
+    var scrubValue by remember { mutableFloatStateOf(0f) }
+    var customTimerMinutes by remember(uiState.sleepTimerState.customMinutes) {
+        mutableIntStateOf(uiState.sleepTimerState.customMinutes)
+    }
+
+    BackHandler {
+        when {
+            showQueueSheet -> showQueueSheet = false
+            showMoreSheet -> showMoreSheet = false
+            else -> onMinimize()
+        }
+    }
+
+    val durationMs = engineState.durationMs.takeIf { it > 0L } ?: (media?.durationMs ?: 0L)
+    val safeDuration = durationMs.coerceAtLeast(1L)
+    val sliderFraction = if (isScrubbing) {
+        scrubValue
+    } else {
+        (engineState.positionMs.toFloat() / safeDuration.toFloat()).coerceIn(0f, 1f)
+    }
+    val displayedPositionMs = if (isScrubbing) {
+        (scrubValue * safeDuration).toLong()
+    } else {
+        engineState.positionMs
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black)
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .padding(horizontal = 20.dp, vertical = 10.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        // Clean Top Bar: Minimize (v), "Now Playing", More (:)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            IconButton(onClick = onMinimize) {
+                Icon(
+                    imageVector = Icons.Rounded.KeyboardArrowDown,
+                    contentDescription = "Minimize audio player",
+                    tint = Color.White,
+                    modifier = Modifier.size(30.dp)
+                )
+            }
+
+            Text(
+                text = "Now Playing",
+                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                color = Color.White
+            )
+
+            IconButton(onClick = { showMoreSheet = true }) {
+                Icon(
+                    imageVector = Icons.Rounded.MoreVert,
+                    contentDescription = "Audio options",
+                    tint = Color.White
+                )
+            }
+        }
+
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            uiState.sleepTimerState.remainingMs?.let { rem ->
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+                ) {
+                    Text(
+                        text = "Sleep in ${formatAudioTime(rem)}",
+                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                    )
+                }
+            }
+            uiState.bluetoothSyncBannerMs?.let { btDelay ->
+                Surface(shape = RoundedCornerShape(999.dp), color = AUDIO_SURFACE_CARD) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.BluetoothAudio,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(13.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = "BT Sync ${if (btDelay >= 0) "+${btDelay}ms" else "${btDelay}ms"}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = AUDIO_TEXT_SECONDARY
+                        )
+                    }
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.weight(0.55f))
+
+        // Large rounded (24.dp) dark #121212 album-art / audio-wave card
+        Surface(
+            modifier = Modifier.size(228.dp),
+            shape = RoundedCornerShape(24.dp),
+            color = AUDIO_SURFACE_CARD,
+            border = BorderStroke(
+                1.dp,
+                MaterialTheme.colorScheme.primary.copy(alpha = if (isPlaying) 0.45f else 0.18f)
+            )
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.radialGradient(
+                            colors = listOf(
+                                MaterialTheme.colorScheme.primary.copy(alpha = 0.22f),
+                                Color.Transparent
+                            )
+                        )
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.GraphicEq,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(96.dp)
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(26.dp))
+
+        // Crisp 2-line song title + artist/folder subtitle
+        Text(
+            text = media?.title ?: "No Audio Selected",
+            style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
+            color = Color.White,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            textAlign = TextAlign.Center
+        )
+        Spacer(modifier = Modifier.height(6.dp))
+        val sub = listOfNotNull(media?.artist, media?.sourceInfo?.bucketDisplayName).joinToString(" • ")
+        Text(
+            text = sub.ifBlank { media?.sourceInfo?.displayLocation ?: "Local Audio" },
+            style = MaterialTheme.typography.bodyMedium,
+            color = AUDIO_TEXT_SECONDARY,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            textAlign = TextAlign.Center
+        )
+
+        Spacer(modifier = Modifier.weight(0.45f))
+
+        // Smooth Seekbar + Elapsed / Total Timestamps
+        Slider(
+            value = sliderFraction,
+            enabled = durationMs > 0L && engineState.isSeekable,
+            onValueChange = { fraction ->
+                if (!isScrubbing) isScrubbing = true
+                scrubValue = fraction
+                onScrubTo((fraction * safeDuration).toLong())
+            },
+            onValueChangeFinished = {
+                val target = (scrubValue * safeDuration).toLong()
+                isScrubbing = false
+                onSeekTo(target)
+            },
+            modifier = Modifier.fillMaxWidth(),
+            colors = SliderDefaults.colors(
+                thumbColor = Color.White,
+                activeTrackColor = MaterialTheme.colorScheme.primary,
+                inactiveTrackColor = Color.White.copy(alpha = 0.20f)
+            )
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = formatAudioTime(displayedPositionMs),
+                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                color = Color.White
+            )
+            Text(
+                text = formatAudioTime(durationMs),
+                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                color = AUDIO_TEXT_SECONDARY
+            )
+        }
+
+        Spacer(modifier = Modifier.height(16.dp))
+
+        // Primary Transport Row: Shuffle, Previous, large Play/Pause, Next, Repeat (Off/All/One)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceEvenly
+        ) {
+            IconButton(onClick = onToggleShuffle) {
+                Icon(
+                    imageVector = Icons.Rounded.Shuffle,
+                    contentDescription = "Shuffle",
+                    tint = if (uiState.shuffleEnabled) MaterialTheme.colorScheme.primary else AUDIO_TEXT_SECONDARY,
+                    modifier = Modifier.size(24.dp)
+                )
+            }
+
+            IconButton(
+                onClick = onPreviousClicked,
+                enabled = uiState.hasPrevious,
+                modifier = Modifier.size(52.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.SkipPrevious,
+                    contentDescription = "Previous track",
+                    tint = if (uiState.hasPrevious) Color.White else AUDIO_TEXT_SECONDARY.copy(alpha = 0.35f),
+                    modifier = Modifier.size(36.dp)
+                )
+            }
+
+            Surface(
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier
+                    .size(72.dp)
+                    .clip(CircleShape)
+                    .clickable(onClick = onPlayPauseClicked)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                        contentDescription = if (isPlaying) "Pause" else "Play",
+                        tint = Color.Black,
+                        modifier = Modifier.size(38.dp)
+                    )
+                }
+            }
+
+            IconButton(
+                onClick = onNextClicked,
+                enabled = uiState.hasNext,
+                modifier = Modifier.size(52.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.SkipNext,
+                    contentDescription = "Next track",
+                    tint = if (uiState.hasNext) Color.White else AUDIO_TEXT_SECONDARY.copy(alpha = 0.35f),
+                    modifier = Modifier.size(36.dp)
+                )
+            }
+
+            IconButton(onClick = onCycleRepeatMode) {
+                Icon(
+                    imageVector = if (uiState.repeatMode == RepeatMode.ONE) {
+                        Icons.Rounded.RepeatOne
+                    } else {
+                        Icons.Rounded.Repeat
+                    },
+                    contentDescription = "Repeat mode",
+                    tint = if (uiState.repeatMode != RepeatMode.OFF) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        AUDIO_TEXT_SECONDARY
+                    },
+                    modifier = Modifier.size(24.dp)
+                )
+            }
+        }
+
+        if (showSpeedStrip) {
+            Spacer(modifier = Modifier.height(10.dp))
+            Surface(shape = RoundedCornerShape(20.dp), color = AUDIO_SURFACE_CARD) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    AUDIO_SPEED_OPTIONS.forEach { spd ->
+                        val selected = abs(engineState.speed - spd) < 0.01f
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.22f) else Color.Transparent,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable {
+                                    onSpeedSelected(spd)
+                                    showSpeedStrip = false
+                                }
+                        ) {
+                            Text(
+                                text = formatAudioSpeed(spd),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (selected) MaterialTheme.colorScheme.primary else Color.White,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(18.dp))
+
+        // Bottom Utility Pills: Speed, Mute, Sound & EQ, Queue
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            AudioUtilityPill(
+                icon = Icons.Rounded.Speed,
+                label = formatAudioSpeed(engineState.speed),
+                active = abs(engineState.speed - 1.0f) > 0.01f,
+                onClick = { showSpeedStrip = !showSpeedStrip },
+                modifier = Modifier.weight(1f)
+            )
+            AudioUtilityPill(
+                icon = if (engineState.isMuted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
+                label = if (engineState.isMuted) "Muted" else "Mute",
+                active = engineState.isMuted,
+                onClick = onToggleMute,
+                modifier = Modifier.weight(1f)
+            )
+            AudioUtilityPill(
+                icon = Icons.Rounded.GraphicEq,
+                label = "EQ",
+                active = !uiState.soundSettings.isEqDefault,
+                onClick = { showMoreSheet = true },
+                modifier = Modifier.weight(1f)
+            )
+            AudioUtilityPill(
+                icon = Icons.AutoMirrored.Rounded.QueueMusic,
+                label = "Queue",
+                active = false,
+                onClick = { showQueueSheet = true },
+                modifier = Modifier.weight(1f)
+            )
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
+    }
+
+    if (showQueueSheet && media != null) {
+        ModalBottomSheet(
+            onDismissRequest = { showQueueSheet = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = AUDIO_SURFACE_CARD
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 18.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Playing Queue (${media.queueList.size})",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = Color.White
+                    )
+                    IconButton(onClick = { showQueueSheet = false }) {
+                        Icon(Icons.Rounded.Close, contentDescription = "Close", tint = AUDIO_TEXT_SECONDARY)
+                    }
+                }
+                HorizontalDivider(color = AUDIO_BORDER_SUBTLE)
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 420.dp)
+                ) {
+                    itemsIndexed(media.queueList, key = { idx, item -> "${idx}_${item.id}" }) { index, qItem ->
+                        val isCurrent = index == media.queueIndex
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    onPlayQueueIndex(index)
+                                    showQueueSheet = false
+                                }
+                                .background(
+                                    if (isCurrent) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                                    else Color.Transparent
+                                )
+                                .padding(horizontal = 18.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "${index + 1}",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (isCurrent) MaterialTheme.colorScheme.primary else AUDIO_TEXT_SECONDARY,
+                                modifier = Modifier.width(28.dp)
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = qItem.title,
+                                    style = MaterialTheme.typography.bodyLarge.copy(
+                                        fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal
+                                    ),
+                                    color = if (isCurrent) MaterialTheme.colorScheme.primary else Color.White,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                qItem.artist?.let { art ->
+                                    Text(
+                                        text = art,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = AUDIO_TEXT_SECONDARY,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                            Text(
+                                text = formatAudioTime(qItem.durationMs),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = AUDIO_TEXT_SECONDARY
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showMoreSheet && media != null) {
+        ModalBottomSheet(
+            onDismissRequest = { showMoreSheet = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = AUDIO_SURFACE_CARD
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .heightIn(max = 560.dp)
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 18.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Sleep Timer, 5-Band EQ & Info", style = MaterialTheme.typography.titleLarge, color = Color.White)
+                    IconButton(onClick = { showMoreSheet = false }) {
+                        Icon(Icons.Rounded.Close, contentDescription = "Close", tint = AUDIO_TEXT_SECONDARY)
+                    }
+                }
+                HorizontalDivider(color = AUDIO_BORDER_SUBTLE)
+
+                val boost = engineState.softwareVolumePercent
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Volume Boost", style = MaterialTheme.typography.titleMedium, color = Color.White)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = if (engineState.isMuted) "Muted" else if (boost > 100) "$boost% Boost" else "$boost%",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        TextButton(enabled = boost != 100 || engineState.isMuted, onClick = { onSoftwareVolumeBoostChanged(100) }) {
+                            Text("Reset")
+                        }
+                    }
+                }
+                Slider(
+                    value = boost.toFloat(),
+                    onValueChange = { onSoftwareVolumeBoostChanged(it.roundToInt()) },
+                    valueRange = 100f..200f
+                )
+
+                HorizontalDivider(color = AUDIO_BORDER_SUBTLE)
+
+                val sound = uiState.soundSettings
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("5-Band Equalizer", style = MaterialTheme.typography.titleMedium, color = Color.White)
+                    OutlinedButton(onClick = onResetSoundSettings) { Text("Reset Sound") }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    AudioChannelMode.entries.forEach { ch ->
+                        val selected = sound.channelMode == ch
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.22f) else Color(0xFF1D1D22),
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(999.dp))
+                                .clickable { onAudioChannelModeSelected(ch) }
+                        ) {
+                            Text(
+                                text = ch.label,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                ),
+                                color = if (selected) MaterialTheme.colorScheme.primary else Color.White,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.padding(vertical = 8.dp)
+                            )
+                        }
+                    }
+                }
+
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(
+                        SoundProfilePreset.ORIGINAL,
+                        SoundProfilePreset.CLEAR_VOICE,
+                        SoundProfilePreset.BASS_BOOST,
+                        SoundProfilePreset.CINEMA
+                    ).forEach { profile ->
+                        FilterChip(
+                            selected = sound.profile == profile,
+                            onClick = { onSoundProfileSelected(profile) },
+                            label = { Text(profile.label) }
+                        )
+                    }
+                }
+
+                EqBandSliderRow("Preamp", sound.preampDb, onSoundPreampChanged)
+                SoundSettings.BAND_LABELS.forEachIndexed { idx, bandLabel ->
+                    EqBandSliderRow(
+                        label = bandLabel,
+                        dbValue = sound.bandsDb.getOrElse(idx) { 0f },
+                        onValueChange = { onSoundEqualizerBandChanged(idx, it) }
+                    )
+                }
+
+                HorizontalDivider(color = AUDIO_BORDER_SUBTLE)
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Bluetooth Lip-Sync", style = MaterialTheme.typography.titleMedium, color = Color.White)
+                        Text(
+                            text = if (uiState.bluetoothAutoSyncEnabled) "Offset: ${uiState.bluetoothAudioDelayMs}ms" else "Disabled",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = AUDIO_TEXT_SECONDARY
+                        )
+                    }
+                    Switch(checked = uiState.bluetoothAutoSyncEnabled, onCheckedChange = onBluetoothAutoSyncToggled)
+                }
+                Slider(
+                    value = uiState.bluetoothAudioDelayMs.toFloat(),
+                    onValueChange = { onBluetoothDelayChanged((it / 10f).roundToInt() * 10L) },
+                    valueRange = -500f..500f
+                )
+
+                HorizontalDivider(color = AUDIO_BORDER_SUBTLE)
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Sleep Timer", style = MaterialTheme.typography.titleMedium, color = Color.White)
+                    uiState.sleepTimerState.remainingMs?.let { rem ->
+                        Text(
+                            text = "Sleep in ${formatAudioTime(rem)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(
+                        SleepTimerOption.OFF to "Off",
+                        SleepTimerOption.MIN_15 to "15m",
+                        SleepTimerOption.MIN_30 to "30m",
+                        SleepTimerOption.MIN_45 to "45m",
+                        SleepTimerOption.MIN_60 to "60m",
+                        SleepTimerOption.END_OF_MEDIA to "End"
+                    ).forEach { (opt, label) ->
+                        FilterChip(
+                            selected = uiState.sleepTimerState.option == opt,
+                            onClick = { onSleepTimerSelected(opt) },
+                            label = { Text(label) }
+                        )
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Custom: ${customTimerMinutes}m",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = AUDIO_TEXT_SECONDARY,
+                        modifier = Modifier.width(86.dp)
+                    )
+                    Slider(
+                        value = customTimerMinutes.toFloat(),
+                        onValueChange = { customTimerMinutes = it.roundToInt().coerceIn(1, 180) },
+                        valueRange = 1f..180f,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Button(onClick = { onCustomSleepTimerSelected(customTimerMinutes) }) { Text("Set") }
+                }
+
+                HorizontalDivider(color = AUDIO_BORDER_SUBTLE)
+
+                Text("Track Info", style = MaterialTheme.typography.titleMedium, color = Color.White)
+                Text("File: ${media.displayName}", style = MaterialTheme.typography.bodyMedium, color = AUDIO_TEXT_SECONDARY)
+                Text(
+                    text = "Size: ${Formatter.formatFileSize(context, media.sizeBytes)} • Codec: ${engineState.audioCodec ?: "Audio"}",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = AUDIO_TEXT_SECONDARY
+                )
+                Text("Location: ${media.sourceInfo.displayLocation}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+            }
+        }
+    }
+}
+
+@Composable
+private fun AudioUtilityPill(
+    icon: ImageVector,
+    label: String,
+    active: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier
+            .clip(RoundedCornerShape(16.dp))
+            .clickable(onClick = onClick),
+        shape = RoundedCornerShape(16.dp),
+        color = if (active) MaterialTheme.colorScheme.primary.copy(alpha = 0.18f) else AUDIO_SURFACE_CARD
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = label,
+                tint = if (active) MaterialTheme.colorScheme.primary else Color.White,
+                modifier = Modifier.size(16.dp)
+            )
+            Spacer(modifier = Modifier.width(4.dp))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = if (active) MaterialTheme.colorScheme.primary else Color.White,
+                maxLines = 1,
+                softWrap = false
+            )
+        }
+    }
+}
+
+@Composable
+private fun EqBandSliderRow(
+    label: String,
+    dbValue: Float,
+    onValueChange: (Float) -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = AUDIO_TEXT_SECONDARY,
+            modifier = Modifier.width(56.dp)
+        )
+        Slider(
+            value = dbValue.coerceIn(-12f, 12f),
+            onValueChange = onValueChange,
+            valueRange = -12f..12f,
+            modifier = Modifier.weight(1f)
+        )
+        Text(
+            text = String.format(Locale.US, "%+.0fdB", dbValue),
+            style = MaterialTheme.typography.labelSmall,
+            color = Color.White,
+            textAlign = TextAlign.End,
+            modifier = Modifier.width(44.dp)
+        )
+    }
+}
+
+private fun formatAudioSpeed(speed: Float): String {
+    return if ((speed * 100f).roundToInt() % 10 == 0) {
+        String.format(Locale.US, "%.1fx", speed)
+    } else {
+        String.format(Locale.US, "%.2fx", speed)
+    }
+}
+
+private fun formatAudioTime(ms: Long): String {
+    if (ms <= 0L) return "0:00"
+    val totalSec = ms / 1000L
+    val hours = totalSec / 3600L
+    val minutes = (totalSec % 3600L) / 60L
+    val seconds = totalSec % 60L
+    return if (hours > 0L) {
+        String.format(Locale.US, "%d:%02d:%02d", hours, minutes, seconds)
+    } else {
+        String.format(Locale.US, "%d:%02d", minutes, seconds)
+    }
+}

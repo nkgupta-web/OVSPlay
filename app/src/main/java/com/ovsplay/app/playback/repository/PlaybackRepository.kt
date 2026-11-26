@@ -1,0 +1,852 @@
+package com.ovsplay.app.playback.repository
+
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.media.AudioDeviceCallback
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
+import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import androidx.core.content.ContextCompat
+import com.ovsplay.app.core.preferences.AudioChannelMode
+import com.ovsplay.app.core.preferences.PicturePreset
+import com.ovsplay.app.core.preferences.PictureSettings
+import com.ovsplay.app.core.preferences.SoundProfilePreset
+import com.ovsplay.app.core.preferences.SoundSettings
+import com.ovsplay.app.core.preferences.SubtitleColorPreset
+import com.ovsplay.app.core.preferences.SubtitleSizePreset
+import com.ovsplay.app.core.preferences.UserPreferencesRepository
+import com.ovsplay.app.playback.engine.PlaybackEngine
+import com.ovsplay.app.playback.engine.PlaybackEngineState
+import com.ovsplay.app.playback.engine.PlaybackStatus
+import com.ovsplay.app.playback.model.AspectRatioMode
+import com.ovsplay.app.playback.model.PlaybackMedia
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import org.videolan.libvlc.util.VLCVideoLayout
+
+enum class SleepTimerOption(val label: String, val durationMs: Long?) {
+    OFF("Off", null),
+    MIN_15("15 minutes", 15 * 60_000L),
+    MIN_30("30 minutes", 30 * 60_000L),
+    MIN_45("45 minutes", 45 * 60_000L),
+    MIN_60("60 minutes", 60 * 60_000L),
+    END_OF_MEDIA("End of media", null),
+    CUSTOM("Custom", null)
+}
+
+data class SleepTimerState(
+    val option: SleepTimerOption = SleepTimerOption.OFF,
+    val remainingMs: Long? = null,
+    val customMinutes: Int = 25
+)
+
+data class AbRepeatState(
+    val pointAMs: Long? = null,
+    val pointBMs: Long? = null
+) {
+    val isActive: Boolean
+        get() = pointAMs != null && pointBMs != null && pointBMs > pointAMs
+}
+
+enum class RepeatMode(val label: String) {
+    OFF("Off"),
+    ALL("Repeat All"),
+    ONE("Repeat One")
+}
+
+/**
+ * Coordinates the single PlaybackEngine instance, active media queue,
+ * auto-save / auto-resume persistence, Sleep Timer (with 5s fade-out & custom duration),
+ * Bluetooth Audio Sync & Disconnect Auto-Pause, Equalizer/Channel Sound modes, A-B Repeat,
+ * Shuffle/Repeat, and lifecycle surface re-attachment.
+ */
+class PlaybackRepository(
+    context: Context,
+    private val engine: PlaybackEngine,
+    private val preferencesRepository: UserPreferencesRepository
+) {
+    private val appContext = context.applicationContext
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+
+    private val _currentMedia = MutableStateFlow<PlaybackMedia?>(null)
+    val currentMedia: StateFlow<PlaybackMedia?> = _currentMedia.asStateFlow()
+
+    private val _isMinimized = MutableStateFlow(false)
+    val isMinimized: StateFlow<Boolean> = _isMinimized.asStateFlow()
+
+    private val _pendingResumePromptMs = MutableStateFlow<Long?>(null)
+    val pendingResumePromptMs: StateFlow<Long?> = _pendingResumePromptMs.asStateFlow()
+
+    private val _resumedPastOneMinute = MutableStateFlow(false)
+    val resumedPastOneMinute: StateFlow<Boolean> = _resumedPastOneMinute.asStateFlow()
+
+    private val _sleepTimerState = MutableStateFlow(SleepTimerState())
+    val sleepTimerState: StateFlow<SleepTimerState> = _sleepTimerState.asStateFlow()
+
+    private val _abRepeatState = MutableStateFlow(AbRepeatState())
+    val abRepeatState: StateFlow<AbRepeatState> = _abRepeatState.asStateFlow()
+
+    private val _shuffleEnabled = MutableStateFlow(false)
+    val shuffleEnabled: StateFlow<Boolean> = _shuffleEnabled.asStateFlow()
+
+    private val _repeatMode = MutableStateFlow(RepeatMode.OFF)
+    val repeatMode: StateFlow<RepeatMode> = _repeatMode.asStateFlow()
+
+    private val _isBluetoothConnected = MutableStateFlow(checkBluetoothConnected())
+    val isBluetoothConnected: StateFlow<Boolean> = _isBluetoothConnected.asStateFlow()
+
+    private val _bluetoothSyncBannerMs = MutableStateFlow<Long?>(null)
+    val bluetoothSyncBannerMs: StateFlow<Long?> = _bluetoothSyncBannerMs.asStateFlow()
+
+    private val _messages = MutableSharedFlow<String>(extraBufferCapacity = 8)
+    val messages: SharedFlow<String> = _messages.asSharedFlow()
+
+    val engineState: StateFlow<PlaybackEngineState> = engine.state
+
+    private var lastHandledEndUri: String? = null
+    private var sleepTimerJob: Job? = null
+    private var lastAbJumpTimestampMs: Long = 0L
+    private var manualAudioDelayMs: Long = 0L
+    private var hadExternalHeadset: Boolean = checkExternalHeadsetConnected()
+
+    private val becomingNoisyReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY) {
+                onExternalAudioDisconnected()
+            }
+        }
+    }
+
+    private val audioDeviceCallback = object : AudioDeviceCallback() {
+        override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) {
+            refreshBluetoothRouteState(notifyIfConnected = true)
+        }
+
+        override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>?) {
+            val hadBtBefore = _isBluetoothConnected.value
+            val hadExtBefore = hadExternalHeadset
+            val nowHasExternal = checkExternalHeadsetConnected()
+            val nowHasBt = checkBluetoothConnected()
+            hadExternalHeadset = nowHasExternal
+
+            if (hadExtBefore && !nowHasExternal) {
+                onExternalAudioDisconnected()
+            } else if (hadBtBefore && !nowHasBt) {
+                onBluetoothDisconnected()
+            } else {
+                refreshBluetoothRouteState(notifyIfConnected = false)
+            }
+        }
+    }
+
+    init {
+        registerAudioRoutingCallbacks()
+
+        scope.launch {
+            preferencesRepository.settingsFlow.collectLatest { settings ->
+                applyEffectiveAudioDelayForRoute(
+                    btConnected = _isBluetoothConnected.value,
+                    btAutoSyncEnabled = settings.bluetoothAutoSyncEnabled,
+                    btDelayMs = settings.bluetoothAudioDelayMs,
+                    emitBanner = false
+                )
+            }
+        }
+
+        scope.launch {
+            engine.state.collectLatest { state ->
+                val active = _currentMedia.value ?: return@collectLatest
+                val uriStr = active.uri.toString()
+
+                // Enforce A-B Repeat loop while playing
+                val ab = _abRepeatState.value
+                if (state.status == PlaybackStatus.PLAYING &&
+                    ab.pointAMs != null &&
+                    ab.pointBMs != null &&
+                    ab.pointBMs > ab.pointAMs &&
+                    state.positionMs >= ab.pointBMs
+                ) {
+                    val now = SystemClock.elapsedRealtime()
+                    if (now - lastAbJumpTimestampMs > 500L) {
+                        lastAbJumpTimestampMs = now
+                        engine.seekTo(ab.pointAMs)
+                        return@collectLatest
+                    }
+                }
+
+                if (state.status == PlaybackStatus.PAUSED) {
+                    saveCurrentPosition(uriStr, state.positionMs, state.durationMs)
+                } else if (state.status == PlaybackStatus.ENDED && lastHandledEndUri != uriStr) {
+                    lastHandledEndUri = uriStr
+                    preferencesRepository.saveResumePosition(
+                        uriString = uriStr,
+                        positionMs = state.durationMs,
+                        durationMs = state.durationMs
+                    )
+                    if (_sleepTimerState.value.option == SleepTimerOption.END_OF_MEDIA) {
+                        clearSleepTimer()
+                        _messages.tryEmit("Sleep timer ended playback.")
+                    } else if (_repeatMode.value == RepeatMode.ONE) {
+                        lastHandledEndUri = null
+                        engine.seekTo(0L)
+                        engine.play()
+                    } else if (_shuffleEnabled.value && active.queueList.size > 1) {
+                        val candidates = active.queueList.indices.filter { it != active.queueIndex }
+                        openMedia(active.withSelectedIndex(candidates.random()))
+                    } else if (hasNext()) {
+                        playNext()
+                    } else if (_repeatMode.value == RepeatMode.ALL && active.queueList.isNotEmpty()) {
+                        openMedia(active.withSelectedIndex(0))
+                    }
+                }
+            }
+        }
+    }
+
+    private fun registerAudioRoutingCallbacks() {
+        runCatching {
+            ContextCompat.registerReceiver(
+                appContext,
+                becomingNoisyReceiver,
+                IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY),
+                ContextCompat.RECEIVER_NOT_EXPORTED
+            )
+        }
+        runCatching {
+            audioManager?.registerAudioDeviceCallback(
+                audioDeviceCallback,
+                Handler(Looper.getMainLooper())
+            )
+        }
+    }
+
+    private fun checkBluetoothConnected(): Boolean {
+        val devices = audioManager?.getDevices(AudioManager.GET_DEVICES_OUTPUTS) ?: return false
+        return devices.any { dev ->
+            dev.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
+                dev.type == AudioDeviceInfo.TYPE_BLE_HEADSET ||
+                dev.type == AudioDeviceInfo.TYPE_BLE_SPEAKER ||
+                dev.type == AudioDeviceInfo.TYPE_HEARING_AID ||
+                dev.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO
+        }
+    }
+
+    private fun checkExternalHeadsetConnected(): Boolean {
+        val devices = audioManager?.getDevices(AudioManager.GET_DEVICES_OUTPUTS) ?: return false
+        return devices.any { dev ->
+            dev.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
+                dev.type == AudioDeviceInfo.TYPE_BLE_HEADSET ||
+                dev.type == AudioDeviceInfo.TYPE_BLE_SPEAKER ||
+                dev.type == AudioDeviceInfo.TYPE_HEARING_AID ||
+                dev.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                dev.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+                dev.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
+                dev.type == AudioDeviceInfo.TYPE_USB_HEADSET
+        }
+    }
+
+    private fun refreshBluetoothRouteState(notifyIfConnected: Boolean) {
+        val btNow = checkBluetoothConnected()
+        val extNow = checkExternalHeadsetConnected()
+        val prevBt = _isBluetoothConnected.value
+        _isBluetoothConnected.value = btNow
+        hadExternalHeadset = extNow
+        scope.launch {
+            val settings = preferencesRepository.settingsFlow.first()
+            applyEffectiveAudioDelayForRoute(
+                btConnected = btNow,
+                btAutoSyncEnabled = settings.bluetoothAutoSyncEnabled,
+                btDelayMs = settings.bluetoothAudioDelayMs,
+                emitBanner = notifyIfConnected && !prevBt && btNow
+            )
+        }
+    }
+
+    private fun onExternalAudioDisconnected() {
+        val wasPlaying = engine.state.value.status == PlaybackStatus.PLAYING
+        if (wasPlaying) {
+            pause()
+            _messages.tryEmit("Audio device disconnected • Paused")
+        }
+        onBluetoothDisconnected()
+    }
+
+    private fun onBluetoothDisconnected() {
+        val btNow = checkBluetoothConnected()
+        _isBluetoothConnected.value = btNow
+        if (!btNow) {
+            _bluetoothSyncBannerMs.value = null
+            if (_currentMedia.value != null) {
+                engine.setAudioDelayMs(manualAudioDelayMs)
+            }
+        }
+    }
+
+    private fun applyEffectiveAudioDelayForRoute(
+        btConnected: Boolean,
+        btAutoSyncEnabled: Boolean,
+        btDelayMs: Long,
+        emitBanner: Boolean
+    ) {
+        if (_currentMedia.value == null) {
+            _bluetoothSyncBannerMs.value = if (btConnected && btAutoSyncEnabled) btDelayMs else null
+            return
+        }
+        if (btConnected && btAutoSyncEnabled) {
+            engine.setAudioDelayMs(btDelayMs)
+            _bluetoothSyncBannerMs.value = btDelayMs
+            if (emitBanner) {
+                _messages.tryEmit("Bluetooth Audio Sync: ${formatSignedMs(btDelayMs)}")
+            }
+        } else {
+            _bluetoothSyncBannerMs.value = null
+            engine.setAudioDelayMs(manualAudioDelayMs)
+        }
+    }
+
+    fun hasPrevious(): Boolean {
+        val media = _currentMedia.value ?: return false
+        return media.queueIndex > 0 ||
+            (_repeatMode.value == RepeatMode.ALL && media.queueList.size > 1) ||
+            (_shuffleEnabled.value && media.queueList.size > 1)
+    }
+
+    fun hasNext(): Boolean {
+        val media = _currentMedia.value ?: return false
+        return media.queueIndex < media.queueList.lastIndex ||
+            (_repeatMode.value == RepeatMode.ALL && media.queueList.size > 1) ||
+            (_shuffleEnabled.value && media.queueList.size > 1)
+    }
+
+    fun toggleShuffle() {
+        val next = !_shuffleEnabled.value
+        _shuffleEnabled.value = next
+        _messages.tryEmit(if (next) "Shuffle On" else "Shuffle Off")
+    }
+
+    fun cycleRepeatMode() {
+        val modes = RepeatMode.entries
+        val next = modes[(modes.indexOf(_repeatMode.value) + 1) % modes.size]
+        _repeatMode.value = next
+        _messages.tryEmit("Repeat: ${next.label}")
+    }
+
+    suspend fun playQueueIndex(index: Int) {
+        val media = _currentMedia.value ?: return
+        if (index in media.queueList.indices && index != media.queueIndex) {
+            openMedia(media.withSelectedIndex(index))
+        }
+    }
+
+    fun toggleAudioOnlyMode() {
+        val next = !engine.state.value.isAudioOnlyMode
+        engine.setAudioOnlyMode(next)
+        _messages.tryEmit(if (next) "Audio Only mode enabled" else "Video restored")
+    }
+
+    fun cycleAbRepeat(): String {
+        val cur = _abRepeatState.value
+        return when {
+            cur.pointAMs == null -> {
+                setAbPointA()
+                "Point A set — tap again for B"
+            }
+            cur.pointBMs == null -> {
+                if (setAbPointB()) {
+                    "Looping A ⇄ B"
+                } else {
+                    clearAbRepeat()
+                    "A-B Repeat cleared"
+                }
+            }
+            else -> {
+                clearAbRepeat()
+                "A-B Repeat Off"
+            }
+        }
+    }
+
+    fun setMinimized(minimized: Boolean) {
+        _isMinimized.value = minimized
+    }
+
+    suspend fun openMedia(media: PlaybackMedia) {
+        saveActiveProgress()
+        lastHandledEndUri = null
+        manualAudioDelayMs = 0L
+        clearAbRepeat()
+        if (_currentMedia.value != null && _currentMedia.value?.isAudioOnly != media.isAudioOnly) {
+            _shuffleEnabled.value = false
+            _repeatMode.value = RepeatMode.OFF
+        }
+        _isMinimized.value = false
+        _currentMedia.value = media
+        _pendingResumePromptMs.value = null
+
+        val settings = preferencesRepository.settingsFlow.first()
+        val savedPosition = preferencesRepository.getResumePositionMs(media.uri.toString())
+        val startPos = if (settings.resumePlaybackAutomatically && savedPosition >= 2_000L) {
+            savedPosition
+        } else {
+            0L
+        }
+        _resumedPastOneMinute.value = startPos > 60_000L
+
+        if (!settings.resumePlaybackAutomatically && savedPosition >= 3_000L) {
+            _pendingResumePromptMs.value = savedPosition
+        }
+
+        engine.open(
+            uri = media.uri,
+            mimeType = media.mimeType,
+            knownDurationMs = media.durationMs,
+            directFilePath = media.directFilePath,
+            startPositionMs = startPos,
+            initialSpeed = settings.defaultPlaybackSpeed,
+            initialAspectRatio = settings.lastAspectRatio,
+            initialPictureSettings = settings.pictureSettings,
+            initialSoundSettings = settings.soundSettings,
+            subtitlesEnabled = settings.subtitlesEnabled,
+            subtitleSize = settings.subtitleSize,
+            subtitleColor = settings.subtitleColor
+        )
+
+        val btConnected = checkBluetoothConnected()
+        _isBluetoothConnected.value = btConnected
+        if (btConnected && settings.bluetoothAutoSyncEnabled) {
+            engine.setAudioDelayMs(settings.bluetoothAudioDelayMs)
+            _bluetoothSyncBannerMs.value = settings.bluetoothAudioDelayMs
+        } else {
+            _bluetoothSyncBannerMs.value = null
+        }
+    }
+
+    suspend fun retryCurrent() {
+        val media = _currentMedia.value ?: return
+        val currentPos = engine.state.value.positionMs
+        lastHandledEndUri = null
+        val settings = preferencesRepository.settingsFlow.first()
+        engine.open(
+            uri = media.uri,
+            mimeType = media.mimeType,
+            knownDurationMs = media.durationMs,
+            directFilePath = media.directFilePath,
+            startPositionMs = currentPos,
+            initialSpeed = engine.state.value.speed,
+            initialAspectRatio = engine.state.value.aspectRatioMode,
+            initialPictureSettings = engine.state.value.pictureSettings,
+            initialSoundSettings = engine.state.value.soundSettings,
+            subtitlesEnabled = settings.subtitlesEnabled,
+            subtitleSize = settings.subtitleSize,
+            subtitleColor = settings.subtitleColor
+        )
+    }
+
+    fun acceptResumePrompt() {
+        val target = _pendingResumePromptMs.value ?: return
+        _pendingResumePromptMs.value = null
+        engine.seekTo(target)
+    }
+
+    fun dismissResumePrompt() {
+        _pendingResumePromptMs.value = null
+    }
+
+    fun resumeFromBeginning() {
+        _pendingResumePromptMs.value = null
+        _resumedPastOneMinute.value = false
+        engine.seekTo(0L)
+        engine.play()
+    }
+
+    suspend fun playNext() {
+        val media = _currentMedia.value ?: return
+        when {
+            _shuffleEnabled.value && media.queueList.size > 1 -> {
+                val candidates = media.queueList.indices.filter { it != media.queueIndex }
+                openMedia(media.withSelectedIndex(candidates.random()))
+            }
+            media.queueIndex < media.queueList.lastIndex -> {
+                openMedia(media.withSelectedIndex(media.queueIndex + 1))
+            }
+            _repeatMode.value == RepeatMode.ALL && media.queueList.isNotEmpty() -> {
+                openMedia(media.withSelectedIndex(0))
+            }
+        }
+    }
+
+    suspend fun playPrevious() {
+        val media = _currentMedia.value ?: return
+        when {
+            media.queueIndex > 0 -> {
+                openMedia(media.withSelectedIndex(media.queueIndex - 1))
+            }
+            _repeatMode.value == RepeatMode.ALL && media.queueList.isNotEmpty() -> {
+                openMedia(media.withSelectedIndex(media.queueList.lastIndex))
+            }
+        }
+    }
+
+    fun play() = engine.play()
+
+    fun pause() {
+        engine.pause()
+        scope.launch { saveActiveProgress() }
+    }
+
+    fun togglePlayPause() {
+        val wasPlaying = engine.state.value.status == PlaybackStatus.PLAYING
+        engine.togglePlayPause()
+        if (wasPlaying) {
+            scope.launch { saveActiveProgress() }
+        }
+    }
+
+    fun seekTo(positionMs: Long) {
+        _pendingResumePromptMs.value = null
+        engine.seekTo(positionMs)
+    }
+
+    fun scrubTo(positionMs: Long) {
+        _pendingResumePromptMs.value = null
+        engine.scrubTo(positionMs)
+    }
+
+    fun setSpeed(speed: Float) {
+        engine.setSpeed(speed)
+    }
+
+    fun setSoftwareVolumeBoost(percent: Int) {
+        engine.setSoftwareVolumeBoost(percent)
+    }
+
+    fun toggleMute() {
+        engine.toggleMute()
+    }
+
+    fun setAspectRatio(mode: AspectRatioMode) {
+        engine.setAspectRatio(mode)
+        scope.launch {
+            preferencesRepository.updateAspectRatioMode(mode)
+        }
+    }
+
+    fun setPicturePreset(preset: PicturePreset) {
+        val settings = PictureSettings(
+            preset = preset,
+            contrast = preset.contrast,
+            brightness = preset.brightness,
+            saturation = preset.saturation,
+            gamma = preset.gamma
+        )
+        engine.setPictureSettings(settings)
+        scope.launch {
+            preferencesRepository.updatePictureSettings(settings)
+        }
+    }
+
+    fun setPictureAdjustments(contrast: Float, brightness: Float, saturation: Float) {
+        val currentGamma = engine.state.value.pictureSettings.gamma
+        val settings = PictureSettings(
+            preset = PicturePreset.CUSTOM,
+            contrast = contrast.coerceIn(0.5f, 1.8f),
+            brightness = brightness.coerceIn(-0.4f, 0.4f),
+            saturation = saturation.coerceIn(0.0f, 2.0f),
+            gamma = currentGamma
+        )
+        engine.setPictureSettings(settings)
+        scope.launch {
+            preferencesRepository.updatePictureSettings(settings)
+        }
+    }
+
+    fun setSoundProfile(preset: SoundProfilePreset) {
+        val cur = engine.state.value.soundSettings
+        val next = cur.copy(
+            profile = preset,
+            preampDb = preset.preampDb,
+            bandsDb = preset.bandsDb
+        )
+        engine.setSoundSettings(next)
+        scope.launch { preferencesRepository.updateSoundSettings(next) }
+    }
+
+    fun setAudioChannelMode(channelMode: AudioChannelMode) {
+        val cur = engine.state.value.soundSettings
+        val next = cur.copy(channelMode = channelMode)
+        engine.setSoundSettings(next)
+        scope.launch { preferencesRepository.updateSoundSettings(next) }
+    }
+
+    fun setSoundEqualizerBand(bandIndex: Int, gainDb: Float) {
+        val cur = engine.state.value.soundSettings
+        if (bandIndex !in cur.bandsDb.indices) return
+        val updatedBands = cur.bandsDb.toMutableList().apply {
+            this[bandIndex] = gainDb.coerceIn(-12f, 12f)
+        }
+        val next = cur.copy(
+            profile = SoundProfilePreset.CUSTOM,
+            bandsDb = updatedBands
+        )
+        engine.setSoundSettings(next)
+        scope.launch { preferencesRepository.updateSoundSettings(next) }
+    }
+
+    fun setSoundPreamp(preampDb: Float) {
+        val cur = engine.state.value.soundSettings
+        val next = cur.copy(
+            profile = SoundProfilePreset.CUSTOM,
+            preampDb = preampDb.coerceIn(-12f, 12f)
+        )
+        engine.setSoundSettings(next)
+        scope.launch { preferencesRepository.updateSoundSettings(next) }
+    }
+
+    fun resetSoundSettings() {
+        val next = SoundSettings()
+        engine.setSoundSettings(next)
+        scope.launch { preferencesRepository.updateSoundSettings(next) }
+    }
+
+    fun selectAudioTrack(trackId: Int) = engine.selectAudioTrack(trackId)
+
+    fun selectSubtitleTrack(trackId: Int) {
+        engine.selectSubtitleTrack(trackId)
+        scope.launch {
+            preferencesRepository.updateSubtitlesEnabled(trackId >= 0)
+        }
+    }
+
+    fun disableSubtitles() {
+        engine.disableSubtitles()
+        scope.launch {
+            preferencesRepository.updateSubtitlesEnabled(false)
+        }
+    }
+
+    fun setSubtitlesMasterEnabled(enabled: Boolean) {
+        scope.launch {
+            preferencesRepository.updateSubtitlesEnabled(enabled)
+        }
+        if (!enabled) {
+            engine.disableSubtitles()
+        } else {
+            val st = engine.state.value
+            if (st.selectedSubtitleTrackId == null) {
+                val firstTrack = st.subtitleTracks.firstOrNull()
+                if (firstTrack != null) {
+                    engine.selectSubtitleTrack(firstTrack.id)
+                }
+            }
+        }
+    }
+
+    suspend fun addExternalSubtitle(uri: Uri): Boolean {
+        val added = engine.addExternalSubtitle(uri)
+        if (added) {
+            preferencesRepository.updateSubtitlesEnabled(true)
+        }
+        return added
+    }
+
+    fun setAudioDelayMs(delayMs: Long) {
+        manualAudioDelayMs = delayMs.coerceIn(-10_000L, 10_000L)
+        engine.setAudioDelayMs(manualAudioDelayMs)
+    }
+
+    fun setSubtitleDelayMs(delayMs: Long) = engine.setSubtitleDelayMs(delayMs)
+
+    suspend fun setSubtitleSize(size: SubtitleSizePreset) {
+        preferencesRepository.updateSubtitleSize(size)
+        engine.updateSubtitleStyle(size, engine.state.value.subtitleColor)
+    }
+
+    suspend fun setSubtitleColor(color: SubtitleColorPreset) {
+        preferencesRepository.updateSubtitleColor(color)
+        engine.updateSubtitleStyle(engine.state.value.subtitleSize, color)
+    }
+
+    suspend fun captureScreenshot(): Result<String> = engine.captureScreenshot()
+
+    fun setSleepTimer(option: SleepTimerOption) {
+        sleepTimerJob?.cancel()
+        sleepTimerJob = null
+        engine.setAudioFadeFraction(1.0f)
+
+        if (option == SleepTimerOption.OFF) {
+            _sleepTimerState.value = SleepTimerState(customMinutes = _sleepTimerState.value.customMinutes)
+            return
+        }
+
+        if (option == SleepTimerOption.END_OF_MEDIA) {
+            _sleepTimerState.value = SleepTimerState(
+                option = option,
+                remainingMs = null,
+                customMinutes = _sleepTimerState.value.customMinutes
+            )
+            return
+        }
+
+        val totalMs = option.durationMs ?: return
+        startCountdownSleepTimer(option = option, totalMs = totalMs)
+    }
+
+    fun setCustomSleepTimer(minutes: Int) {
+        val clampedMin = minutes.coerceIn(1, 180)
+        sleepTimerJob?.cancel()
+        sleepTimerJob = null
+        engine.setAudioFadeFraction(1.0f)
+        startCountdownSleepTimer(
+            option = SleepTimerOption.CUSTOM,
+            totalMs = clampedMin * 60_000L,
+            customMinutes = clampedMin
+        )
+    }
+
+    private fun startCountdownSleepTimer(
+        option: SleepTimerOption,
+        totalMs: Long,
+        customMinutes: Int = _sleepTimerState.value.customMinutes
+    ) {
+        _sleepTimerState.value = SleepTimerState(
+            option = option,
+            remainingMs = totalMs,
+            customMinutes = customMinutes
+        )
+        sleepTimerJob = scope.launch {
+            var remaining = totalMs
+            while (remaining > 0L) {
+                delay(1_000L)
+                remaining = (remaining - 1_000L).coerceAtLeast(0L)
+                if (remaining in 1L..5_000L) {
+                    engine.setAudioFadeFraction(remaining / 5_000f)
+                }
+                _sleepTimerState.update { it.copy(remainingMs = remaining) }
+            }
+            pause()
+            clearSleepTimer()
+            _messages.tryEmit("Sleep timer paused playback.")
+        }
+    }
+
+    private fun clearSleepTimer() {
+        sleepTimerJob?.cancel()
+        sleepTimerJob = null
+        engine.setAudioFadeFraction(1.0f)
+        _sleepTimerState.value = SleepTimerState(customMinutes = _sleepTimerState.value.customMinutes)
+    }
+
+    fun setAbPointA(): Boolean {
+        val pos = engine.state.value.positionMs.coerceAtLeast(0L)
+        val currentB = _abRepeatState.value.pointBMs
+        _abRepeatState.value = if (currentB != null && currentB <= pos + 500L) {
+            AbRepeatState(pointAMs = pos, pointBMs = null)
+        } else {
+            AbRepeatState(pointAMs = pos, pointBMs = currentB)
+        }
+        return true
+    }
+
+    fun setAbPointB(): Boolean {
+        val pos = engine.state.value.positionMs.coerceAtLeast(0L)
+        val pointA = _abRepeatState.value.pointAMs ?: return false
+        if (pos <= pointA + 500L) return false
+        _abRepeatState.value = AbRepeatState(pointAMs = pointA, pointBMs = pos)
+        return true
+    }
+
+    fun clearAbRepeat() {
+        _abRepeatState.value = AbRepeatState()
+    }
+
+    fun attachVideoLayout(videoLayout: VLCVideoLayout) = engine.attachVideoLayout(videoLayout)
+    fun detachVideoLayout(videoLayout: VLCVideoLayout) = engine.detachVideoLayout(videoLayout)
+
+    fun onForegroundResume() {
+        scope.launch {
+            engine.onForegroundResume()
+        }
+    }
+
+    suspend fun onBackgrounded() {
+        engine.onBackgrounded()
+        saveActiveProgress()
+    }
+
+    suspend fun stopSession() {
+        saveActiveProgress()
+        clearSleepTimer()
+        clearAbRepeat()
+        _isMinimized.value = false
+        _pendingResumePromptMs.value = null
+        _resumedPastOneMinute.value = false
+        _currentMedia.value = null
+        lastHandledEndUri = null
+        manualAudioDelayMs = 0L
+        engine.stop()
+    }
+
+    fun openMediaAsync(media: PlaybackMedia) {
+        scope.launch { openMedia(media) }
+    }
+
+    fun stopSessionAsync() {
+        scope.launch { stopSession() }
+    }
+
+    /**
+     * Immediately stops playback and clears the active session synchronously so
+     * private/locked media leaves zero Mini-Player or background audio on exit.
+     */
+    fun stopAndClearSession() {
+        clearSleepTimer()
+        clearAbRepeat()
+        _isMinimized.value = false
+        _pendingResumePromptMs.value = null
+        _resumedPastOneMinute.value = false
+        _currentMedia.value = null
+        lastHandledEndUri = null
+        manualAudioDelayMs = 0L
+        engine.pause()
+        scope.launch { engine.stop() }
+    }
+
+    fun onBackgroundedAsync() {
+        scope.launch { onBackgrounded() }
+    }
+
+    private suspend fun saveActiveProgress() {
+        val media = _currentMedia.value ?: return
+        val st = engine.state.value
+        saveCurrentPosition(media.uri.toString(), st.positionMs, st.durationMs)
+    }
+
+    private suspend fun saveCurrentPosition(uriString: String, positionMs: Long, durationMs: Long) {
+        preferencesRepository.saveResumePosition(
+            uriString = uriString,
+            positionMs = positionMs,
+            durationMs = durationMs
+        )
+    }
+
+    private fun formatSignedMs(ms: Long): String = if (ms >= 0L) "+${ms}ms" else "${ms}ms"
+}

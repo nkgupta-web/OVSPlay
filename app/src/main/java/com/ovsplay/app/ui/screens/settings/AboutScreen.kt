@@ -1,0 +1,838 @@
+package com.ovsplay.app.ui.screens.settings
+
+import android.content.ClipData
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.widget.Toast
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.Email
+import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.HighQuality
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.SystemUpdate
+import androidx.compose.material.icons.rounded.TouchApp
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.core.content.FileProvider
+import com.ovsplay.app.BuildConfig
+import com.ovsplay.app.R
+import com.ovsplay.app.core.updater.UpdateCheckState
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+
+private val ABOUT_CARD_BG = Color(0xFF121212)
+private val ABOUT_CARD_BORDER = Color(0xFF1F2430)
+private val ABOUT_TEXT_MUTED = Color(0xFFA0A0A8)
+private const val FEEDBACK_EMAIL = "nkapksupport@gmail.com"
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun AboutScreen(
+    updateState: UpdateCheckState,
+    onCheckForUpdates: () -> Unit,
+    onDownloadAndInstall: () -> Unit,
+    onOpenReleaseUrl: (String) -> Unit,
+    onBack: () -> Unit
+) {
+    val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
+    var showUpdateDialog by remember { mutableStateOf(false) }
+    var showLicensesDialog by remember { mutableStateOf(false) }
+    var isPreparingApkShare by remember { mutableStateOf(false) }
+
+    BackHandler(onBack = onBack)
+
+    fun shareInstalledApk() {
+        if (isPreparingApkShare) return
+        isPreparingApkShare = true
+        coroutineScope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val sourceApk = File(context.applicationInfo.sourceDir)
+                    require(sourceApk.exists() && sourceApk.canRead()) {
+                        "Installed APK file is unavailable."
+                    }
+                    val shareDir = File(context.cacheDir, "shared_apk").apply { mkdirs() }
+                    val targetApk = File(shareDir, "OVSPlay_v${BuildConfig.VERSION_NAME}.apk")
+                    sourceApk.copyTo(targetApk, overwrite = true)
+                    FileProvider.getUriForFile(
+                        context,
+                        "${context.packageName}.fileprovider",
+                        targetApk
+                    )
+                }
+            }
+            isPreparingApkShare = false
+            result.onSuccess { apkUri ->
+                val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                    type = "application/vnd.android.package-archive"
+                    putExtra(Intent.EXTRA_STREAM, apkUri)
+                    putExtra(Intent.EXTRA_SUBJECT, "OVSPlay v${BuildConfig.VERSION_NAME}")
+                    clipData = ClipData.newUri(
+                        context.contentResolver,
+                        "OVSPlay_v${BuildConfig.VERSION_NAME}.apk",
+                        apkUri
+                    )
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                runCatching {
+                    context.startActivity(Intent.createChooser(sendIntent, "Share OVSPlay"))
+                }.onFailure {
+                    Toast.makeText(context, "No compatible app found to share APK.", Toast.LENGTH_SHORT).show()
+                }
+            }.onFailure { err ->
+                Toast.makeText(
+                    context,
+                    err.message ?: "Unable to prepare APK for sharing.",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
+    }
+
+    fun sendFeedbackEmail() {
+        val emailBody = buildString {
+            appendLine("App: OVSPlay")
+            appendLine("App Version: ${BuildConfig.VERSION_NAME}")
+            appendLine("Device: ${Build.MANUFACTURER} ${Build.MODEL}")
+            appendLine("Android: ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})")
+            appendLine()
+            append("Message:\n")
+        }
+        val intent = Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:")).apply {
+            putExtra(Intent.EXTRA_EMAIL, arrayOf(FEEDBACK_EMAIL))
+            putExtra(Intent.EXTRA_SUBJECT, "OVSPlay v${BuildConfig.VERSION_NAME} Feedback / Bug Report")
+            putExtra(Intent.EXTRA_TEXT, emailBody)
+        }
+        runCatching {
+            context.startActivity(intent)
+        }.onFailure {
+            Toast.makeText(context, "No email app installed on this device.", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black)
+            .statusBarsPadding()
+            .navigationBarsPadding()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconButton(onClick = onBack) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                    contentDescription = "Back",
+                    tint = Color.White
+                )
+            }
+            Spacer(modifier = Modifier.width(4.dp))
+            Text(
+                text = "About OVSPlay",
+                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                color = Color.White,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            // 1. Hero Card
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(20.dp),
+                color = ABOUT_CARD_BG,
+                border = BorderStroke(1.dp, ABOUT_CARD_BORDER)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp, vertical = 22.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Image(
+                        painter = painterResource(id = R.drawable.ovsplay_logo),
+                        contentDescription = "OVSPlay Logo",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .size(76.dp)
+                            .clip(RoundedCornerShape(20.dp))
+                    )
+
+                    Spacer(modifier = Modifier.height(14.dp))
+                    Text(
+                        text = "OVSPlay",
+                        style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
+                        color = Color.White,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "Your Media. Your Space.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = ABOUT_TEXT_MUTED,
+                        textAlign = TextAlign.Center
+                    )
+
+                    Spacer(modifier = Modifier.height(14.dp))
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f))
+                    ) {
+                        Text(
+                            text = "v${BuildConfig.VERSION_NAME} • Offline-first",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+                        )
+                    }
+                }
+            }
+
+            // 2. Check for Updates Card
+            val latestRel = updateState.latestRelease
+            val updateSubtitle = when {
+                updateState.isChecking -> "Checking for updates..."
+                updateState.isUpdateAvailable && latestRel != null ->
+                    "v${latestRel.versionName} is available — Tap to download & install"
+                !updateState.statusMessage.isNullOrBlank() ->
+                    updateState.statusMessage
+                else -> "Up to date • v${BuildConfig.VERSION_NAME}"
+            }
+
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(20.dp))
+                    .clickable {
+                        if (updateState.isUpdateAvailable && latestRel != null) {
+                            showUpdateDialog = true
+                        } else {
+                            onCheckForUpdates()
+                        }
+                    },
+                shape = RoundedCornerShape(20.dp),
+                color = ABOUT_CARD_BG,
+                border = BorderStroke(
+                    width = 1.dp,
+                    color = if (updateState.isUpdateAvailable) {
+                        MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)
+                    } else {
+                        ABOUT_CARD_BORDER
+                    }
+                )
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Surface(
+                        shape = CircleShape,
+                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
+                        modifier = Modifier.size(44.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            if (updateState.isChecking) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(20.dp),
+                                    strokeWidth = 2.dp,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = if (updateState.isUpdateAvailable) {
+                                        Icons.Rounded.SystemUpdate
+                                    } else {
+                                        Icons.Rounded.Refresh
+                                    },
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.width(14.dp))
+
+                    Column(modifier = Modifier.weight(1f)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = "Check for updates",
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = Color.White
+                            )
+                            if (updateState.isUpdateAvailable) {
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Box(
+                                    modifier = Modifier
+                                        .size(8.dp)
+                                        .clip(CircleShape)
+                                        .background(MaterialTheme.colorScheme.primary)
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(3.dp))
+                        Text(
+                            text = updateSubtitle,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (updateState.isUpdateAvailable) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                ABOUT_TEXT_MUTED
+                            },
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                        contentDescription = null,
+                        tint = ABOUT_TEXT_MUTED
+                    )
+                }
+            }
+
+            // 3. Why OVSPlay Card
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(20.dp),
+                color = ABOUT_CARD_BG,
+                border = BorderStroke(1.dp, ABOUT_CARD_BORDER)
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "WHY OVSPLAY",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Text(
+                        text = "Built for .mkv and 4K files that many players can't handle smoothly, with a clean, modern interface. Made for personal use, shared with friends.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = ABOUT_TEXT_MUTED
+                    )
+                }
+            }
+
+            // 4. 4 Feature Cards (2x2 Grid)
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    AboutFeatureCard(
+                        icon = Icons.Rounded.HighQuality,
+                        title = "4K HEVC",
+                        subtitle = "MKV, MP4, AVI, WebM",
+                        modifier = Modifier.weight(1f)
+                    )
+                    AboutFeatureCard(
+                        icon = Icons.Rounded.TouchApp,
+                        title = "Gestures",
+                        subtitle = "Brightness, volume, seek",
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    AboutFeatureCard(
+                        icon = Icons.Rounded.Lock,
+                        title = "Private Vault",
+                        subtitle = "PIN and fingerprint",
+                        modifier = Modifier.weight(1f)
+                    )
+                    AboutFeatureCard(
+                        icon = Icons.Rounded.GraphicEq,
+                        title = "Audio and EQ",
+                        subtitle = "5-band, Bluetooth sync",
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+
+            // 5. Built With Card (Chips only)
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(20.dp),
+                color = ABOUT_CARD_BG,
+                border = BorderStroke(1.dp, ABOUT_CARD_BORDER)
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = "BUILT WITH",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        listOf(
+                            "LibVLC 3.6",
+                            "Jetpack Compose",
+                            "Material 3",
+                            "Kotlin Flow",
+                            "DataStore",
+                            "Keystore AES-256"
+                        ).forEach { tech ->
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = Color(0xFF171920),
+                                border = BorderStroke(1.dp, ABOUT_CARD_BORDER)
+                            ) {
+                                Text(
+                                    text = tech,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color.White,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 6. Privacy-First Card
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(20.dp),
+                color = ABOUT_CARD_BG,
+                border = BorderStroke(1.dp, ABOUT_CARD_BORDER)
+            ) {
+                Row(
+                    modifier = Modifier.padding(16.dp),
+                    verticalAlignment = Alignment.Top
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                        modifier = Modifier.size(36.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Rounded.Shield,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = "PRIVACY-FIRST",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Text(
+                            text = "No ads, no tracking, no login. Internet is used only when you tap Check for updates.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = ABOUT_TEXT_MUTED
+                        )
+                    }
+                }
+            }
+
+            // 7. Support & Feedback Card
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(20.dp),
+                color = ABOUT_CARD_BG,
+                border = BorderStroke(1.dp, ABOUT_CARD_BORDER)
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Text(
+                        text = "SUPPORT & FEEDBACK",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 6.dp)
+                    )
+
+                    SupportActionRow(
+                        icon = Icons.Rounded.Share,
+                        title = "Share OVSPlay",
+                        subtitle = if (isPreparingApkShare) {
+                            "Preparing APK file..."
+                        } else {
+                            "Send application file to friends"
+                        },
+                        isLoading = isPreparingApkShare,
+                        onClick = ::shareInstalledApk
+                    )
+                    HorizontalDivider(color = ABOUT_CARD_BORDER)
+                    SupportActionRow(
+                        icon = Icons.Rounded.Email,
+                        title = "Feedback & Bug Report",
+                        subtitle = FEEDBACK_EMAIL,
+                        onClick = ::sendFeedbackEmail
+                    )
+                    HorizontalDivider(color = ABOUT_CARD_BORDER)
+                    SupportActionRow(
+                        icon = Icons.Rounded.Description,
+                        title = "Open Source & Privacy",
+                        subtitle = "Licenses and local data policy",
+                        onClick = { showLicensesDialog = true }
+                    )
+                }
+            }
+
+            // 8. Minimal Brand Footer
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 6.dp, bottom = 14.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(
+                    text = "OVSPlay",
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                    color = Color.White
+                )
+                Text(
+                    text = "Your Media. Your Space.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = ABOUT_TEXT_MUTED
+                )
+                Text(
+                    text = "© 2026 OVSPlay",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = Color(0xFF6E717C)
+                )
+            }
+        }
+    }
+
+    if (showLicensesDialog) {
+        AlertDialog(
+            onDismissRequest = { showLicensesDialog = false },
+            containerColor = ABOUT_CARD_BG,
+            title = { Text("Open Source & Privacy") },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text(
+                            text = "Local Data Policy",
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Text(
+                            text = "OVSPlay indexes media locally on your device, encrypts Private Vault PINs offline in AndroidKeyStore (AES-256-GCM), and never uploads telemetry or usage data. Network access is strictly limited to user-triggered or manual update checks.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = ABOUT_TEXT_MUTED
+                        )
+                    }
+                    HorizontalDivider(color = ABOUT_CARD_BORDER)
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = "LibVLC",
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = Color.White
+                        )
+                        Text(
+                            text = "LibVLC — GNU LGPL v2.1+",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = ABOUT_TEXT_MUTED
+                        )
+                    }
+                    HorizontalDivider(color = ABOUT_CARD_BORDER)
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = "Jetpack Compose & AndroidX",
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = Color.White
+                        )
+                        Text(
+                            text = "Jetpack Compose & AndroidX — Apache License 2.0",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = ABOUT_TEXT_MUTED
+                        )
+                    }
+                    HorizontalDivider(color = ABOUT_CARD_BORDER)
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = "Kotlin Coroutines",
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = Color.White
+                        )
+                        Text(
+                            text = "Kotlin Coroutines — Apache License 2.0",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = ABOUT_TEXT_MUTED
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showLicensesDialog = false }) {
+                    Text("Close")
+                }
+            }
+        )
+    }
+
+    val latest = updateState.latestRelease
+    if (showUpdateDialog && latest != null) {
+        AlertDialog(
+            onDismissRequest = { if (!updateState.isDownloading) showUpdateDialog = false },
+            containerColor = ABOUT_CARD_BG,
+            title = {
+                Text("Update Available: v${latest.versionName}")
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = latest.releaseNotes,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = ABOUT_TEXT_MUTED
+                    )
+                    if (updateState.isDownloading) {
+                        val pct = updateState.downloadProgressPercent ?: 0
+                        LinearProgressIndicator(
+                            progress = { pct / 100f },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Text(
+                            text = "Downloading APK... $pct%",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                    updateState.downloadError?.let { err ->
+                        Text(
+                            text = err,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = !updateState.isDownloading,
+                    onClick = onDownloadAndInstall
+                ) {
+                    Text(if (latest.apkDownloadUrl != null) "Download & Install APK" else "Open Release")
+                }
+            },
+            dismissButton = {
+                Row {
+                    if (latest.apkDownloadUrl != null && !updateState.isDownloading) {
+                        TextButton(onClick = { onOpenReleaseUrl(latest.htmlUrl) }) {
+                            Text("View Release")
+                        }
+                    }
+                    TextButton(
+                        enabled = !updateState.isDownloading,
+                        onClick = { showUpdateDialog = false }
+                    ) {
+                        Text("Close")
+                    }
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun AboutFeatureCard(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(20.dp),
+        color = ABOUT_CARD_BG,
+        border = BorderStroke(1.dp, ABOUT_CARD_BORDER)
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                modifier = Modifier.size(34.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                color = Color.White,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.labelSmall,
+                color = ABOUT_TEXT_MUTED,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+private fun SupportActionRow(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    isLoading: Boolean = false,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(enabled = !isLoading, onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Surface(
+            shape = RoundedCornerShape(10.dp),
+            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+            modifier = Modifier.size(36.dp)
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                if (isLoading) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                } else {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+        }
+        Spacer(modifier = Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
+                color = Color.White,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.labelSmall,
+                color = ABOUT_TEXT_MUTED,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        Icon(
+            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+            contentDescription = null,
+            tint = ABOUT_TEXT_MUTED
+        )
+    }
+}

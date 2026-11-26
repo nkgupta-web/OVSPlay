@@ -1,0 +1,55 @@
+package com.ovsplay.app
+
+import android.app.Application
+import coil.ImageLoader
+import coil.ImageLoaderFactory
+import coil.decode.VideoFrameDecoder
+import com.ovsplay.app.core.preferences.UserPreferencesRepository
+import com.ovsplay.app.core.security.AppLockManager
+import com.ovsplay.app.core.updater.GitHubUpdateManager
+import com.ovsplay.app.data.local.repository.MediaRepository
+import com.ovsplay.app.playback.engine.VlcPlaybackEngine
+import com.ovsplay.app.playback.repository.PlaybackRepository
+
+class OVSPlayApplication : Application(), ImageLoaderFactory {
+
+    lateinit var preferencesRepository: UserPreferencesRepository
+        private set
+
+    lateinit var mediaRepository: MediaRepository
+        private set
+
+    lateinit var playbackRepository: PlaybackRepository
+        private set
+
+    lateinit var appLockManager: AppLockManager
+        private set
+
+    lateinit var updateManager: GitHubUpdateManager
+        private set
+
+    override fun onCreate() {
+        super.onCreate()
+        preferencesRepository = UserPreferencesRepository(this)
+        mediaRepository = MediaRepository(
+            context = this,
+            preferencesRepository = preferencesRepository
+        )
+        playbackRepository = PlaybackRepository(
+            context = this,
+            engine = VlcPlaybackEngine(this),
+            preferencesRepository = preferencesRepository
+        )
+        appLockManager = AppLockManager()
+        updateManager = GitHubUpdateManager(this)
+    }
+
+    override fun newImageLoader(): ImageLoader {
+        return ImageLoader.Builder(this)
+            .components {
+                add(VideoFrameDecoder.Factory())
+            }
+            .crossfade(true)
+            .build()
+    }
+}
