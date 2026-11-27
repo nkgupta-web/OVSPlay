@@ -39,6 +39,22 @@ sealed interface MediaOpResult {
     ) : MediaOpResult
 }
 
+sealed interface VaultOriginalDeleteResult {
+    data class Finished(
+        val deletedUriStrings: Set<String>,
+        val failedCount: Int
+    ) : VaultOriginalDeleteResult
+
+    data class RequiresConsent(
+        val intentSender: IntentSender,
+        val consentUriStrings: List<String>,
+        val deletedUriStrings: Set<String>,
+        val remainingApi29UriStrings: List<String>,
+        val isBatchMediaStoreRequest: Boolean,
+        val failedCount: Int
+    ) : VaultOriginalDeleteResult
+}
+
 /**
  * Handles official Android file operations (Delete, Rename) and SAF persistable URI permissions
  * across Android 8–16, adhering to Scoped Storage rules.
@@ -130,6 +146,133 @@ class MediaFileOperator(private val context: Context) {
         } catch (e: Exception) {
             MediaOpResult.Error(e.message ?: "Delete failed after consent.")
         }
+    }
+
+    /**
+     * Deletes original public media files after they have been copied and verified inside
+     * the private vault. Uses batch MediaStore.createDeleteRequest on Android 11+,
+     * RecoverableSecurityException continuation on Android 10, direct delete on API < 29,
+     * and DocumentsContract.deleteDocument for SAF files.
+     */
+    suspend fun deleteOriginalsAfterVaultCopy(
+        targets: List<Pair<Uri, MediaOrigin>>
+    ): VaultOriginalDeleteResult = withContext(Dispatchers.IO) {
+        val deleted = linkedSetOf<String>()
+        var failedCount = 0
+        val mediaStoreUris = mutableListOf<Uri>()
+
+        targets.forEach { (uri, origin) ->
+            if (origin == MediaOrigin.SAF_TREE) {
+                when (deleteSafDocument(uri)) {
+                    MediaOpResult.Success -> deleted.add(uri.toString())
+                    else -> failedCount++
+                }
+            } else {
+                mediaStoreUris.add(uri)
+            }
+        }
+
+        if (mediaStoreUris.isEmpty()) {
+            return@withContext VaultOriginalDeleteResult.Finished(
+                deletedUriStrings = deleted,
+                failedCount = failedCount
+            )
+        }
+
+        val resolver = context.contentResolver
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            return@withContext try {
+                val pendingIntent = MediaStore.createDeleteRequest(resolver, mediaStoreUris)
+                VaultOriginalDeleteResult.RequiresConsent(
+                    intentSender = pendingIntent.intentSender,
+                    consentUriStrings = mediaStoreUris.map { it.toString() },
+                    deletedUriStrings = deleted,
+                    remainingApi29UriStrings = emptyList(),
+                    isBatchMediaStoreRequest = true,
+                    failedCount = failedCount
+                )
+            } catch (_: Exception) {
+                VaultOriginalDeleteResult.Finished(
+                    deletedUriStrings = deleted,
+                    failedCount = failedCount + mediaStoreUris.size
+                )
+            }
+        }
+
+        return@withContext deleteApi29MediaStoreUris(
+            uris = mediaStoreUris,
+            initialDeleted = deleted,
+            initialFailedCount = failedCount
+        )
+    }
+
+    suspend fun continueApi29VaultDeleteAfterConsent(
+        consentedUriString: String,
+        remainingUriStrings: List<String>,
+        priorFailedCount: Int
+    ): VaultOriginalDeleteResult = withContext(Dispatchers.IO) {
+        val deleted = linkedSetOf<String>()
+        var failed = priorFailedCount
+        runCatching {
+            if (context.contentResolver.delete(Uri.parse(consentedUriString), null, null) > 0) {
+                deleted.add(consentedUriString)
+            } else {
+                failed++
+            }
+        }.onFailure {
+            failed++
+        }
+
+        if (remainingUriStrings.isEmpty()) {
+            return@withContext VaultOriginalDeleteResult.Finished(
+                deletedUriStrings = deleted,
+                failedCount = failed
+            )
+        }
+
+        return@withContext deleteApi29MediaStoreUris(
+            uris = remainingUriStrings.map { Uri.parse(it) },
+            initialDeleted = deleted,
+            initialFailedCount = failed
+        )
+    }
+
+    private fun deleteApi29MediaStoreUris(
+        uris: List<Uri>,
+        initialDeleted: MutableSet<String>,
+        initialFailedCount: Int
+    ): VaultOriginalDeleteResult {
+        val resolver = context.contentResolver
+        var failedCount = initialFailedCount
+        for (i in uris.indices) {
+            val uri = uris[i]
+            try {
+                if (resolver.delete(uri, null, null) > 0) {
+                    initialDeleted.add(uri.toString())
+                } else {
+                    failedCount++
+                }
+            } catch (se: SecurityException) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && se is RecoverableSecurityException) {
+                    return VaultOriginalDeleteResult.RequiresConsent(
+                        intentSender = se.userAction.actionIntent.intentSender,
+                        consentUriStrings = listOf(uri.toString()),
+                        deletedUriStrings = initialDeleted,
+                        remainingApi29UriStrings = uris.drop(i + 1).map { it.toString() },
+                        isBatchMediaStoreRequest = false,
+                        failedCount = failedCount
+                    )
+                } else {
+                    failedCount++
+                }
+            } catch (_: Exception) {
+                failedCount++
+            }
+        }
+        return VaultOriginalDeleteResult.Finished(
+            deletedUriStrings = initialDeleted,
+            failedCount = failedCount
+        )
     }
 
     suspend fun renameMedia(

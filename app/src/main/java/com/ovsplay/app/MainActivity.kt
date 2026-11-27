@@ -43,6 +43,7 @@ import com.ovsplay.app.ui.screens.player.AudioPlayerScreen
 import com.ovsplay.app.ui.screens.player.PlayerScreen
 import com.ovsplay.app.ui.screens.player.PlayerViewModel
 import com.ovsplay.app.ui.screens.settings.AboutScreen
+import com.ovsplay.app.ui.screens.settings.AppUpdateDialog
 import com.ovsplay.app.ui.theme.OVSPlayTheme
 
 private object AppRoutes {
@@ -66,7 +67,8 @@ class MainActivity : FragmentActivity() {
             mediaRepository = app.mediaRepository,
             preferencesRepository = app.preferencesRepository,
             appLockManager = app.appLockManager,
-            updateManager = app.updateManager
+            updateManager = app.updateManager,
+            privateVaultStorage = app.privateVaultStorage
         )
     }
 
@@ -205,6 +207,8 @@ class MainActivity : FragmentActivity() {
                                 onShowContinueWatchingToggled = homeViewModel::onShowContinueWatchingToggled,
                                 onAutoResumeToggled = homeViewModel::onAutoResumeToggled,
                                 onSavePrivatePin = homeViewModel::onSavePrivatePin,
+                                onAcknowledgeVaultWarning = homeViewModel::onAcknowledgeVaultWarning,
+                                onResetPinAfterDeviceAuth = homeViewModel::onResetPinAfterDeviceAuth,
                                 onVerifyPin = homeViewModel::verifyPin,
                                 onBiometricLockToggled = homeViewModel::onBiometricLockToggled,
                                 onEnterPrivateVault = homeViewModel::onEnterPrivateVault,
@@ -408,6 +412,19 @@ class MainActivity : FragmentActivity() {
                                 onBack = { navController.popBackStack() }
                             )
                         }
+                    }
+
+                    if (backStackEntry?.destination?.route == AppRoutes.HOME &&
+                        !homeUiState.isPrivateVaultUnlocked &&
+                        updateState.shouldShowLaunchPrompt
+                    ) {
+                        AppUpdateDialog(
+                            updateState = updateState,
+                            dismissLabel = "Later",
+                            onDownloadAndInstall = app.updateManager::downloadAndInstallLatestApk,
+                            onOpenReleaseUrl = app.updateManager::openReleasePageInBrowser,
+                            onDismiss = app.updateManager::dismissLaunchPrompt
+                        )
                     }
                 }
             }

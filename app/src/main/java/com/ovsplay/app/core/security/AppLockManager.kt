@@ -1,6 +1,7 @@
 package com.ovsplay.app.core.security
 
 import android.content.Context
+import android.os.Build
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
@@ -133,6 +134,75 @@ class AppLockManager {
                 .build()
 
             prompt.authenticate(promptInfo)
+        }
+
+        fun canAuthenticateDeviceCredential(context: Context): Boolean {
+            val mgr = BiometricManager.from(context)
+            val authenticators = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                BiometricManager.Authenticators.BIOMETRIC_STRONG or
+                    BiometricManager.Authenticators.DEVICE_CREDENTIAL
+            } else {
+                BiometricManager.Authenticators.BIOMETRIC_WEAK or
+                    BiometricManager.Authenticators.DEVICE_CREDENTIAL
+            }
+            return mgr.canAuthenticate(authenticators) == BiometricManager.BIOMETRIC_SUCCESS
+        }
+
+        fun showDeviceCredentialPrompt(
+            activity: FragmentActivity,
+            title: String,
+            subtitle: String,
+            onSuccess: () -> Unit,
+            onFailureOrUnavailable: (String?) -> Unit
+        ) {
+            val authenticators = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                BiometricManager.Authenticators.BIOMETRIC_STRONG or
+                    BiometricManager.Authenticators.DEVICE_CREDENTIAL
+            } else {
+                BiometricManager.Authenticators.BIOMETRIC_WEAK or
+                    BiometricManager.Authenticators.DEVICE_CREDENTIAL
+            }
+            val canAuth = BiometricManager.from(activity).canAuthenticate(authenticators)
+            if (canAuth != BiometricManager.BIOMETRIC_SUCCESS) {
+                onFailureOrUnavailable("Set up a device screen lock (PIN, pattern, or fingerprint) in Android Settings to recover your vault PIN.")
+                return
+            }
+
+            val executor = ContextCompat.getMainExecutor(activity)
+            val prompt = BiometricPrompt(
+                activity,
+                executor,
+                object : BiometricPrompt.AuthenticationCallback() {
+                    override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                        super.onAuthenticationSucceeded(result)
+                        onSuccess()
+                    }
+
+                    override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
+                        super.onAuthenticationError(errorCode, errString)
+                        if (errorCode != BiometricPrompt.ERROR_USER_CANCELED &&
+                            errorCode != BiometricPrompt.ERROR_NEGATIVE_BUTTON &&
+                            errorCode != BiometricPrompt.ERROR_CANCELED
+                        ) {
+                            onFailureOrUnavailable(errString.toString())
+                        } else {
+                            onFailureOrUnavailable(null)
+                        }
+                    }
+                }
+            )
+
+            val promptInfo = BiometricPrompt.PromptInfo.Builder()
+                .setTitle(title)
+                .setSubtitle(subtitle)
+                .setAllowedAuthenticators(authenticators)
+                .build()
+
+            runCatching {
+                prompt.authenticate(promptInfo)
+            }.onFailure { err ->
+                onFailureOrUnavailable(err.message ?: "Unable to launch device authentication.")
+            }
         }
     }
 }

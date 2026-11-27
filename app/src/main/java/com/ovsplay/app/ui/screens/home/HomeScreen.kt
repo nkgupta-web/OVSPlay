@@ -105,6 +105,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -113,6 +114,7 @@ import coil.request.ImageRequest
 import com.ovsplay.app.R
 import com.ovsplay.app.core.permissions.MediaPermissionState
 import com.ovsplay.app.core.security.AppLockManager
+import com.ovsplay.app.data.local.vault.VaultTransferProgress
 import com.ovsplay.app.domain.model.AudioItem
 import com.ovsplay.app.domain.model.DuplicateConfidence
 import com.ovsplay.app.domain.model.FolderGroup
@@ -129,11 +131,17 @@ import com.ovsplay.app.ui.screens.lock.PrivatePinSetupScreen
 import kotlinx.coroutines.flow.SharedFlow
 import java.util.Date
 import java.util.Locale
+import kotlin.math.roundToInt
 
 private sealed interface PendingPinSetupAction {
     data object EnterPrivateVault : PendingPinSetupAction
     data class LockFolder(val folderKey: String, val folderName: String) : PendingPinSetupAction
     data class LockMedia(val entry: MediaEntry) : PendingPinSetupAction
+}
+
+private sealed interface PendingVaultMoveAction {
+    data class LockFolder(val folderKey: String, val folderName: String) : PendingVaultMoveAction
+    data class LockMedia(val entry: MediaEntry) : PendingVaultMoveAction
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -147,6 +155,8 @@ fun HomeScreen(
     onShowContinueWatchingToggled: (Boolean) -> Unit,
     onAutoResumeToggled: (Boolean) -> Unit,
     onSavePrivatePin: (String, String) -> Unit,
+    onAcknowledgeVaultWarning: () -> Unit = {},
+    onResetPinAfterDeviceAuth: (String, Boolean?) -> Unit = { _, _ -> },
     onVerifyPin: (String) -> Boolean,
     onBiometricLockToggled: (Boolean) -> Unit,
     onEnterPrivateVault: () -> Unit,
@@ -196,7 +206,9 @@ fun HomeScreen(
     var showAppSettingsSheet by remember { mutableStateOf(false) }
     var showPrivateVaultAuthGate by remember { mutableStateOf(false) }
     var showVaultChangePin by remember { mutableStateOf(false) }
+    var showForgotPinResetScreen by remember { mutableStateOf(false) }
     var pendingPinSetupAction by remember { mutableStateOf<PendingPinSetupAction?>(null) }
+    var pendingVaultWarningAction by remember { mutableStateOf<PendingVaultMoveAction?>(null) }
     var renameTarget by remember { mutableStateOf<MediaEntry?>(null) }
     var deleteConfirmTarget by remember { mutableStateOf<MediaEntry?>(null) }
     var infoTarget by remember { mutableStateOf<MediaEntry?>(null) }
@@ -205,12 +217,14 @@ fun HomeScreen(
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_STOP) {
-                if (showPrivateVaultAuthGate || pendingPinSetupAction != null || showVaultChangePin) {
+                if (showPrivateVaultAuthGate || pendingPinSetupAction != null || showVaultChangePin || showForgotPinResetScreen) {
                     onExitPrivateVault()
                 }
                 showPrivateVaultAuthGate = false
                 pendingPinSetupAction = null
                 showVaultChangePin = false
+                showForgotPinResetScreen = false
+                pendingVaultWarningAction = null
                 showVaultOverflowMenu = false
                 showOverflowMenu = false
                 showSortMenu = false
@@ -231,6 +245,8 @@ fun HomeScreen(
     val requestLockFolder: (String, String) -> Unit = { folderKey, folderName ->
         if (uiState.userSettings.encryptedPinPayload.isNullOrBlank()) {
             pendingPinSetupAction = PendingPinSetupAction.LockFolder(folderKey, folderName)
+        } else if (!uiState.userSettings.hasAcknowledgedVaultWarning) {
+            pendingVaultWarningAction = PendingVaultMoveAction.LockFolder(folderKey, folderName)
         } else {
             onLockFolderToPrivate(folderKey, folderName)
         }
@@ -239,6 +255,8 @@ fun HomeScreen(
     val requestLockMedia: (MediaEntry) -> Unit = { entry ->
         if (uiState.userSettings.encryptedPinPayload.isNullOrBlank()) {
             pendingPinSetupAction = PendingPinSetupAction.LockMedia(entry)
+        } else if (!uiState.userSettings.hasAcknowledgedVaultWarning) {
+            pendingVaultWarningAction = PendingVaultMoveAction.LockMedia(entry)
         } else {
             onLockMediaToPrivate(entry)
         }
@@ -248,12 +266,21 @@ fun HomeScreen(
         enabled = showPrivateVaultAuthGate ||
             pendingPinSetupAction != null ||
             showVaultChangePin ||
+            showForgotPinResetScreen ||
+            pendingVaultWarningAction != null ||
             uiState.isPrivateVaultUnlocked ||
             uiState.activeFolder != null ||
             uiState.searchQuery.isNotEmpty() ||
             showSearchField
     ) {
         when {
+            showForgotPinResetScreen -> {
+                showForgotPinResetScreen = false
+                onExitPrivateVault()
+            }
+            pendingVaultWarningAction != null -> {
+                pendingVaultWarningAction = null
+            }
             showPrivateVaultAuthGate -> {
                 showPrivateVaultAuthGate = false
                 onExitPrivateVault()
@@ -674,13 +701,7 @@ fun HomeScreen(
                     onUnlockVideoFromPrivate = onUnlockVideoFromPrivate,
                     onPlayMedia = onPlayMedia,
                     onRename = { renameTarget = it },
-                    onDelete = { entry ->
-                        handleDeleteTrigger(
-                            entry = entry,
-                            onRequireInAppConfirm = { deleteConfirmTarget = it },
-                            onDirectDelete = onDeleteConfirmed
-                        )
-                    },
+                    onDelete = { entry -> deleteConfirmTarget = entry },
                     onHide = onHideRequested,
                     onShowInfo = { infoTarget = it }
                 )
@@ -1019,10 +1040,58 @@ fun HomeScreen(
         )
     }
 
+    pendingVaultWarningAction?.let { moveAction ->
+        AlertDialog(
+            onDismissRequest = { pendingVaultWarningAction = null },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            icon = {
+                Icon(
+                    imageVector = Icons.Rounded.WarningAmber,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary
+                )
+            },
+            title = { Text("Move to Private Vault?") },
+            text = {
+                Text(
+                    "Files in Private Vault are stored inside OVSPlay's private space. Uninstalling the app or clearing app data will permanently delete vaulted files.",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onAcknowledgeVaultWarning()
+                        pendingVaultWarningAction = null
+                        when (moveAction) {
+                            is PendingVaultMoveAction.LockFolder -> onLockFolderToPrivate(
+                                moveAction.folderKey,
+                                moveAction.folderName
+                            )
+                            is PendingVaultMoveAction.LockMedia -> onLockMediaToPrivate(moveAction.entry)
+                        }
+                    }
+                ) {
+                    Text("Move to Vault")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingVaultWarningAction = null }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
+    uiState.vaultTransferProgress?.let { transfer ->
+        VaultTransferProgressDialog(progress = transfer)
+    }
+
     if (showPrivateVaultAuthGate) {
         PrivateFolderPinScreen(
             title = "Private Folder",
             biometricEnabled = uiState.userSettings.appLockBiometricEnabled,
+            lockoutUntilEpochMs = uiState.userSettings.vaultLockoutUntilEpochMs,
             onVerifyPin = { pin ->
                 if (onVerifyPin(pin)) {
                     showPrivateVaultAuthGate = false
@@ -1036,7 +1105,29 @@ fun HomeScreen(
                 showPrivateVaultAuthGate = false
                 onEnterPrivateVault()
             },
+            onForgotPinAuthenticated = {
+                showPrivateVaultAuthGate = false
+                showForgotPinResetScreen = true
+            },
             onDismiss = { showPrivateVaultAuthGate = false }
+        )
+    }
+
+    if (showForgotPinResetScreen) {
+        PrivatePinSetupScreen(
+            isChangePin = true,
+            initialBiometricEnabled = uiState.userSettings.appLockBiometricEnabled,
+            showBiometricToggle = true,
+            titleOverride = "Set New Vault PIN",
+            onDismiss = {
+                showForgotPinResetScreen = false
+                onExitPrivateVault()
+            },
+            onPinConfirmed = { newPin, enableBio ->
+                onResetPinAfterDeviceAuth(newPin, enableBio)
+                showForgotPinResetScreen = false
+                onEnterPrivateVault()
+            }
         )
     }
 
@@ -1066,15 +1157,93 @@ fun HomeScreen(
                 pendingPinSetupAction = null
                 when (action) {
                     PendingPinSetupAction.EnterPrivateVault -> onEnterPrivateVault()
-                    is PendingPinSetupAction.LockFolder -> onLockFolderToPrivate(
-                        action.folderKey,
-                        action.folderName
-                    )
-                    is PendingPinSetupAction.LockMedia -> onLockMediaToPrivate(action.entry)
+                    is PendingPinSetupAction.LockFolder -> {
+                        if (!uiState.userSettings.hasAcknowledgedVaultWarning) {
+                            pendingVaultWarningAction = PendingVaultMoveAction.LockFolder(
+                                action.folderKey,
+                                action.folderName
+                            )
+                        } else {
+                            onLockFolderToPrivate(action.folderKey, action.folderName)
+                        }
+                    }
+                    is PendingPinSetupAction.LockMedia -> {
+                        if (!uiState.userSettings.hasAcknowledgedVaultWarning) {
+                            pendingVaultWarningAction = PendingVaultMoveAction.LockMedia(action.entry)
+                        } else {
+                            onLockMediaToPrivate(action.entry)
+                        }
+                    }
                 }
             }
         )
     }
+}
+
+@Composable
+private fun VaultTransferProgressDialog(progress: VaultTransferProgress) {
+    val context = LocalContext.current
+    val pct = (progress.progressFraction * 100f).roundToInt().coerceIn(0, 100)
+    val processedText = Formatter.formatFileSize(context, progress.bytesProcessed)
+    val totalText = Formatter.formatFileSize(context, progress.totalBytes)
+
+    AlertDialog(
+        onDismissRequest = {},
+        properties = DialogProperties(
+            dismissOnBackPress = false,
+            dismissOnClickOutside = false
+        ),
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        title = {
+            Text(
+                text = progress.title,
+                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold)
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (progress.totalCount > 1) {
+                    Text(
+                        text = "File ${progress.currentIndex} of ${progress.totalCount}: ${progress.fileName}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                } else {
+                    Text(
+                        text = progress.fileName,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                LinearProgressIndicator(
+                    progress = { progress.progressFraction },
+                    modifier = Modifier.fillMaxWidth(),
+                    color = MaterialTheme.colorScheme.primary,
+                    trackColor = MaterialTheme.colorScheme.surfaceContainer
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "$processedText / $totalText",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = "$pct%",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+            }
+        },
+        confirmButton = {}
+    )
 }
 
 @Composable

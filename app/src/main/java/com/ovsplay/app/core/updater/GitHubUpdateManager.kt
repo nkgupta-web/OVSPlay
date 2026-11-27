@@ -24,11 +24,13 @@ import java.net.HttpURLConnection
 import java.net.URL
 
 data class GitHubReleaseInfo(
+    val versionCode: Int = 0,
     val tagName: String,
     val versionName: String,
     val releaseNotes: String,
     val apkDownloadUrl: String?,
-    val htmlUrl: String
+    val htmlUrl: String,
+    val forceUpdate: Boolean = false
 )
 
 data class UpdateCheckState(
@@ -39,12 +41,18 @@ data class UpdateCheckState(
     val statusMessage: String? = null,
     val isDownloading: Boolean = false,
     val downloadProgressPercent: Int? = null,
-    val downloadError: String? = null
-)
+    val downloadError: String? = null,
+    val isLaunchPromptDismissed: Boolean = false
+) {
+    val shouldShowLaunchPrompt: Boolean
+        get() = isUpdateAvailable &&
+            latestRelease != null &&
+            (!isLaunchPromptDismissed || latestRelease.forceUpdate)
+}
 
 /**
- * GitHub Releases update checker & APK installer strictly targeting
- * https://api.github.com/repos/nkgupta-web/OVSPlay/releases/latest.
+ * Lightweight version.json auto-update checker & APK installer strictly targeting
+ * https://raw.githubusercontent.com/nkgupta-web/OVSPlay/main/version.json.
  * Fails silently on offline launch checks and never collects analytics or telemetry.
  */
 class GitHubUpdateManager(private val context: Context) {
@@ -74,22 +82,34 @@ class GitHubUpdateManager(private val context: Context) {
         }
     }
 
+    fun dismissLaunchPrompt() {
+        if (_state.value.latestRelease?.forceUpdate == true) return
+        _state.update { it.copy(isLaunchPromptDismissed = true) }
+    }
+
     private suspend fun performCheck(userInitiated: Boolean) {
         if (_state.value.isChecking) return
         _state.update {
             it.copy(
                 isChecking = true,
-                statusMessage = if (userInitiated) "Checking GitHub Releases..." else it.statusMessage,
+                statusMessage = if (userInitiated) "Checking for updates..." else it.statusMessage,
                 downloadError = null
             )
         }
 
         val result = withContext(Dispatchers.IO) {
             runCatching {
-                val url = URL(LATEST_RELEASE_API_URL)
+                val requestUrl = if (userInitiated) {
+                    "$VERSION_MANIFEST_URL?t=${System.currentTimeMillis()}"
+                } else {
+                    VERSION_MANIFEST_URL
+                }
+                val url = URL(requestUrl)
                 val conn = (url.openConnection() as HttpURLConnection).apply {
                     requestMethod = "GET"
-                    setRequestProperty("Accept", "application/vnd.github+json")
+                    useCaches = false
+                    setRequestProperty("Accept", "application/json")
+                    setRequestProperty("Cache-Control", "no-cache")
                     setRequestProperty("User-Agent", "OVSPlay/${BuildConfig.VERSION_NAME}")
                     connectTimeout = 8_000
                     readTimeout = 8_000
@@ -100,10 +120,10 @@ class GitHubUpdateManager(private val context: Context) {
                         return@runCatching null
                     }
                     if (code !in 200..299) {
-                        throw IllegalStateException("GitHub returned HTTP $code")
+                        throw IllegalStateException("Update check returned HTTP $code")
                     }
                     val body = conn.inputStream.bufferedReader().use { it.readText() }
-                    parseReleaseJson(body)
+                    parseVersionManifestJson(body)
                 } finally {
                     conn.disconnect()
                 }
@@ -122,16 +142,19 @@ class GitHubUpdateManager(private val context: Context) {
                     )
                 }
             } else {
-                val updateAvailable = compareVersions(BuildConfig.VERSION_NAME, release.versionName) < 0
+                val updateAvailable =
+                    (release.versionCode > 0 && release.versionCode > BuildConfig.VERSION_CODE) ||
+                        compareVersions(BuildConfig.VERSION_NAME, release.versionName) < 0
                 _state.update {
                     it.copy(
                         isChecking = false,
                         isUpdateAvailable = updateAvailable,
                         latestRelease = release,
+                        isLaunchPromptDismissed = if (userInitiated && updateAvailable) false else it.isLaunchPromptDismissed,
                         statusMessage = if (updateAvailable) {
                             "v${release.versionName} is available"
                         } else {
-                            "v${BuildConfig.VERSION_NAME} is up to date"
+                            "Up to date • v${BuildConfig.VERSION_NAME}"
                         }
                     )
                 }
@@ -141,7 +164,7 @@ class GitHubUpdateManager(private val context: Context) {
                 it.copy(
                     isChecking = false,
                     statusMessage = if (userInitiated) {
-                        err.message ?: "Unable to reach GitHub Releases (offline?)"
+                        err.message ?: "Unable to check for updates (offline?)"
                     } else {
                         it.statusMessage
                     }
@@ -265,38 +288,32 @@ class GitHubUpdateManager(private val context: Context) {
         }
     }
 
-    private fun parseReleaseJson(rawJson: String): GitHubReleaseInfo {
+    private fun parseVersionManifestJson(rawJson: String): GitHubReleaseInfo {
         val obj = JSONObject(rawJson)
-        val tagName = obj.optString("tag_name", "").trim()
-        val versionName = tagName.removePrefix("v").removePrefix("V").trim()
-        val notes = obj.optString("body", "").trim().ifBlank { "Bug fixes and performance improvements." }
-        val htmlUrl = obj.optString("html_url", RELEASES_PAGE_URL)
+        val versionCode = obj.optInt("versionCode", 0)
+        val rawVersionName = obj.optString("versionName", "").trim()
+        val versionName = rawVersionName.removePrefix("v").removePrefix("V").trim()
+            .ifBlank { BuildConfig.VERSION_NAME }
+        val apkUrl = obj.optString("apkUrl", "").trim().takeIf { it.isNotBlank() }
+        val notes = obj.optString("releaseNotes", "").trim()
+            .ifBlank { "Bug fixes and performance improvements." }
+        val forceUpdate = obj.optBoolean("forceUpdate", false)
+        val tagName = "v$versionName"
 
-        var apkUrl: String? = null
-        val assets = obj.optJSONArray("assets")
-        if (assets != null) {
-            for (i in 0 until assets.length()) {
-                val asset = assets.optJSONObject(i) ?: continue
-                val name = asset.optString("name", "")
-                val dl = asset.optString("browser_download_url", "")
-                if (name.endsWith(".apk", ignoreCase = true) && dl.isNotBlank()) {
-                    apkUrl = dl
-                    break
-                }
-            }
-        }
         return GitHubReleaseInfo(
-            tagName = tagName.ifBlank { versionName },
-            versionName = versionName.ifBlank { BuildConfig.VERSION_NAME },
+            versionCode = versionCode,
+            tagName = tagName,
+            versionName = versionName,
             releaseNotes = notes,
             apkDownloadUrl = apkUrl,
-            htmlUrl = htmlUrl
+            htmlUrl = RELEASES_PAGE_URL,
+            forceUpdate = forceUpdate
         )
     }
 
     companion object {
-        private const val LATEST_RELEASE_API_URL =
-            "https://api.github.com/repos/nkgupta-web/OVSPlay/releases/latest"
+        private const val VERSION_MANIFEST_URL =
+            "https://raw.githubusercontent.com/nkgupta-web/OVSPlay/main/version.json"
         private const val RELEASES_PAGE_URL =
             "https://github.com/nkgupta-web/OVSPlay/releases"
         private const val AUTO_CHECK_INTERVAL_MS = 6 * 60 * 60_000L

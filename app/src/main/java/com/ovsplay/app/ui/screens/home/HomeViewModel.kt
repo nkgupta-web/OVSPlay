@@ -18,6 +18,10 @@ import com.ovsplay.app.data.local.repository.MediaLibraryState
 import com.ovsplay.app.data.local.repository.MediaRepository
 import com.ovsplay.app.data.local.scanner.MediaOpResult
 import com.ovsplay.app.data.local.scanner.PendingMediaOperation
+import com.ovsplay.app.data.local.scanner.VaultOriginalDeleteResult
+import com.ovsplay.app.data.local.vault.PrivateVaultStorage
+import com.ovsplay.app.data.local.vault.VaultEntry
+import com.ovsplay.app.data.local.vault.VaultTransferProgress
 import com.ovsplay.app.domain.model.AudioItem
 import com.ovsplay.app.domain.model.DuplicateConfidence
 import com.ovsplay.app.domain.model.FolderGroup
@@ -40,6 +44,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 
 enum class HomeTab(val label: String) {
     VIDEOS("Videos"),
@@ -142,6 +147,7 @@ data class HomeUiState(
     val lockedVideosInVault: List<VideoItem> = emptyList(),
     val isPrivateVaultUnlocked: Boolean = false,
     val privateVaultFolder: FolderGroup? = null,
+    val vaultTransferProgress: VaultTransferProgress? = null,
     val isUpdateAvailable: Boolean = false,
     val updateState: UpdateCheckState = UpdateCheckState(),
     val errorMessage: String? = null
@@ -165,26 +171,40 @@ private data class HomeFilterControls(
     val privateSelectedFolderKey: String? = null
 )
 
+private data class PendingVaultDelete(
+    val stagedEntries: List<VaultEntry>,
+    val consentUriStrings: List<String>,
+    val remainingApi29UriStrings: List<String>,
+    val isBatchMediaStoreRequest: Boolean,
+    val alreadyCommittedCount: Int,
+    val failedCount: Int,
+    val label: String
+)
+
 class HomeViewModel(
     private val mediaRepository: MediaRepository,
     private val preferencesRepository: UserPreferencesRepository,
     private val appLockManager: AppLockManager,
-    private val updateManager: GitHubUpdateManager
+    private val updateManager: GitHubUpdateManager,
+    private val privateVaultStorage: PrivateVaultStorage
 ) : ViewModel() {
 
     private val controls = MutableStateFlow(HomeFilterControls())
+    private val _vaultTransferProgress = MutableStateFlow<VaultTransferProgress?>(null)
     private val _events = MutableSharedFlow<HomeEvent>(extraBufferCapacity = 8)
     val events: SharedFlow<HomeEvent> = _events.asSharedFlow()
 
     private var pendingOperation: PendingMediaOperation? = null
+    private var pendingVaultDelete: PendingVaultDelete? = null
 
     val uiState: StateFlow<HomeUiState> = combine(
         mediaRepository.libraryState,
         preferencesRepository.settingsFlow,
         preferencesRepository.resumePositionsFlow,
-        combine(controls, updateManager.state) { ctrl, upd -> ctrl to upd }
-    ) { lib, settings: UserSettings, resumeEntries, (ctrl, updateState) ->
-        buildUiState(lib, settings, resumeEntries, ctrl, updateState)
+        combine(controls, updateManager.state) { ctrl, upd -> ctrl to upd },
+        combine(privateVaultStorage.entries, _vaultTransferProgress) { entries, transfer -> entries to transfer }
+    ) { lib, settings: UserSettings, resumeEntries, (ctrl, updateState), (vaultEntries, transferProgress) ->
+        buildUiState(lib, settings, resumeEntries, ctrl, updateState, vaultEntries, transferProgress)
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000L),
@@ -198,7 +218,9 @@ class HomeViewModel(
         settings: UserSettings,
         resumeEntries: List<ResumePositionEntry>,
         ctrl: HomeFilterControls,
-        updateState: UpdateCheckState
+        updateState: UpdateCheckState,
+        vaultEntries: List<VaultEntry>,
+        vaultTransferProgress: VaultTransferProgress?
     ): HomeUiState {
         val lockedFolderSet = settings.lockedFolderKeys
         val lockedMediaSet = settings.lockedMediaUris
@@ -308,10 +330,41 @@ class HomeViewModel(
             emptyList()
         }
 
-        val lockedFoldersInVault = lib.folders.filter { it.folderKey in lockedFolderSet }
-        val lockedVideosInVault = lib.videos.filter { it.contentUri.toString() in lockedMediaSet }
+        val vaultGroupedFolders = vaultEntries
+            .filter { !it.vaultFolderKey.isNullOrBlank() }
+            .groupBy { it.vaultFolderKey!! }
+            .map { (folderKey, entries) ->
+                val videos = entries.map { it.toVideoItem() }
+                val first = entries.first()
+                FolderGroup(
+                    folderKey = folderKey,
+                    name = first.vaultFolderName ?: first.originalFolderName,
+                    origin = first.originalOrigin,
+                    relativePath = "Private Vault",
+                    safTreeUri = null,
+                    videoCount = videos.size,
+                    audioCount = 0,
+                    totalSizeBytes = videos.sumOf { it.sizeBytes },
+                    latestModifiedSec = videos.maxOfOrNull { it.dateModifiedSec } ?: 0L,
+                    isSafUnavailable = false,
+                    safErrorReason = null,
+                    videos = videos,
+                    audios = emptyList()
+                )
+            }
+        val legacyLockedFolders = lib.folders.filter { folder ->
+            folder.folderKey in lockedFolderSet && vaultGroupedFolders.none { it.folderKey == folder.folderKey }
+        }
+        val lockedFoldersInVault = (vaultGroupedFolders + legacyLockedFolders).sortedBy { it.name.lowercase() }
+
+        val vaultStandaloneVideos = vaultEntries
+            .filter { it.vaultFolderKey.isNullOrBlank() }
+            .map { it.toVideoItem() }
+        val legacyLockedVideos = lib.videos.filter { it.contentUri.toString() in lockedMediaSet }
+        val lockedVideosInVault = vaultStandaloneVideos + legacyLockedVideos
+
         val privateVaultFolder = ctrl.privateSelectedFolderKey?.let { key ->
-            lib.folders.firstOrNull { it.folderKey == key }
+            lockedFoldersInVault.firstOrNull { it.folderKey == key }
         }
 
         val hiddenEntries: List<MediaEntry> = (
@@ -343,6 +396,7 @@ class HomeViewModel(
             lockedVideosInVault = lockedVideosInVault,
             isPrivateVaultUnlocked = ctrl.isPrivateVaultUnlocked,
             privateVaultFolder = privateVaultFolder,
+            vaultTransferProgress = vaultTransferProgress,
             isUpdateAvailable = updateState.isUpdateAvailable,
             updateState = updateState,
             errorMessage = lib.errorMessage
@@ -393,9 +447,37 @@ class HomeViewModel(
         }
     }
 
+    fun onAcknowledgeVaultWarning() {
+        viewModelScope.launch {
+            preferencesRepository.markVaultWarningAcknowledged()
+        }
+    }
+
+    fun onResetPinAfterDeviceAuth(pin: String, enableBiometric: Boolean?) {
+        viewModelScope.launch {
+            val payload = withContext(Dispatchers.Default) {
+                appLockManager.createEncryptedPinPayload(pin)
+            }
+            preferencesRepository.savePrivatePinPayload(payload)
+            if (enableBiometric != null) {
+                preferencesRepository.updateAppLockBiometric(enableBiometric)
+            }
+            _events.emit(HomeEvent.ShowMessage("Vault PIN updated."))
+        }
+    }
+
     fun verifyPin(pin: String): Boolean {
-        val payload = uiState.value.userSettings.encryptedPinPayload
-        return appLockManager.verifyPin(pin, payload)
+        val settings = uiState.value.userSettings
+        if (System.currentTimeMillis() < settings.vaultLockoutUntilEpochMs) {
+            return false
+        }
+        val matched = appLockManager.verifyPin(pin, settings.encryptedPinPayload)
+        if (matched) {
+            viewModelScope.launch { preferencesRepository.clearPinLockout() }
+        } else {
+            viewModelScope.launch { preferencesRepository.recordFailedPinAttempt() }
+        }
+        return matched
     }
 
     fun onBiometricLockToggled(enabled: Boolean) {
@@ -441,6 +523,13 @@ class HomeViewModel(
 
     fun isMediaUriInPrivateVault(uriString: String?): Boolean {
         if (uriString.isNullOrBlank()) return false
+        val vaultMatches = privateVaultStorage.entries.value.any { entry ->
+            entry.vaultFilePath == uriString ||
+                entry.originalUriString == uriString ||
+                Uri.fromFile(File(entry.vaultFilePath)).toString() == uriString
+        }
+        if (vaultMatches) return true
+
         val current = uiState.value
         val settings = current.userSettings
         if (uriString in settings.lockedMediaUris) return true
@@ -459,30 +548,252 @@ class HomeViewModel(
     }
 
     fun onLockFolderToPrivate(folderKey: String, folderName: String) {
+        val folderVideos = mediaRepository.libraryState.value.folders
+            .firstOrNull { it.folderKey == folderKey }
+            ?.videos
+            .orEmpty()
         viewModelScope.launch {
-            preferencesRepository.lockFolderKey(folderKey)
-            _events.emit(HomeEvent.ShowMessage("Moved \"$folderName\" to Private Folder"))
+            if (folderVideos.isEmpty()) {
+                _events.emit(HomeEvent.ShowMessage("No videos in \"$folderName\" to move to Private Vault."))
+                return@launch
+            }
+            moveVideosToVault(
+                videos = folderVideos,
+                vaultFolderKey = folderKey,
+                vaultFolderName = folderName,
+                label = "\"$folderName\""
+            )
         }
     }
 
     fun onUnlockFolderFromPrivate(folderKey: String, folderName: String) {
         viewModelScope.launch {
-            preferencesRepository.unlockFolderKey(folderKey)
-            _events.emit(HomeEvent.ShowMessage("Unlocked \"$folderName\" to public library"))
+            if (_vaultTransferProgress.value != null) return@launch
+            val hasVaultEntries = privateVaultStorage.entries.value.any { it.vaultFolderKey == folderKey }
+            val hasLegacyFolder = folderKey in uiState.value.userSettings.lockedFolderKeys
+
+            if (hasVaultEntries) {
+                try {
+                    val entriesInFolder = privateVaultStorage.entries.value.filter { it.vaultFolderKey == folderKey }
+                    val totalBytes = entriesInFolder.sumOf { File(it.vaultFilePath).length().coerceAtLeast(0L) }
+                    _vaultTransferProgress.value = VaultTransferProgress(
+                        title = "Restoring from Private Vault...",
+                        fileName = entriesInFolder.firstOrNull()?.displayName ?: folderName,
+                        bytesProcessed = 0L,
+                        totalBytes = totalBytes,
+                        currentIndex = 1,
+                        totalCount = entriesInFolder.size.coerceAtLeast(1)
+                    )
+                    val restoreResult = privateVaultStorage.restoreFolderToPublic(folderKey) { progress ->
+                        _vaultTransferProgress.value = progress
+                    }
+                    restoreResult.onSuccess { restoredCount ->
+                        if (hasLegacyFolder) {
+                            preferencesRepository.unlockFolderKey(folderKey)
+                        }
+                        controls.update {
+                            if (it.privateSelectedFolderKey == folderKey) {
+                                it.copy(privateSelectedFolderKey = null)
+                            } else {
+                                it
+                            }
+                        }
+                        mediaRepository.refreshLibrary()
+                        _events.emit(HomeEvent.ShowMessage("Restored $restoredCount video(s) from \"$folderName\""))
+                    }.onFailure { err ->
+                        _events.emit(
+                            HomeEvent.ShowMessage(err.message ?: "Failed to restore \"$folderName\".")
+                        )
+                    }
+                } finally {
+                    _vaultTransferProgress.value = null
+                }
+            } else if (hasLegacyFolder) {
+                preferencesRepository.unlockFolderKey(folderKey)
+                _events.emit(HomeEvent.ShowMessage("Unlocked \"$folderName\" to public library"))
+            }
         }
     }
 
     fun onLockMediaToPrivate(entry: MediaEntry) {
         viewModelScope.launch {
-            preferencesRepository.lockMediaUri(entry.contentUri.toString())
-            _events.emit(HomeEvent.ShowMessage("Moved \"${entry.displayName}\" to Private Folder"))
+            when (entry) {
+                is MediaEntry.Video -> {
+                    moveVideosToVault(
+                        videos = listOf(entry.item),
+                        vaultFolderKey = null,
+                        vaultFolderName = null,
+                        label = "\"${entry.displayName}\""
+                    )
+                }
+                is MediaEntry.Audio -> {
+                    _events.emit(HomeEvent.ShowMessage("Only videos can be moved to Private Vault."))
+                }
+            }
         }
     }
 
     fun onUnlockVideoFromPrivate(video: VideoItem) {
         viewModelScope.launch {
-            preferencesRepository.unlockMediaUri(video.contentUri.toString())
-            _events.emit(HomeEvent.ShowMessage("Restored \"${video.displayName}\" to public library"))
+            if (_vaultTransferProgress.value != null) return@launch
+            val vaultEntry = findVaultEntry(video.id, video.contentUri.toString())
+            if (vaultEntry != null) {
+                try {
+                    val fileSize = File(vaultEntry.vaultFilePath).length().coerceAtLeast(vaultEntry.sizeBytes)
+                    _vaultTransferProgress.value = VaultTransferProgress(
+                        title = "Restoring from Private Vault...",
+                        fileName = vaultEntry.displayName,
+                        bytesProcessed = 0L,
+                        totalBytes = fileSize,
+                        currentIndex = 1,
+                        totalCount = 1
+                    )
+                    privateVaultStorage.restoreEntryToPublic(vaultEntry) { progress ->
+                        _vaultTransferProgress.value = progress
+                    }.onSuccess {
+                        preferencesRepository.unlockMediaUri(video.contentUri.toString())
+                        mediaRepository.refreshLibrary()
+                        _events.emit(
+                            HomeEvent.ShowMessage("Restored \"${video.displayName}\" to public library")
+                        )
+                    }.onFailure { err ->
+                        _events.emit(
+                            HomeEvent.ShowMessage(err.message ?: "Failed to restore \"${video.displayName}\".")
+                        )
+                    }
+                } finally {
+                    _vaultTransferProgress.value = null
+                }
+            } else {
+                preferencesRepository.unlockMediaUri(video.contentUri.toString())
+                _events.emit(HomeEvent.ShowMessage("Restored \"${video.displayName}\" to public library"))
+            }
+        }
+    }
+
+    private suspend fun moveVideosToVault(
+        videos: List<VideoItem>,
+        vaultFolderKey: String?,
+        vaultFolderName: String?,
+        label: String
+    ) {
+        if (_vaultTransferProgress.value != null) return
+        val totalExpectedBytes = videos.sumOf { it.sizeBytes.coerceAtLeast(0L) }
+        val spaceCheck = privateVaultStorage.checkAvailableInternalSpace(totalExpectedBytes)
+        if (spaceCheck.isFailure) {
+            _events.emit(
+                HomeEvent.ShowMessage(
+                    spaceCheck.exceptionOrNull()?.message ?: "Not enough internal storage space"
+                )
+            )
+            return
+        }
+
+        val stagedEntries = try {
+            _vaultTransferProgress.value = VaultTransferProgress(
+                title = "Moving to Private Vault...",
+                fileName = videos.first().displayName,
+                bytesProcessed = 0L,
+                totalBytes = totalExpectedBytes,
+                currentIndex = 1,
+                totalCount = videos.size
+            )
+            val stageResult = privateVaultStorage.stageCopyVideosToVault(
+                videos = videos,
+                vaultFolderKey = vaultFolderKey,
+                vaultFolderName = vaultFolderName,
+                onProgress = { progress -> _vaultTransferProgress.value = progress }
+            )
+            if (stageResult.isFailure) {
+                _events.emit(
+                    HomeEvent.ShowMessage(
+                        stageResult.exceptionOrNull()?.message ?: "Failed to copy file to Private Vault."
+                    )
+                )
+                return
+            }
+            stageResult.getOrThrow()
+        } finally {
+            _vaultTransferProgress.value = null
+        }
+
+        if (stagedEntries.isEmpty()) {
+            _events.emit(HomeEvent.ShowMessage("No files copied to Private Vault."))
+            return
+        }
+
+        val targets = stagedEntries.map { Uri.parse(it.originalUriString) to it.originalOrigin }
+        when (val deleteResult = mediaRepository.deleteOriginalsAfterVaultCopy(targets)) {
+            is VaultOriginalDeleteResult.Finished -> {
+                applyVaultDeleteOutcome(
+                    stagedEntries = stagedEntries,
+                    deletedUriStrings = deleteResult.deletedUriStrings,
+                    alreadyCommittedCount = 0,
+                    failedCount = deleteResult.failedCount,
+                    label = label
+                )
+            }
+            is VaultOriginalDeleteResult.RequiresConsent -> {
+                val immediateCommitted = stagedEntries.filter { it.originalUriString in deleteResult.deletedUriStrings }
+                if (immediateCommitted.isNotEmpty()) {
+                    privateVaultStorage.commitStagedEntries(immediateCommitted)
+                }
+                val remainingForConsent = stagedEntries.filter { it.originalUriString !in deleteResult.deletedUriStrings }
+                pendingVaultDelete = PendingVaultDelete(
+                    stagedEntries = remainingForConsent,
+                    consentUriStrings = deleteResult.consentUriStrings,
+                    remainingApi29UriStrings = deleteResult.remainingApi29UriStrings,
+                    isBatchMediaStoreRequest = deleteResult.isBatchMediaStoreRequest,
+                    alreadyCommittedCount = immediateCommitted.size,
+                    failedCount = deleteResult.failedCount,
+                    label = label
+                )
+                _events.emit(HomeEvent.LaunchIntentSender(deleteResult.intentSender))
+            }
+        }
+    }
+
+    private suspend fun applyVaultDeleteOutcome(
+        stagedEntries: List<VaultEntry>,
+        deletedUriStrings: Set<String>,
+        alreadyCommittedCount: Int,
+        failedCount: Int,
+        label: String
+    ) {
+        val succeeded = stagedEntries.filter { it.originalUriString in deletedUriStrings }
+        val failedOrSkipped = stagedEntries.filter { it.originalUriString !in deletedUriStrings }
+        if (succeeded.isNotEmpty()) {
+            privateVaultStorage.commitStagedEntries(succeeded)
+            mediaRepository.refreshLibrary()
+        }
+        if (failedOrSkipped.isNotEmpty()) {
+            privateVaultStorage.discardStagedFiles(failedOrSkipped)
+        }
+        val totalCommitted = alreadyCommittedCount + succeeded.size
+        when {
+            totalCommitted > 0 && failedCount == 0 && failedOrSkipped.isEmpty() -> {
+                _events.emit(HomeEvent.ShowMessage("Moved $label to Private Folder"))
+            }
+            totalCommitted > 0 -> {
+                _events.emit(
+                    HomeEvent.ShowMessage(
+                        "Moved $totalCommitted item(s) to Private Folder; ${failedOrSkipped.size} original(s) kept intact."
+                    )
+                )
+            }
+            else -> {
+                _events.emit(
+                    HomeEvent.ShowMessage("Could not remove original file — original kept intact.")
+                )
+            }
+        }
+    }
+
+    private fun findVaultEntry(entryId: String, uriString: String): VaultEntry? {
+        return privateVaultStorage.entries.value.firstOrNull { entry ->
+            "vault_${entry.vaultId}" == entryId ||
+                entry.vaultFilePath == uriString ||
+                Uri.fromFile(File(entry.vaultFilePath)).toString() == uriString
         }
     }
 
@@ -565,6 +876,10 @@ class HomeViewModel(
 
     fun onRenameRequested(entry: MediaEntry, requestedName: String) {
         viewModelScope.launch {
+            if (findVaultEntry(entry.id, entry.contentUri.toString()) != null) {
+                _events.emit(HomeEvent.ShowMessage("Restore video to public library before renaming."))
+                return@launch
+            }
             when (
                 val result = mediaRepository.renameMedia(
                     uri = entry.contentUri,
@@ -591,6 +906,12 @@ class HomeViewModel(
 
     fun onDeleteRequested(entry: MediaEntry) {
         viewModelScope.launch {
+            val vaultEntry = findVaultEntry(entry.id, entry.contentUri.toString())
+            if (vaultEntry != null) {
+                privateVaultStorage.deleteEntryPermanently(vaultEntry)
+                _events.emit(HomeEvent.ShowMessage("Deleted \"${entry.displayName}\" from Private Vault."))
+                return@launch
+            }
             when (
                 val result = mediaRepository.deleteMedia(
                     uri = entry.contentUri,
@@ -614,6 +935,85 @@ class HomeViewModel(
     }
 
     fun onConsentResult(resultCode: Int) {
+        val vaultPending = pendingVaultDelete
+        if (vaultPending != null) {
+            pendingVaultDelete = null
+            viewModelScope.launch {
+                if (resultCode != Activity.RESULT_OK) {
+                    privateVaultStorage.discardStagedFiles(vaultPending.stagedEntries)
+                    if (vaultPending.alreadyCommittedCount > 0) {
+                        mediaRepository.refreshLibrary()
+                        _events.emit(
+                            HomeEvent.ShowMessage(
+                                "Moved ${vaultPending.alreadyCommittedCount} video(s); remaining cancelled and kept intact."
+                            )
+                        )
+                    } else {
+                        _events.emit(HomeEvent.ShowMessage("Cancelled — original file kept intact."))
+                    }
+                    return@launch
+                }
+
+                if (vaultPending.isBatchMediaStoreRequest) {
+                    val consentedSet = vaultPending.consentUriStrings.toSet()
+                    applyVaultDeleteOutcome(
+                        stagedEntries = vaultPending.stagedEntries,
+                        deletedUriStrings = consentedSet,
+                        alreadyCommittedCount = vaultPending.alreadyCommittedCount,
+                        failedCount = vaultPending.failedCount,
+                        label = vaultPending.label
+                    )
+                    return@launch
+                }
+
+                val consentedUri = vaultPending.consentUriStrings.firstOrNull()
+                if (consentedUri == null) {
+                    privateVaultStorage.discardStagedFiles(vaultPending.stagedEntries)
+                    return@launch
+                }
+                when (
+                    val stepResult = mediaRepository.continueApi29VaultDeleteAfterConsent(
+                        consentedUriString = consentedUri,
+                        remainingUriStrings = vaultPending.remainingApi29UriStrings,
+                        priorFailedCount = vaultPending.failedCount
+                    )
+                ) {
+                    is VaultOriginalDeleteResult.Finished -> {
+                        applyVaultDeleteOutcome(
+                            stagedEntries = vaultPending.stagedEntries,
+                            deletedUriStrings = stepResult.deletedUriStrings,
+                            alreadyCommittedCount = vaultPending.alreadyCommittedCount,
+                            failedCount = stepResult.failedCount,
+                            label = vaultPending.label
+                        )
+                    }
+                    is VaultOriginalDeleteResult.RequiresConsent -> {
+                        val justDeleted = vaultPending.stagedEntries.filter {
+                            it.originalUriString in stepResult.deletedUriStrings
+                        }
+                        if (justDeleted.isNotEmpty()) {
+                            privateVaultStorage.commitStagedEntries(justDeleted)
+                        }
+                        val remainingEntries = vaultPending.stagedEntries.filter {
+                            it.originalUriString !in stepResult.deletedUriStrings &&
+                                (it.originalUriString in stepResult.consentUriStrings ||
+                                    it.originalUriString in stepResult.remainingApi29UriStrings)
+                        }
+                        pendingVaultDelete = vaultPending.copy(
+                            stagedEntries = remainingEntries,
+                            consentUriStrings = stepResult.consentUriStrings,
+                            remainingApi29UriStrings = stepResult.remainingApi29UriStrings,
+                            isBatchMediaStoreRequest = false,
+                            alreadyCommittedCount = vaultPending.alreadyCommittedCount + justDeleted.size,
+                            failedCount = stepResult.failedCount
+                        )
+                        _events.emit(HomeEvent.LaunchIntentSender(stepResult.intentSender))
+                    }
+                }
+            }
+            return
+        }
+
         val op = pendingOperation
         pendingOperation = null
 
@@ -648,6 +1048,10 @@ class HomeViewModel(
 
     fun onHideRequested(entry: MediaEntry) {
         viewModelScope.launch {
+            if (findVaultEntry(entry.id, entry.contentUri.toString()) != null) {
+                _events.emit(HomeEvent.ShowMessage("Already isolated inside Private Vault."))
+                return@launch
+            }
             mediaRepository.hideMedia(entry.contentUri)
             _events.emit(
                 HomeEvent.ShowMessage(
@@ -729,7 +1133,8 @@ class HomeViewModel(
             mediaRepository: MediaRepository,
             preferencesRepository: UserPreferencesRepository,
             appLockManager: AppLockManager,
-            updateManager: GitHubUpdateManager
+            updateManager: GitHubUpdateManager,
+            privateVaultStorage: PrivateVaultStorage
         ): ViewModelProvider.Factory =
             object : ViewModelProvider.Factory {
                 @Suppress("UNCHECKED_CAST")
@@ -738,7 +1143,8 @@ class HomeViewModel(
                         mediaRepository = mediaRepository,
                         preferencesRepository = preferencesRepository,
                         appLockManager = appLockManager,
-                        updateManager = updateManager
+                        updateManager = updateManager,
+                        privateVaultStorage = privateVaultStorage
                     ) as T
                 }
             }

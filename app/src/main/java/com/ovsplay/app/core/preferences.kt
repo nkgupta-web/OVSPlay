@@ -142,6 +142,9 @@ data class UserSettings(
     val bluetoothAutoSyncEnabled: Boolean = true,
     val bluetoothAudioDelayMs: Long = -150L,
     val appLockBiometricEnabled: Boolean = false,
+    val hasAcknowledgedVaultWarning: Boolean = false,
+    val vaultFailedPinAttempts: Int = 0,
+    val vaultLockoutUntilEpochMs: Long = 0L,
     val lockedFolderKeys: Set<String> = emptySet(),
     val lockedMediaUris: Set<String> = emptySet(),
     val encryptedPinPayload: String? = null,
@@ -182,6 +185,9 @@ class UserPreferencesRepository(private val context: Context) {
         val BT_AUTO_SYNC_ENABLED = booleanPreferencesKey("bt_auto_sync_enabled")
         val BT_AUDIO_DELAY_MS = longPreferencesKey("bt_audio_delay_ms")
         val APP_LOCK_BIOMETRIC = booleanPreferencesKey("app_lock_biometric")
+        val HAS_ACKNOWLEDGED_VAULT_WARNING = booleanPreferencesKey("has_acknowledged_vault_warning")
+        val VAULT_FAILED_PIN_ATTEMPTS = intPreferencesKey("vault_failed_pin_attempts")
+        val VAULT_LOCKOUT_UNTIL_EPOCH_MS = longPreferencesKey("vault_lockout_until_epoch_ms")
         val LOCKED_FOLDER_KEYS = stringSetPreferencesKey("locked_folder_keys")
         val LOCKED_MEDIA_URIS = stringSetPreferencesKey("locked_media_uris")
         val ENCRYPTED_PIN_PAYLOAD = stringPreferencesKey("encrypted_pin_payload")
@@ -249,6 +255,9 @@ class UserPreferencesRepository(private val context: Context) {
             bluetoothAutoSyncEnabled = prefs[Keys.BT_AUTO_SYNC_ENABLED] ?: true,
             bluetoothAudioDelayMs = (prefs[Keys.BT_AUDIO_DELAY_MS] ?: -150L).coerceIn(-500L, 500L),
             appLockBiometricEnabled = prefs[Keys.APP_LOCK_BIOMETRIC] ?: false,
+            hasAcknowledgedVaultWarning = prefs[Keys.HAS_ACKNOWLEDGED_VAULT_WARNING] ?: false,
+            vaultFailedPinAttempts = prefs[Keys.VAULT_FAILED_PIN_ATTEMPTS] ?: 0,
+            vaultLockoutUntilEpochMs = prefs[Keys.VAULT_LOCKOUT_UNTIL_EPOCH_MS] ?: 0L,
             lockedFolderKeys = prefs[Keys.LOCKED_FOLDER_KEYS]?.toSet() ?: emptySet(),
             lockedMediaUris = prefs[Keys.LOCKED_MEDIA_URIS]?.toSet() ?: emptySet(),
             encryptedPinPayload = prefs[Keys.ENCRYPTED_PIN_PAYLOAD],
@@ -408,6 +417,33 @@ class UserPreferencesRepository(private val context: Context) {
     suspend fun savePrivatePinPayload(payload: String) {
         context.dataStore.edit { prefs ->
             prefs[Keys.ENCRYPTED_PIN_PAYLOAD] = payload
+            prefs[Keys.VAULT_FAILED_PIN_ATTEMPTS] = 0
+            prefs[Keys.VAULT_LOCKOUT_UNTIL_EPOCH_MS] = 0L
+        }
+    }
+
+    suspend fun markVaultWarningAcknowledged() {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.HAS_ACKNOWLEDGED_VAULT_WARNING] = true
+        }
+    }
+
+    suspend fun recordFailedPinAttempt(maxAttempts: Int = 5, lockoutDurationMs: Long = 30_000L) {
+        context.dataStore.edit { prefs ->
+            val nextAttempts = (prefs[Keys.VAULT_FAILED_PIN_ATTEMPTS] ?: 0) + 1
+            if (nextAttempts >= maxAttempts) {
+                prefs[Keys.VAULT_FAILED_PIN_ATTEMPTS] = 0
+                prefs[Keys.VAULT_LOCKOUT_UNTIL_EPOCH_MS] = System.currentTimeMillis() + lockoutDurationMs
+            } else {
+                prefs[Keys.VAULT_FAILED_PIN_ATTEMPTS] = nextAttempts
+            }
+        }
+    }
+
+    suspend fun clearPinLockout() {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.VAULT_FAILED_PIN_ATTEMPTS] = 0
+            prefs[Keys.VAULT_LOCKOUT_UNTIL_EPOCH_MS] = 0L
         }
     }
 

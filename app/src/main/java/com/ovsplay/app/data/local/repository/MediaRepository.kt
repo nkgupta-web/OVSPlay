@@ -330,6 +330,20 @@ class MediaRepository(
         return result
     }
 
+    suspend fun deleteOriginalsAfterVaultCopy(
+        targets: List<Pair<Uri, MediaOrigin>>
+    ) = fileOperator.deleteOriginalsAfterVaultCopy(targets)
+
+    suspend fun continueApi29VaultDeleteAfterConsent(
+        consentedUriString: String,
+        remainingUriStrings: List<String>,
+        priorFailedCount: Int
+    ) = fileOperator.continueApi29VaultDeleteAfterConsent(
+        consentedUriString = consentedUriString,
+        remainingUriStrings = remainingUriStrings,
+        priorFailedCount = priorFailedCount
+    )
+
     suspend fun renameMedia(
         uri: Uri,
         origin: MediaOrigin,

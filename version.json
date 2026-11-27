@@ -1,0 +1,7 @@
+{
+  "versionCode": 2,
+  "versionName": "1.1.0",
+  "apkUrl": "https://github.com/nkgupta-web/OVSPlay/releases/download/v1.1.0/OVSPlay-v1.1.0.apk",
+  "releaseNotes": "• True internal-storage Private Vault (videos hidden from Gallery & external players)\n• Forgot PIN recovery via device lock screen\n• 30-second lockout after 5 wrong PIN attempts\n• Safer APK sharing guard",
+  "forceUpdate": false
+}

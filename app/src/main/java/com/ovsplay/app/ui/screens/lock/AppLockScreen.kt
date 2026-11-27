@@ -28,14 +28,17 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -44,6 +47,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.fragment.app.FragmentActivity
 import com.ovsplay.app.core.security.AppLockManager
+import kotlinx.coroutines.delay
 
 private val LOCK_KEY_BG = Color(0xFF1A1A20)
 private val LOCK_TEXT_MUTED = Color(0xFFA0A0A8)
@@ -53,8 +57,10 @@ private const val PRIVATE_PIN_LENGTH = 4
 fun PrivateFolderPinScreen(
     title: String = "Private Folder",
     biometricEnabled: Boolean,
+    lockoutUntilEpochMs: Long = 0L,
     onVerifyPin: (String) -> Boolean,
     onBiometricSuccess: () -> Unit,
+    onForgotPinAuthenticated: () -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
@@ -64,10 +70,27 @@ fun PrivateFolderPinScreen(
 
     var enteredPin by remember { mutableStateOf("") }
     var errorMessage by remember { mutableStateOf<String?>(null) }
+    var remainingLockoutSec by remember(lockoutUntilEpochMs) {
+        mutableLongStateOf(((lockoutUntilEpochMs - System.currentTimeMillis()).coerceAtLeast(0L) + 999L) / 1000L)
+    }
+    val isLockedOut = remainingLockoutSec > 0L
+
+    LaunchedEffect(lockoutUntilEpochMs) {
+        while (true) {
+            val remainingMs = lockoutUntilEpochMs - System.currentTimeMillis()
+            if (remainingMs <= 0L) {
+                remainingLockoutSec = 0L
+                break
+            }
+            remainingLockoutSec = (remainingMs + 999L) / 1000L
+            delay(1_000L)
+        }
+    }
 
     BackHandler(onBack = onDismiss)
 
     fun launchBiometric() {
+        if (isLockedOut) return
         val host = activity ?: return
         AppLockManager.showBiometricPrompt(
             activity = host,
@@ -78,8 +101,27 @@ fun PrivateFolderPinScreen(
         )
     }
 
-    LaunchedEffect(showBiometric) {
-        if (showBiometric) {
+    fun launchForgotPinRecovery() {
+        val host = activity
+        if (host == null) {
+            errorMessage = "Device authentication unavailable."
+            return
+        }
+        AppLockManager.showDeviceCredentialPrompt(
+            activity = host,
+            title = "Reset Vault PIN",
+            subtitle = "Authenticate with your device screen lock to set a new Vault PIN",
+            onSuccess = onForgotPinAuthenticated,
+            onFailureOrUnavailable = { msg ->
+                if (!msg.isNullOrBlank()) {
+                    errorMessage = msg
+                }
+            }
+        )
+    }
+
+    LaunchedEffect(showBiometric, isLockedOut) {
+        if (showBiometric && !isLockedOut) {
             launchBiometric()
         }
     }
@@ -132,10 +174,15 @@ fun PrivateFolderPinScreen(
                 textAlign = TextAlign.Center
             )
             Spacer(modifier = Modifier.height(6.dp))
+            val statusText = when {
+                isLockedOut -> "Too many attempts. Try again in ${remainingLockoutSec}s"
+                errorMessage != null -> errorMessage!!
+                else -> "Enter 4-digit PIN"
+            }
             Text(
-                text = errorMessage ?: "Enter 4-digit PIN",
+                text = statusText,
                 style = MaterialTheme.typography.bodyMedium,
-                color = if (errorMessage != null) MaterialTheme.colorScheme.error else LOCK_TEXT_MUTED,
+                color = if (isLockedOut || errorMessage != null) MaterialTheme.colorScheme.error else LOCK_TEXT_MUTED,
                 textAlign = TextAlign.Center
             )
 
@@ -149,8 +196,9 @@ fun PrivateFolderPinScreen(
             Spacer(modifier = Modifier.height(30.dp))
 
             NumericPinPad(
+                enabled = !isLockedOut,
                 onDigit = { digit ->
-                    if (enteredPin.length < PRIVATE_PIN_LENGTH) {
+                    if (!isLockedOut && enteredPin.length < PRIVATE_PIN_LENGTH) {
                         errorMessage = null
                         enteredPin += digit
                         if (enteredPin.length == PRIVATE_PIN_LENGTH) {
@@ -164,7 +212,7 @@ fun PrivateFolderPinScreen(
                     }
                 },
                 onBackspace = {
-                    if (enteredPin.isNotEmpty()) {
+                    if (!isLockedOut && enteredPin.isNotEmpty()) {
                         errorMessage = null
                         enteredPin = enteredPin.dropLast(1)
                     }
@@ -175,10 +223,11 @@ fun PrivateFolderPinScreen(
                 Spacer(modifier = Modifier.height(22.dp))
                 Surface(
                     shape = RoundedCornerShape(999.dp),
-                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                    color = MaterialTheme.colorScheme.primary.copy(alpha = if (isLockedOut) 0.06f else 0.14f),
                     modifier = Modifier
+                        .alpha(if (isLockedOut) 0.45f else 1f)
                         .clip(RoundedCornerShape(999.dp))
-                        .clickable(onClick = ::launchBiometric)
+                        .clickable(enabled = !isLockedOut, onClick = ::launchBiometric)
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp),
@@ -199,6 +248,15 @@ fun PrivateFolderPinScreen(
                     }
                 }
             }
+
+            Spacer(modifier = Modifier.height(12.dp))
+            TextButton(onClick = ::launchForgotPinRecovery) {
+                Text(
+                    text = "Forgot PIN?",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
         }
     }
 }
@@ -208,6 +266,7 @@ fun PrivatePinSetupScreen(
     isChangePin: Boolean = false,
     initialBiometricEnabled: Boolean = true,
     showBiometricToggle: Boolean = true,
+    titleOverride: String? = null,
     onDismiss: () -> Unit,
     onPinConfirmed: (pin: String, enableBiometric: Boolean?) -> Unit
 ) {
@@ -279,6 +338,7 @@ fun PrivatePinSetupScreen(
             Text(
                 text = when {
                     isConfirmStep -> "Confirm 4-digit PIN"
+                    titleOverride != null -> titleOverride
                     isChangePin -> "New 4-digit PIN"
                     else -> "Set 4-digit PIN"
                 },
@@ -402,6 +462,7 @@ private fun PinDotIndicatorRow(
 
 @Composable
 private fun NumericPinPad(
+    enabled: Boolean = true,
     onDigit: (String) -> Unit,
     onBackspace: () -> Unit
 ) {
@@ -410,11 +471,14 @@ private fun NumericPinPad(
         listOf("4", "5", "6"),
         listOf("7", "8", "9")
     )
-    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+    Column(
+        modifier = Modifier.alpha(if (enabled) 1f else 0.42f),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
         rows.forEach { rowDigits ->
             Row(horizontalArrangement = Arrangement.spacedBy(22.dp)) {
                 rowDigits.forEach { digit ->
-                    KeypadCircleButton(label = digit) { onDigit(digit) }
+                    KeypadCircleButton(label = digit, enabled = enabled) { onDigit(digit) }
                 }
             }
         }
@@ -423,10 +487,11 @@ private fun NumericPinPad(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Spacer(modifier = Modifier.size(68.dp))
-            KeypadCircleButton(label = "0") { onDigit("0") }
+            KeypadCircleButton(label = "0", enabled = enabled) { onDigit("0") }
             KeypadIconButton(
                 icon = Icons.AutoMirrored.Rounded.Backspace,
                 contentDescription = "Delete digit",
+                enabled = enabled,
                 onClick = onBackspace
             )
         }
@@ -436,6 +501,7 @@ private fun NumericPinPad(
 @Composable
 private fun KeypadCircleButton(
     label: String,
+    enabled: Boolean = true,
     onClick: () -> Unit
 ) {
     Surface(
@@ -444,7 +510,7 @@ private fun KeypadCircleButton(
         modifier = Modifier
             .size(68.dp)
             .clip(CircleShape)
-            .clickable(onClick = onClick)
+            .clickable(enabled = enabled, onClick = onClick)
     ) {
         Box(contentAlignment = Alignment.Center) {
             Text(
@@ -461,6 +527,7 @@ private fun KeypadIconButton(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     contentDescription: String,
     tint: Color = Color.White,
+    enabled: Boolean = true,
     onClick: () -> Unit
 ) {
     Surface(
@@ -469,7 +536,7 @@ private fun KeypadIconButton(
         modifier = Modifier
             .size(68.dp)
             .clip(CircleShape)
-            .clickable(onClick = onClick)
+            .clickable(enabled = enabled, onClick = onClick)
     ) {
         Box(contentAlignment = Alignment.Center) {
             Icon(

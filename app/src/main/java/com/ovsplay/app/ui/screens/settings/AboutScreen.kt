@@ -103,6 +103,29 @@ fun AboutScreen(
     BackHandler(onBack = onBack)
 
     fun shareInstalledApk() {
+        val splitDirs = context.applicationInfo.splitSourceDirs
+        if (!splitDirs.isNullOrEmpty()) {
+            Toast.makeText(
+                context,
+                "Split build detected — sharing download link instead",
+                Toast.LENGTH_LONG
+            ).show()
+            val linkIntent = Intent(Intent.ACTION_SEND).apply {
+                type = "text/plain"
+                putExtra(Intent.EXTRA_SUBJECT, "OVSPlay v${BuildConfig.VERSION_NAME}")
+                putExtra(
+                    Intent.EXTRA_TEXT,
+                    "Download OVSPlay (4K MKV & HEVC Offline Video Player):\nhttps://github.com/nkgupta-web/OVSPlay/releases/latest"
+                )
+            }
+            runCatching {
+                context.startActivity(Intent.createChooser(linkIntent, "Share OVSPlay"))
+            }.onFailure {
+                Toast.makeText(context, "No app found to share link.", Toast.LENGTH_SHORT).show()
+            }
+            return
+        }
+
         if (isPreparingApkShare) return
         isPreparingApkShare = true
         coroutineScope.launch {
@@ -665,65 +688,91 @@ fun AboutScreen(
 
     val latest = updateState.latestRelease
     if (showUpdateDialog && latest != null) {
-        AlertDialog(
-            onDismissRequest = { if (!updateState.isDownloading) showUpdateDialog = false },
-            containerColor = ABOUT_CARD_BG,
-            title = {
-                Text("Update Available: v${latest.versionName}")
-            },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        text = latest.releaseNotes,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = ABOUT_TEXT_MUTED
+        AppUpdateDialog(
+            updateState = updateState,
+            dismissLabel = "Close",
+            onDownloadAndInstall = onDownloadAndInstall,
+            onOpenReleaseUrl = onOpenReleaseUrl,
+            onDismiss = { showUpdateDialog = false }
+        )
+    }
+}
+
+@Composable
+fun AppUpdateDialog(
+    updateState: UpdateCheckState,
+    dismissLabel: String = "Later",
+    onDownloadAndInstall: () -> Unit,
+    onOpenReleaseUrl: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val latest = updateState.latestRelease ?: return
+    val isForced = latest.forceUpdate
+
+    AlertDialog(
+        onDismissRequest = {
+            if (!isForced && !updateState.isDownloading) {
+                onDismiss()
+            }
+        },
+        containerColor = ABOUT_CARD_BG,
+        title = {
+            Text("Update Available: v${latest.versionName}")
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = latest.releaseNotes,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = ABOUT_TEXT_MUTED
+                )
+                if (updateState.isDownloading) {
+                    val pct = updateState.downloadProgressPercent ?: 0
+                    LinearProgressIndicator(
+                        progress = { pct / 100f },
+                        modifier = Modifier.fillMaxWidth()
                     )
-                    if (updateState.isDownloading) {
-                        val pct = updateState.downloadProgressPercent ?: 0
-                        LinearProgressIndicator(
-                            progress = { pct / 100f },
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        Text(
-                            text = "Downloading APK... $pct%",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                    }
-                    updateState.downloadError?.let { err ->
-                        Text(
-                            text = err,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.error
-                        )
+                    Text(
+                        text = "Downloading APK... $pct%",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+                updateState.downloadError?.let { err ->
+                    Text(
+                        text = err,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                enabled = !updateState.isDownloading,
+                onClick = onDownloadAndInstall
+            ) {
+                Text(if (latest.apkDownloadUrl != null) "Download & Install APK" else "Open Release")
+            }
+        },
+        dismissButton = {
+            Row {
+                if (latest.apkDownloadUrl != null && !updateState.isDownloading) {
+                    TextButton(onClick = { onOpenReleaseUrl(latest.htmlUrl) }) {
+                        Text("View Release")
                     }
                 }
-            },
-            confirmButton = {
-                Button(
-                    enabled = !updateState.isDownloading,
-                    onClick = onDownloadAndInstall
-                ) {
-                    Text(if (latest.apkDownloadUrl != null) "Download & Install APK" else "Open Release")
-                }
-            },
-            dismissButton = {
-                Row {
-                    if (latest.apkDownloadUrl != null && !updateState.isDownloading) {
-                        TextButton(onClick = { onOpenReleaseUrl(latest.htmlUrl) }) {
-                            Text("View Release")
-                        }
-                    }
+                if (!isForced) {
                     TextButton(
                         enabled = !updateState.isDownloading,
-                        onClick = { showUpdateDialog = false }
+                        onClick = onDismiss
                     ) {
-                        Text("Close")
+                        Text(dismissLabel)
                     }
                 }
             }
-        )
-    }
+        }
+    )
 }
 
 @Composable

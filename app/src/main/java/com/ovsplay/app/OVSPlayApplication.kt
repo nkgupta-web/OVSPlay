@@ -8,6 +8,7 @@ import com.ovsplay.app.core.preferences.UserPreferencesRepository
 import com.ovsplay.app.core.security.AppLockManager
 import com.ovsplay.app.core.updater.GitHubUpdateManager
 import com.ovsplay.app.data.local.repository.MediaRepository
+import com.ovsplay.app.data.local.vault.PrivateVaultStorage
 import com.ovsplay.app.playback.engine.VlcPlaybackEngine
 import com.ovsplay.app.playback.repository.PlaybackRepository
 
@@ -28,9 +29,13 @@ class OVSPlayApplication : Application(), ImageLoaderFactory {
     lateinit var updateManager: GitHubUpdateManager
         private set
 
+    lateinit var privateVaultStorage: PrivateVaultStorage
+        private set
+
     override fun onCreate() {
         super.onCreate()
         preferencesRepository = UserPreferencesRepository(this)
+        privateVaultStorage = PrivateVaultStorage(this)
         mediaRepository = MediaRepository(
             context = this,
             preferencesRepository = preferencesRepository
