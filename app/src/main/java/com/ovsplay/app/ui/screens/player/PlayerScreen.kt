@@ -5,9 +5,14 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
+import android.graphics.SurfaceTexture
 import android.media.AudioManager
 import android.provider.Settings
 import android.text.format.Formatter
+import android.view.SurfaceHolder
+import android.view.SurfaceView
+import android.view.TextureView
+import android.view.ViewStub
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
@@ -108,6 +113,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -245,6 +251,7 @@ fun PlayerScreen(
     onHideLockOverlay: () -> Unit,
     onDoubleTapSeekSecondsSelected: (Int) -> Unit,
     onLiveScrubToggled: (Boolean) -> Unit = {},
+    onResumeAfterReturnToggled: (Boolean) -> Unit = {},
     onBrightnessGestureToggled: (Boolean) -> Unit,
     onVolumeGestureToggled: (Boolean) -> Unit,
     onHorizontalSeekGestureToggled: (Boolean) -> Unit,
@@ -256,9 +263,13 @@ fun PlayerScreen(
     onHideControls: () -> Unit,
     onOpenPanel: (PlayerPanel) -> Unit,
     onDismissPanel: () -> Unit,
-    onAttachVideoLayout: (VLCVideoLayout) -> Unit,
-    onDetachVideoLayout: (VLCVideoLayout) -> Unit,
-    onSurfaceSizeChanged: (Int, Int) -> Unit = { _, _ -> },
+    onRegisterVideoLayout: (VLCVideoLayout) -> Unit,
+    onUnregisterVideoLayout: (VLCVideoLayout) -> Unit,
+    onSurfaceAvailable: (VLCVideoLayout, Int, Int) -> Unit,
+    onSurfaceSizeChanged: (VLCVideoLayout, Int, Int, String) -> Unit,
+    onSurfaceDestroyed: (VLCVideoLayout) -> Unit,
+    onTextureFrameRendered: () -> Unit,
+    onSyncSurfaceSizeAndAspect: (String) -> Unit,
     onMinimize: () -> Unit,
     onCloseSession: () -> Unit
 ) {
@@ -397,7 +408,18 @@ fun PlayerScreen(
     val latestOnToggleControls by rememberUpdatedState(onToggleControls)
     val latestOnToggleLockOverlay by rememberUpdatedState(onToggleLockOverlay)
     val latestOnVolumeBoost by rememberUpdatedState(onSoftwareVolumeBoostChanged)
+    val latestOnRegisterVideoLayout by rememberUpdatedState(onRegisterVideoLayout)
+    val latestOnSurfaceAvailable by rememberUpdatedState(onSurfaceAvailable)
     val latestOnSurfaceSizeChanged by rememberUpdatedState(onSurfaceSizeChanged)
+    val latestOnSurfaceDestroyed by rememberUpdatedState(onSurfaceDestroyed)
+    val latestOnTextureFrameRendered by rememberUpdatedState(onTextureFrameRendered)
+    val latestOnSyncSurfaceSizeAndAspect by rememberUpdatedState(onSyncSurfaceSizeAndAspect)
+
+    LaunchedEffect(isLandscape, isTheaterFullscreen, isInPip) {
+        latestOnSyncSurfaceSizeAndAspect(
+            "layoutState(land=$isLandscape,fs=$isTheaterFullscreen,pip=$isInPip)"
+        )
+    }
 
     val audioManager = remember(context) {
         context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
@@ -428,31 +450,120 @@ fun PlayerScreen(
             modifier = videoCanvasModifier.background(Color.Black)
         ) {
             val shouldKeepScreenOn = engineState.status == PlaybackStatus.PLAYING && !isInPip
-            AndroidView(
-                modifier = Modifier.fillMaxSize(),
-                factory = { ctx ->
-                    VLCVideoLayout(ctx).apply {
-                        keepScreenOn = shouldKeepScreenOn
-                        addOnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
+            key(engineState.surfaceLayoutNonce, uiState.useTextureViewDebug) {
+                AndroidView(
+                    modifier = Modifier.fillMaxSize(),
+                    factory = { ctx ->
+                        val layout = VLCVideoLayout(ctx).apply {
+                            keepScreenOn = shouldKeepScreenOn
+                        }
+                        val res = ctx.resources
+                        val pkg = ctx.packageName
+                        val releaseActions = mutableListOf<() -> Unit>()
+
+                        if (uiState.useTextureViewDebug) {
+                            val stubId = res.getIdentifier("texture_stub", "id", pkg)
+                            val inflatedId = res.getIdentifier("texture_video", "id", pkg)
+                            val tv: TextureView? = (stubId.takeIf { it != 0 }?.let { layout.findViewById<ViewStub>(it)?.inflate() }
+                                ?: inflatedId.takeIf { it != 0 }?.let { layout.findViewById(it) }) as? TextureView
+                            tv?.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                                override fun onSurfaceTextureAvailable(
+                                    surface: SurfaceTexture,
+                                    width: Int,
+                                    height: Int
+                                ) {
+                                    latestOnSurfaceAvailable(
+                                        layout,
+                                        layout.width.takeIf { it > 0 } ?: width,
+                                        layout.height.takeIf { it > 0 } ?: height
+                                    )
+                                }
+
+                                override fun onSurfaceTextureSizeChanged(
+                                    surface: SurfaceTexture,
+                                    width: Int,
+                                    height: Int
+                                ) {
+                                    latestOnSurfaceSizeChanged(
+                                        layout,
+                                        layout.width.takeIf { it > 0 } ?: width,
+                                        layout.height.takeIf { it > 0 } ?: height,
+                                        "textureSize"
+                                    )
+                                }
+
+                                override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {
+                                    latestOnSurfaceDestroyed(layout)
+                                    return true
+                                }
+
+                                override fun onSurfaceTextureUpdated(surface: SurfaceTexture) {
+                                    latestOnTextureFrameRendered()
+                                }
+                            }
+                        } else {
+                            val stubId = res.getIdentifier("surface_stub", "id", pkg)
+                            val inflatedId = res.getIdentifier("surface_video", "id", pkg)
+                            val sv: SurfaceView? = (stubId.takeIf { it != 0 }?.let { layout.findViewById<ViewStub>(it)?.inflate() }
+                                ?: inflatedId.takeIf { it != 0 }?.let { layout.findViewById(it) }) as? SurfaceView
+                            if (sv != null) {
+                                val holderCallback = object : SurfaceHolder.Callback {
+                                    override fun surfaceCreated(holder: SurfaceHolder) {
+                                        latestOnSurfaceAvailable(
+                                            layout,
+                                            layout.width.takeIf { it > 0 } ?: sv.width,
+                                            layout.height.takeIf { it > 0 } ?: sv.height
+                                        )
+                                    }
+
+                                    override fun surfaceChanged(
+                                        holder: SurfaceHolder,
+                                        format: Int,
+                                        width: Int,
+                                        height: Int
+                                    ) {
+                                        latestOnSurfaceSizeChanged(
+                                            layout,
+                                            layout.width.takeIf { it > 0 } ?: width,
+                                            layout.height.takeIf { it > 0 } ?: height,
+                                            "surfaceHolder"
+                                        )
+                                    }
+
+                                    override fun surfaceDestroyed(holder: SurfaceHolder) {
+                                        latestOnSurfaceDestroyed(layout)
+                                    }
+                                }
+                                sv.holder.addCallback(holderCallback)
+                                releaseActions += { sv.holder.removeCallback(holderCallback) }
+                            }
+                        }
+
+                        layout.addOnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
                             val newW = right - left
                             val newH = bottom - top
                             if (newW > 0 && newH > 0 && (newW != oldRight - oldLeft || newH != oldBottom - oldTop)) {
-                                latestOnSurfaceSizeChanged(newW, newH)
+                                latestOnSurfaceSizeChanged(layout, newW, newH, "layoutChange")
                             }
                         }
-                        onAttachVideoLayout(this)
+                        layout.tag = releaseActions
+                        latestOnRegisterVideoLayout(layout)
+                        layout
+                    },
+                    update = { layout ->
+                        if (layout.keepScreenOn != shouldKeepScreenOn) {
+                            layout.keepScreenOn = shouldKeepScreenOn
+                        }
+                    },
+                    onRelease = { layout ->
+                        layout.keepScreenOn = false
+                        @Suppress("UNCHECKED_CAST")
+                        (layout.tag as? List<() -> Unit>)?.forEach { action -> runCatching { action() } }
+                        layout.tag = null
+                        onUnregisterVideoLayout(layout)
                     }
-                },
-                update = { layout ->
-                    if (layout.keepScreenOn != shouldKeepScreenOn) {
-                        layout.keepScreenOn = shouldKeepScreenOn
-                    }
-                },
-                onRelease = { layout ->
-                    layout.keepScreenOn = false
-                    onDetachVideoLayout(layout)
-                }
-            )
+                )
+            }
 
             if (media != null && uiState.isEffectiveAudioOnly) {
                 AudioOnlyModeOverlay(
@@ -1101,6 +1212,7 @@ fun PlayerScreen(
                     onAutoResumeToggled = onAutoResumeToggled,
                     onDoubleTapSeekSelected = onDoubleTapSeekSecondsSelected,
                     onLiveScrubToggled = onLiveScrubToggled,
+                    onResumeAfterReturnToggled = onResumeAfterReturnToggled,
                     onJumpToTime = { posMs ->
                         onJumpToTime(posMs)
                         onDismissPanel()
@@ -2157,6 +2269,7 @@ private fun PlaybackSettingsDrawerSheet(
     onAutoResumeToggled: (Boolean) -> Unit,
     onDoubleTapSeekSelected: (Int) -> Unit,
     onLiveScrubToggled: (Boolean) -> Unit,
+    onResumeAfterReturnToggled: (Boolean) -> Unit,
     onJumpToTime: (Long) -> Unit,
     onBrightnessGestureToggled: (Boolean) -> Unit,
     onVolumeGestureToggled: (Boolean) -> Unit,
@@ -2377,6 +2490,7 @@ private fun PlaybackSettingsDrawerSheet(
                     HorizontalDivider(color = COLOROS_DIVIDER)
                     DrawerSwitchRow("Auto-rotate with device", uiState.autoRotateEnabled, onAutoRotateToggled)
                     DrawerSwitchRow("Resume automatically", uiState.resumePlaybackAutomatically, onAutoResumeToggled)
+                    DrawerSwitchRow("Resume playback after returning", uiState.resumePlaybackAfterReturn, onResumeAfterReturnToggled)
                     DrawerSwitchRow("Live scrub while dragging", uiState.liveScrubEnabled, onLiveScrubToggled)
                     if (engineState.durationMs > 0L && engineState.isSeekable) {
                         OutlinedButton(

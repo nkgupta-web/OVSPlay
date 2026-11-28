@@ -147,6 +147,7 @@ data class UserSettings(
     val accentColorHex: Long = AccentPreset.ELECTRIC_BLUE.colorHex,
     val doubleTapSeekSeconds: Int = 10,
     val liveScrubEnabled: Boolean = false,
+    val resumePlaybackAfterReturn: Boolean = false,
     val useTextureViewDebug: Boolean = false,
     val playerDebugOptionsUnlocked: Boolean = false,
     val enableBrightnessGesture: Boolean = true,
@@ -186,6 +187,7 @@ class UserPreferencesRepository(private val context: Context) {
         val ACCENT_COLOR = longPreferencesKey("accent_color")
         val DOUBLE_TAP_SEEK = intPreferencesKey("double_tap_seek")
         val LIVE_SCRUB_ENABLED = booleanPreferencesKey("live_scrub_enabled")
+        val RESUME_AFTER_RETURN = booleanPreferencesKey("resume_playback_after_return")
         val USE_TEXTURE_VIEW_DEBUG = booleanPreferencesKey("use_texture_view_debug")
         val PLAYER_DEBUG_UNLOCKED = booleanPreferencesKey("player_debug_options_unlocked")
         val GESTURE_BRIGHTNESS = booleanPreferencesKey("gesture_brightness")
@@ -241,6 +243,7 @@ class UserPreferencesRepository(private val context: Context) {
             accentColorHex = prefs[Keys.ACCENT_COLOR] ?: AccentPreset.ELECTRIC_BLUE.colorHex,
             doubleTapSeekSeconds = prefs[Keys.DOUBLE_TAP_SEEK] ?: 10,
             liveScrubEnabled = prefs[Keys.LIVE_SCRUB_ENABLED] ?: false,
+            resumePlaybackAfterReturn = prefs[Keys.RESUME_AFTER_RETURN] ?: false,
             useTextureViewDebug = prefs[Keys.USE_TEXTURE_VIEW_DEBUG] ?: false,
             playerDebugOptionsUnlocked = prefs[Keys.PLAYER_DEBUG_UNLOCKED] ?: false,
             enableBrightnessGesture = prefs[Keys.GESTURE_BRIGHTNESS] ?: true,
@@ -404,6 +407,10 @@ class UserPreferencesRepository(private val context: Context) {
 
     suspend fun updateLiveScrubEnabled(enabled: Boolean) {
         context.dataStore.edit { it[Keys.LIVE_SCRUB_ENABLED] = enabled }
+    }
+
+    suspend fun updateResumePlaybackAfterReturn(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.RESUME_AFTER_RETURN] = enabled }
     }
 
     suspend fun updateUseTextureViewDebug(enabled: Boolean) {

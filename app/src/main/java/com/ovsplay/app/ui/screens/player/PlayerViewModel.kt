@@ -150,6 +150,8 @@ class PlayerViewModel(
             lockOverlayVisible = ctrls.lockOverlayVisible,
             doubleTapSeekSeconds = settings.doubleTapSeekSeconds,
             liveScrubEnabled = settings.liveScrubEnabled,
+            resumePlaybackAfterReturn = settings.resumePlaybackAfterReturn,
+            useTextureViewDebug = settings.useTextureViewDebug,
             enableBrightnessGesture = settings.enableBrightnessGesture,
             enableVolumeGesture = settings.enableVolumeGesture,
             enableHorizontalSeekGesture = settings.enableHorizontalSeekGesture,
@@ -211,8 +213,38 @@ class PlayerViewModel(
         }
     }
 
-    fun onSurfaceSizeChanged(width: Int, height: Int) {
-        playbackRepository.updateSurfaceSize(width, height)
+    fun onResumeAfterReturnToggled(enabled: Boolean) {
+        viewModelScope.launch {
+            preferencesRepository.updateResumePlaybackAfterReturn(enabled)
+        }
+    }
+
+    fun onRegisterVideoLayout(layout: VLCVideoLayout) {
+        playbackRepository.registerVideoLayout(layout)
+    }
+
+    fun onUnregisterVideoLayout(layout: VLCVideoLayout) {
+        playbackRepository.unregisterVideoLayout(layout)
+    }
+
+    fun onSurfaceAvailable(layout: VLCVideoLayout, width: Int, height: Int) {
+        playbackRepository.onSurfaceAvailable(layout, width, height)
+    }
+
+    fun onSurfaceSizeChanged(layout: VLCVideoLayout, width: Int, height: Int, source: String) {
+        playbackRepository.onSurfaceSizeChanged(layout, width, height, source)
+    }
+
+    fun onSurfaceDestroyed(layout: VLCVideoLayout) {
+        playbackRepository.onSurfaceDestroyed(layout)
+    }
+
+    fun onTextureFrameRendered() {
+        playbackRepository.onTextureFrameRendered()
+    }
+
+    fun syncSurfaceSizeAndAspect(reason: String) {
+        playbackRepository.syncSurfaceSizeAndAspect(reason)
     }
 
     fun onNextClicked() {
@@ -607,14 +639,6 @@ class PlayerViewModel(
         playbackRepository.detachVideoLayout(layout)
     }
 
-    fun onBackgrounded() {
-        playbackRepository.onBackgroundedAsync()
-    }
-
-    fun onForegroundResume() {
-        playbackRepository.onForegroundResume()
-    }
-
     fun onPictureInPictureChanged(inPip: Boolean) {
         if (inPip) {
             preHoldSpeed = null
@@ -626,6 +650,7 @@ class PlayerViewModel(
                 isHold2xActive = if (inPip) false else it.isHold2xActive
             )
         }
+        playbackRepository.syncSurfaceSizeAndAspect(if (inPip) "PiP_enter" else "PiP_exit")
     }
 
     fun onMinimizePlayer() {

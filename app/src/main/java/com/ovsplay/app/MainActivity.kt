@@ -1,5 +1,6 @@
 package com.ovsplay.app
 
+import android.app.KeyguardManager
 import android.app.PendingIntent
 import android.app.PictureInPictureParams
 import android.app.RemoteAction
@@ -358,6 +359,7 @@ class MainActivity : FragmentActivity() {
                                 onHideLockOverlay = playerViewModel::onHideLockOverlay,
                                 onDoubleTapSeekSecondsSelected = playerViewModel::onDoubleTapSeekSecondsSelected,
                                 onLiveScrubToggled = playerViewModel::onLiveScrubToggled,
+                                onResumeAfterReturnToggled = playerViewModel::onResumeAfterReturnToggled,
                                 onBrightnessGestureToggled = playerViewModel::onBrightnessGestureToggled,
                                 onVolumeGestureToggled = playerViewModel::onVolumeGestureToggled,
                                 onHorizontalSeekGestureToggled = playerViewModel::onHorizontalSeekGestureToggled,
@@ -369,9 +371,13 @@ class MainActivity : FragmentActivity() {
                                 onHideControls = playerViewModel::onHideControls,
                                 onOpenPanel = playerViewModel::onOpenPanel,
                                 onDismissPanel = playerViewModel::onDismissPanel,
-                                onAttachVideoLayout = playerViewModel::attachVideoLayout,
-                                onDetachVideoLayout = playerViewModel::detachVideoLayout,
+                                onRegisterVideoLayout = playerViewModel::onRegisterVideoLayout,
+                                onUnregisterVideoLayout = playerViewModel::onUnregisterVideoLayout,
+                                onSurfaceAvailable = playerViewModel::onSurfaceAvailable,
                                 onSurfaceSizeChanged = playerViewModel::onSurfaceSizeChanged,
+                                onSurfaceDestroyed = playerViewModel::onSurfaceDestroyed,
+                                onTextureFrameRendered = playerViewModel::onTextureFrameRendered,
+                                onSyncSurfaceSizeAndAspect = playerViewModel::syncSurfaceSizeAndAspect,
                                 onMinimize = {
                                     playerViewModel.onMinimizePlayer()
                                     navController.popBackStack()
@@ -553,13 +559,43 @@ class MainActivity : FragmentActivity() {
         }
     }
 
+    private fun isKeyguardCurrentlyLocked(): Boolean {
+        val km = getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+        return km?.isKeyguardLocked == true
+    }
+
     override fun onStart() {
         super.onStart()
         val activeMedia = app.playbackRepository.currentMedia.value
         val isPrivatePlayback = activeMedia?.isPrivate == true ||
             homeViewModel.isMediaUriInPrivateVault(activeMedia?.uri?.toString())
+        val locked = isKeyguardCurrentlyLocked()
         if (activeMedia != null && !isPrivatePlayback) {
-            app.playbackRepository.onForegroundResume()
+            PlaybackDiagnosticLog.record(
+                "LIFECYCLE",
+                "Activity.onStart (keyguardLocked=$locked, pip=$isInPictureInPictureMode)"
+            )
+            app.playbackRepository.onForegroundResume(isKeyguardLocked = locked)
+        }
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (!hasFocus) return
+        val activeMedia = app.playbackRepository.currentMedia.value ?: return
+        val isPrivatePlayback = activeMedia.isPrivate ||
+            homeViewModel.isMediaUriInPrivateVault(activeMedia.uri.toString())
+        if (!isPrivatePlayback && !isKeyguardCurrentlyLocked()) {
+            app.playbackRepository.onKeyguardUnlocked()
+        }
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        if (app.playbackRepository.currentMedia.value != null) {
+            app.playbackRepository.syncSurfaceSizeAndAspect(
+                "Activity.onConfigurationChanged(ori=${newConfig.orientation})"
+            )
         }
     }
 
@@ -590,6 +626,10 @@ class MainActivity : FragmentActivity() {
                 playerViewModel.stopAndClearSession()
                 stealthPopToHomeAction?.invoke()
             } else if (activeMedia != null) {
+                PlaybackDiagnosticLog.record(
+                    "LIFECYCLE",
+                    "Activity.onStop (pip=$isInPictureInPictureMode, changingConfig=$isChangingConfigurations)"
+                )
                 playerViewModel.onStopHold2x()
                 val keepAudioBg = st.isEffectiveAudioOnly && app.playbackRepository.isMinimized.value
                 app.playbackRepository.onBackgroundedAsync(keepAudioInBackground = keepAudioBg)

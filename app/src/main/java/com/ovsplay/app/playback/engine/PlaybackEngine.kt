@@ -63,6 +63,7 @@ data class PlaybackEngineState(
     val streamBitrateBps: Long? = null,
     val isSoftwareDecoder: Boolean = false,
     val decoderModeLabel: String = "HW",
+    val surfaceLayoutNonce: Int = 0,
     val error: PlaybackError? = null
 )
 
@@ -99,7 +100,19 @@ interface PlaybackEngine {
     fun accumulateDoubleTapSeek(stepDeltaMs: Long): Pair<Long, Long>
     suspend fun retryWithSoftwareDecoder()
     fun setUseTextureView(useTextureView: Boolean)
-    fun updateSurfaceSize(width: Int, height: Int)
+    fun setResumeAfterReturnEnabled(enabled: Boolean)
+    fun registerVideoLayout(videoLayout: VLCVideoLayout)
+    fun unregisterVideoLayout(videoLayout: VLCVideoLayout)
+    fun onSurfaceAvailable(videoLayout: VLCVideoLayout, width: Int, height: Int)
+    fun onSurfaceSizeChanged(videoLayout: VLCVideoLayout, width: Int, height: Int, source: String)
+    fun onSurfaceDestroyed(videoLayout: VLCVideoLayout)
+    fun onTextureFrameRendered()
+    fun syncSurfaceSizeAndAspect(reason: String)
+    fun attachVideoLayout(videoLayout: VLCVideoLayout)
+    fun detachVideoLayout(videoLayout: VLCVideoLayout)
+    fun onBackgrounded(keepAudioInBackground: Boolean = false)
+    suspend fun onForegroundResume(isKeyguardLocked: Boolean = false): Boolean
+    fun onKeyguardUnlocked()
 
     fun setSpeed(speed: Float)
     fun setSoftwareVolumeBoost(percent: Int)
@@ -118,11 +131,6 @@ interface PlaybackEngine {
     fun setSubtitleDelayMs(delayMs: Long)
     fun setAudioOnlyMode(enabled: Boolean)
     suspend fun captureScreenshot(): Result<String>
-
-    fun attachVideoLayout(videoLayout: VLCVideoLayout)
-    fun detachVideoLayout(videoLayout: VLCVideoLayout)
-    fun onBackgrounded(keepAudioInBackground: Boolean = false)
-    suspend fun onForegroundResume(): Boolean
 
     suspend fun stop()
     suspend fun release()

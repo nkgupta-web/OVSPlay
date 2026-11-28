@@ -169,6 +169,7 @@ class PlaybackRepository(
         scope.launch {
             preferencesRepository.settingsFlow.collectLatest { settings ->
                 engine.setUseTextureView(settings.useTextureViewDebug)
+                engine.setResumeAfterReturnEnabled(settings.resumePlaybackAfterReturn)
                 applyEffectiveAudioDelayForRoute(
                     btConnected = _isBluetoothConnected.value,
                     btAutoSyncEnabled = settings.bluetoothAutoSyncEnabled,
@@ -524,8 +525,27 @@ class PlaybackRepository(
         return engine.accumulateDoubleTapSeek(stepDeltaMs)
     }
 
-    fun updateSurfaceSize(width: Int, height: Int) {
-        engine.updateSurfaceSize(width, height)
+    fun registerVideoLayout(videoLayout: VLCVideoLayout) = engine.registerVideoLayout(videoLayout)
+    fun unregisterVideoLayout(videoLayout: VLCVideoLayout) = engine.unregisterVideoLayout(videoLayout)
+    fun onSurfaceAvailable(videoLayout: VLCVideoLayout, width: Int, height: Int) =
+        engine.onSurfaceAvailable(videoLayout, width, height)
+    fun onSurfaceSizeChanged(videoLayout: VLCVideoLayout, width: Int, height: Int, source: String) =
+        engine.onSurfaceSizeChanged(videoLayout, width, height, source)
+    fun onSurfaceDestroyed(videoLayout: VLCVideoLayout) = engine.onSurfaceDestroyed(videoLayout)
+    fun onTextureFrameRendered() = engine.onTextureFrameRendered()
+    fun syncSurfaceSizeAndAspect(reason: String) = engine.syncSurfaceSizeAndAspect(reason)
+
+    fun attachVideoLayout(videoLayout: VLCVideoLayout) = engine.attachVideoLayout(videoLayout)
+    fun detachVideoLayout(videoLayout: VLCVideoLayout) = engine.detachVideoLayout(videoLayout)
+
+    fun onForegroundResume(isKeyguardLocked: Boolean = false) {
+        scope.launch {
+            engine.onForegroundResume(isKeyguardLocked = isKeyguardLocked)
+        }
+    }
+
+    fun onKeyguardUnlocked() {
+        engine.onKeyguardUnlocked()
     }
 
     fun acceptResumePrompt() {
@@ -833,15 +853,6 @@ class PlaybackRepository(
 
     fun clearAbRepeat() {
         _abRepeatState.value = AbRepeatState()
-    }
-
-    fun attachVideoLayout(videoLayout: VLCVideoLayout) = engine.attachVideoLayout(videoLayout)
-    fun detachVideoLayout(videoLayout: VLCVideoLayout) = engine.detachVideoLayout(videoLayout)
-
-    fun onForegroundResume() {
-        scope.launch {
-            engine.onForegroundResume()
-        }
     }
 
     suspend fun onBackgrounded(keepAudioInBackground: Boolean = false) {
