@@ -5,14 +5,21 @@ import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.IntentSender
+import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
 import android.provider.DocumentsContract
 import android.provider.MediaStore
+import com.ovsplay.app.core.permissions.MediaPermissionHelper
+import com.ovsplay.app.data.local.vault.atomicMoveFile
+import com.ovsplay.app.data.local.vault.copyAndVerifyFileStrict
 import com.ovsplay.app.domain.model.MediaOrigin
 import com.ovsplay.app.domain.model.SafFolderStatus
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
 
 sealed interface PendingMediaOperation {
     val targetUri: Uri
@@ -92,9 +99,21 @@ class MediaFileOperator(private val context: Context) {
         return "$baseName$suffix"
     }
 
-    suspend fun deleteMedia(uri: Uri, origin: MediaOrigin): MediaOpResult = withContext(Dispatchers.IO) {
+    suspend fun deleteMedia(
+        uri: Uri,
+        origin: MediaOrigin,
+        directFilePath: String? = null
+    ): MediaOpResult = withContext(Dispatchers.IO) {
         if (origin == MediaOrigin.SAF_TREE) {
             return@withContext deleteSafDocument(uri)
+        }
+
+        if (MediaPermissionHelper.hasAllFilesAccess(context)) {
+            val file = resolveDirectFile(uri, directFilePath)
+            if (file != null && file.delete()) {
+                purgeMediaStoreRowAndScan(uri, file.absolutePath, null, null)
+                return@withContext MediaOpResult.Success
+            }
         }
 
         val resolver = context.contentResolver
@@ -279,7 +298,8 @@ class MediaFileOperator(private val context: Context) {
         uri: Uri,
         origin: MediaOrigin,
         currentDisplayName: String,
-        requestedName: String
+        requestedName: String,
+        directFilePath: String? = null
     ): MediaOpResult = withContext(Dispatchers.IO) {
         val targetDisplayName = buildRenamedDisplayName(currentDisplayName, requestedName)
             ?: return@withContext MediaOpResult.Error("Please enter a valid file name.")
@@ -290,6 +310,22 @@ class MediaFileOperator(private val context: Context) {
 
         if (origin == MediaOrigin.SAF_TREE) {
             return@withContext renameSafDocument(uri, targetDisplayName)
+        }
+
+        // Fast <1s same-volume rename when All Files Access is granted
+        if (MediaPermissionHelper.hasAllFilesAccess(context)) {
+            val srcFile = resolveDirectFile(uri, directFilePath)
+            val parent = srcFile?.parentFile
+            if (srcFile != null && parent != null) {
+                val destFile = File(parent, targetDisplayName)
+                if (destFile.exists()) {
+                    return@withContext MediaOpResult.Error("A file named \"$targetDisplayName\" already exists here.")
+                }
+                if (atomicMoveFile(srcFile, destFile)) {
+                    purgeMediaStoreRowAndScan(uri, srcFile.absolutePath, destFile.absolutePath, null)
+                    return@withContext MediaOpResult.Success
+                }
+            }
         }
 
         val resolver = context.contentResolver
@@ -449,6 +485,206 @@ class MediaFileOperator(private val context: Context) {
                 isAccessible = true,
                 errorReason = null
             )
+        }
+    }
+
+    /**
+     * Moves a file to [destDir] using instant O(1) ATOMIC_MOVE / renameTo when possible,
+     * or strict copy-verify-delete across volumes, and purges/rescans MediaStore immediately.
+     */
+    suspend fun moveFileToDirectory(
+        uri: Uri,
+        origin: MediaOrigin,
+        directFilePath: String?,
+        displayName: String,
+        mimeType: String?,
+        destDir: File,
+        onBytesCopied: (Long) -> Unit = {}
+    ): Result<File> = withContext(Dispatchers.IO) {
+        runCatching {
+            if (!destDir.exists() && !destDir.mkdirs()) {
+                throw IllegalStateException("Unable to create folder ${destDir.name}")
+            }
+            val targetFile = resolveUniqueFile(destDir, displayName)
+            val srcFile = resolveDirectFile(uri, directFilePath)
+            if (srcFile != null) {
+                val moved = atomicMoveFile(srcFile, targetFile) ||
+                    copyAndVerifyFileStrict(srcFile, targetFile)
+                if (!moved) {
+                    throw IllegalStateException("Unable to move ${srcFile.name}")
+                }
+                if (srcFile.exists()) srcFile.delete()
+                purgeMediaStoreRowAndScan(uri, srcFile.absolutePath, targetFile.absolutePath, mimeType)
+                targetFile
+            } else {
+                // Fallback stream copy for SAF / content-only URIs
+                copyStreamToFile(uri, targetFile, onBytesCopied)
+                val deleted = deleteMedia(uri, origin, null)
+                if (deleted !is MediaOpResult.Success) {
+                    throw IllegalStateException("Copied file, but source requires manual confirmation to remove.")
+                }
+                MediaScannerConnection.scanFile(
+                    context,
+                    arrayOf(targetFile.absolutePath),
+                    arrayOf(mimeType),
+                    null
+                )
+                targetFile
+            }
+        }
+    }
+
+    suspend fun copyFileToDirectory(
+        uri: Uri,
+        directFilePath: String?,
+        displayName: String,
+        mimeType: String?,
+        destDir: File,
+        onBytesCopied: (Long) -> Unit = {}
+    ): Result<File> = withContext(Dispatchers.IO) {
+        runCatching {
+            if (!destDir.exists() && !destDir.mkdirs()) {
+                throw IllegalStateException("Unable to create folder ${destDir.name}")
+            }
+            val targetFile = resolveUniqueFile(destDir, displayName)
+            val srcFile = resolveDirectFile(uri, directFilePath)?.takeIf { it.canRead() }
+            val tmpFile = File(destDir, "${targetFile.name}.copy.tmp")
+            try {
+                if (srcFile != null) {
+                    FileInputStream(srcFile).use { input ->
+                        FileOutputStream(tmpFile).use { output ->
+                            copyWithProgress(input, output, onBytesCopied)
+                            runCatching { output.fd.sync() }
+                        }
+                    }
+                    if (tmpFile.length() != srcFile.length() || !tmpFile.renameTo(targetFile)) {
+                        throw IllegalStateException("Copy verification failed for $displayName")
+                    }
+                } else {
+                    copyStreamToFile(uri, tmpFile, onBytesCopied)
+                    if (!tmpFile.renameTo(targetFile)) {
+                        throw IllegalStateException("Copy rename failed for $displayName")
+                    }
+                }
+            } catch (t: Throwable) {
+                runCatching { tmpFile.delete() }
+                runCatching { targetFile.delete() }
+                throw t
+            }
+            MediaScannerConnection.scanFile(
+                context,
+                arrayOf(targetFile.absolutePath),
+                arrayOf(mimeType),
+                null
+            )
+            targetFile
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    fun resolveDirectFile(uri: Uri, directFilePath: String?): File? {
+        directFilePath?.let { path ->
+            File(path).takeIf { it.exists() && it.isFile }?.let { return it }
+        }
+        if (uri.scheme == "file") {
+            uri.path?.let { File(it).takeIf { f -> f.exists() && f.isFile } }?.let { return it }
+        }
+        return runCatching {
+            context.contentResolver.query(
+                uri,
+                arrayOf(MediaStore.MediaColumns.DATA),
+                null,
+                null,
+                null
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    cursor.getString(0)?.let(::File)?.takeIf { it.exists() && it.isFile }
+                } else null
+            }
+        }.getOrNull()
+    }
+
+    @Suppress("DEPRECATION")
+    fun purgeMediaStoreRowAndScan(
+        oldUri: Uri,
+        oldPath: String?,
+        newPath: String?,
+        mimeType: String?
+    ) {
+        val resolver = context.contentResolver
+        runCatching {
+            if (oldUri.scheme == "content") {
+                resolver.delete(oldUri, null, null)
+            }
+        }
+        if (!oldPath.isNullOrBlank()) {
+            runCatching {
+                resolver.delete(
+                    MediaStore.Files.getContentUri("external"),
+                    "${MediaStore.MediaColumns.DATA} = ?",
+                    arrayOf(oldPath)
+                )
+            }
+        }
+        val toScan = listOfNotNull(oldPath, newPath).distinct()
+        if (toScan.isNotEmpty()) {
+            runCatching {
+                MediaScannerConnection.scanFile(
+                    context,
+                    toScan.toTypedArray(),
+                    toScan.map { if (it == newPath) mimeType else null }.toTypedArray(),
+                    null
+                )
+            }
+        }
+    }
+
+    private fun copyStreamToFile(uri: Uri, destFile: File, onBytesCopied: (Long) -> Unit): Long {
+        val input = context.contentResolver.openInputStream(uri)
+            ?: throw IllegalStateException("Unable to open source stream.")
+        return input.use { inStream ->
+            FileOutputStream(destFile).use { outStream ->
+                val copied = copyWithProgress(inStream, outStream, onBytesCopied)
+                runCatching { outStream.fd.sync() }
+                copied
+            }
+        }
+    }
+
+    private fun copyWithProgress(
+        input: java.io.InputStream,
+        output: java.io.OutputStream,
+        onBytesCopied: (Long) -> Unit
+    ): Long {
+        val buf = ByteArray(64 * 1024)
+        var total = 0L
+        var lastEmit = 0L
+        while (true) {
+            val r = input.read(buf)
+            if (r == -1) break
+            output.write(buf, 0, r)
+            total += r
+            if (total - lastEmit >= 512L * 1024L) {
+                lastEmit = total
+                onBytesCopied(total)
+            }
+        }
+        output.flush()
+        onBytesCopied(total)
+        return total
+    }
+
+    private fun resolveUniqueFile(dir: File, displayName: String): File {
+        val candidate = File(dir, displayName)
+        if (!candidate.exists()) return candidate
+        val dot = displayName.lastIndexOf('.')
+        val base = if (dot > 0) displayName.substring(0, dot) else displayName
+        val ext = if (dot > 0) displayName.substring(dot) else ""
+        var i = 1
+        while (true) {
+            val next = File(dir, "${base}_$i$ext")
+            if (!next.exists()) return next
+            i++
         }
     }
 

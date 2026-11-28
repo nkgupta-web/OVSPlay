@@ -8,11 +8,8 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.ovsplay.app.core.preferences.AudioChannelMode
-import com.ovsplay.app.core.preferences.PicturePreset
 import com.ovsplay.app.core.preferences.PlayerOrientationPreference
 import com.ovsplay.app.core.preferences.SoundProfilePreset
-import com.ovsplay.app.core.preferences.SubtitleColorPreset
-import com.ovsplay.app.core.preferences.SubtitleSizePreset
 import com.ovsplay.app.core.preferences.UserPreferencesRepository
 import com.ovsplay.app.core.preferences.UserSettings
 import com.ovsplay.app.playback.engine.DecoderMode
@@ -138,13 +135,11 @@ class PlayerViewModel(
             bluetoothAudioDelayMs = settings.bluetoothAudioDelayMs,
             autoRotateEnabled = settings.autoRotateEnabled,
             autoPipOnExit = settings.autoPipOnExit,
+            backgroundPlayEnabled = settings.backgroundPlayEnabled,
             defaultOrientation = settings.defaultOrientation,
             sessionOrientationOverride = ctrls.sessionOrientationOverride,
-            pictureSettings = settings.pictureSettings,
             soundSettings = snap.engineState.soundSettings,
             subtitlesEnabled = settings.subtitlesEnabled,
-            subtitleSize = settings.subtitleSize,
-            subtitleColor = settings.subtitleColor,
             isHold2xActive = ctrls.isHold2xActive,
             isMinimized = isMinimized,
             isCurrentMediaPrivate = snap.media?.isPrivate == true ||
@@ -160,6 +155,7 @@ class PlayerViewModel(
             enableBrightnessGesture = settings.enableBrightnessGesture,
             enableVolumeGesture = settings.enableVolumeGesture,
             enableHorizontalSeekGesture = settings.enableHorizontalSeekGesture,
+            isAudioFavorite = snap.media != null && snap.media.uri.toString() in settings.favoriteAudioUris,
             resumePlaybackAutomatically = settings.resumePlaybackAutomatically,
             activePanel = ctrls.activePanel,
             controlsVisible = ctrls.controlsVisible
@@ -311,18 +307,6 @@ class PlayerViewModel(
         playbackRepository.setSpeed(restoreSpeed)
     }
 
-    fun onSubtitleSizeSelected(size: SubtitleSizePreset) {
-        viewModelScope.launch {
-            playbackRepository.setSubtitleSize(size)
-        }
-    }
-
-    fun onSubtitleColorSelected(color: SubtitleColorPreset) {
-        viewModelScope.launch {
-            playbackRepository.setSubtitleColor(color)
-        }
-    }
-
     fun onCaptureScreenshot() {
         viewModelScope.launch {
             playbackRepository.captureScreenshot()
@@ -391,16 +375,15 @@ class PlayerViewModel(
         _events.tryEmit(PlayerEvent.ShowMessage("Aspect: ${next.label}"))
     }
 
-    fun onPicturePresetSelected(preset: PicturePreset) {
-        playbackRepository.setPicturePreset(preset)
-    }
-
-    fun onPictureAdjustmentsChanged(contrast: Float, brightness: Float, saturation: Float) {
-        playbackRepository.setPictureAdjustments(contrast, brightness, saturation)
-    }
-
-    fun onResetPictureSettings() {
-        playbackRepository.setPicturePreset(PicturePreset.ORIGINAL)
+    fun onBackgroundPlayToggled(enabled: Boolean) {
+        viewModelScope.launch {
+            preferencesRepository.updateBackgroundPlayEnabled(enabled)
+        }
+        _events.tryEmit(
+            PlayerEvent.ShowMessage(
+                if (enabled) "Background play enabled." else "Background play off."
+            )
+        )
     }
 
     fun onAudioTrackSelected(trackId: Int) {
@@ -701,6 +684,22 @@ class PlayerViewModel(
         preHoldSpeed = null
         viewControls.update { PlayerViewControls() }
         playbackRepository.stopAndClearSession()
+    }
+
+    fun onToggleFavoriteCurrentAudio() {
+        playbackRepository.toggleCurrentAudioFavorite()
+    }
+
+    fun onRemoveQueueIndex(index: Int) {
+        playbackRepository.removeQueueIndex(index)
+    }
+
+    fun onMoveQueueItem(fromIndex: Int, toIndex: Int) {
+        playbackRepository.moveQueueItem(fromIndex, toIndex)
+    }
+
+    fun onClearUpcomingQueue() {
+        playbackRepository.clearUpcomingQueue()
     }
 
     companion object {

@@ -44,7 +44,7 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.SystemUpdate
-import androidx.compose.material.icons.rounded.TouchApp
+import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -321,13 +321,76 @@ fun AboutScreen(
 
             // 2. Check for Updates Card
             val latestRel = updateState.latestRelease
+            val hasUpdate = updateState.isUpdateAvailable && latestRel != null
             val updateSubtitle = when {
-                updateState.isChecking -> "Checking for updates..."
-                updateState.isUpdateAvailable && latestRel != null ->
-                    "v${latestRel.versionName} is available — Tap to download & install"
-                !updateState.statusMessage.isNullOrBlank() ->
+                updateState.isChecking -> "Checking GitHub releases..."
+                hasUpdate ->
+                    "Version ${latestRel?.versionName} is ready — Tap to open GitHub download"
+                updateState.lastCheckFailed && !updateState.statusMessage.isNullOrBlank() ->
                     updateState.statusMessage
-                else -> "Up to date • v${BuildConfig.VERSION_NAME}"
+                updateState.lastCheckSucceeded && !updateState.statusMessage.isNullOrBlank() ->
+                    updateState.statusMessage
+                else -> "Tap to check for updates • Current v${BuildConfig.VERSION_NAME}"
+            }
+
+            if (hasUpdate) {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(20.dp),
+                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.7f))
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                Icon(
+                                    imageVector = Icons.Rounded.SystemUpdate,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Text(
+                                    text = "Update Available (v${latestRel.versionName})",
+                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                    color = Color.White
+                                )
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = MaterialTheme.colorScheme.primary
+                            ) {
+                                Text(
+                                    text = "NEW",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = Color.Black,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                )
+                            }
+                        }
+                        if (latestRel.releaseNotes.isNotBlank()) {
+                            Text(
+                                text = latestRel.releaseNotes,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Color(0xFFD8DEE9)
+                            )
+                        }
+                        Button(
+                            onClick = { onOpenReleaseUrl(latestRel.apkDownloadUrl?.takeIf { it.isNotBlank() } ?: latestRel.htmlUrl) },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Download v${latestRel.versionName} in Browser")
+                        }
+                    }
+                }
             }
 
             Surface(
@@ -335,20 +398,16 @@ fun AboutScreen(
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(20.dp))
                     .clickable {
-                        if (updateState.isUpdateAvailable && latestRel != null) {
-                            showUpdateDialog = true
-                        } else {
-                            onCheckForUpdates()
-                        }
+                        onCheckForUpdates()
                     },
                 shape = RoundedCornerShape(20.dp),
                 color = ABOUT_CARD_BG,
                 border = BorderStroke(
                     width = 1.dp,
-                    color = if (updateState.isUpdateAvailable) {
-                        MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)
-                    } else {
-                        ABOUT_CARD_BORDER
+                    color = when {
+                        hasUpdate -> MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)
+                        updateState.lastCheckFailed -> MaterialTheme.colorScheme.error.copy(alpha = 0.55f)
+                        else -> ABOUT_CARD_BORDER
                     }
                 )
             ) {
@@ -408,13 +467,11 @@ fun AboutScreen(
                         Text(
                             text = updateSubtitle,
                             style = MaterialTheme.typography.bodySmall,
-                            color = if (updateState.isUpdateAvailable) {
-                                MaterialTheme.colorScheme.primary
-                            } else {
-                                ABOUT_TEXT_MUTED
-                            },
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
+                            color = when {
+                                updateState.isUpdateAvailable -> MaterialTheme.colorScheme.primary
+                                updateState.lastCheckFailed -> MaterialTheme.colorScheme.error
+                                else -> ABOUT_TEXT_MUTED
+                            }
                         )
                     }
 
@@ -443,49 +500,39 @@ fun AboutScreen(
                         color = MaterialTheme.colorScheme.primary
                     )
                     Text(
-                        text = "Built for .mkv and 4K files that many players can't handle smoothly, with a clean, modern interface. Made for personal use, shared with friends.",
+                        text = "Built for smooth offline 4K HEVC & legacy MKV/AVI playback, a full music library with 5-band EQ, automatic series grouping, and a zero-wipe Private Vault — all inside a pure AMOLED #000000 interface.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = ABOUT_TEXT_MUTED
                     )
                 }
             }
 
-            // 4. 4 Feature Cards (2x2 Grid)
+            // 4. Key Capabilities (Full-text non-truncated cards)
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    AboutFeatureCard(
-                        icon = Icons.Rounded.HighQuality,
-                        title = "4K HEVC",
-                        subtitle = "MKV, MP4, AVI, WebM",
-                        modifier = Modifier.weight(1f)
-                    )
-                    AboutFeatureCard(
-                        icon = Icons.Rounded.TouchApp,
-                        title = "Gestures",
-                        subtitle = "Brightness, volume, seek",
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    AboutFeatureCard(
-                        icon = Icons.Rounded.Lock,
-                        title = "Private Vault",
-                        subtitle = "PIN and fingerprint",
-                        modifier = Modifier.weight(1f)
-                    )
-                    AboutFeatureCard(
-                        icon = Icons.Rounded.GraphicEq,
-                        title = "Audio and EQ",
-                        subtitle = "5-band, Bluetooth sync",
-                        modifier = Modifier.weight(1f)
-                    )
-                }
+                AboutFeatureCard(
+                    icon = Icons.Rounded.HighQuality,
+                    title = "4K & Legacy Codec Engine",
+                    subtitle = "Smooth Media3 + NextLib playback for 4K HEVC 10-bit, HDR, MKV, MP4, AVI, AC3/DTS, and high-bitrate files with anti-freeze seek recovery.",
+                    modifier = Modifier.fillMaxWidth()
+                )
+                AboutFeatureCard(
+                    icon = Icons.Rounded.Lock,
+                    title = "Zero-Wipe Private Vault & 1-Sec Move",
+                    subtitle = "Persistent /storage/emulated/0/.OVSPlayVault/ with device-lock recovery, MX Player-style multi-select, and instant same-volume move/rename.",
+                    modifier = Modifier.fillMaxWidth()
+                )
+                AboutFeatureCard(
+                    icon = Icons.Rounded.GraphicEq,
+                    title = "Full Offline Music & Audio Player",
+                    subtitle = "Built-in MP3/FLAC/M4A/OPUS music library with Playlists, Favorites, 5-Band Equalizer + Bass Boost, Sleep Timer, Background Play, and lockscreen/Bluetooth controls.",
+                    modifier = Modifier.fillMaxWidth()
+                )
+                AboutFeatureCard(
+                    icon = Icons.Rounded.VideoLibrary,
+                    title = "Smart Library & Series Grouping",
+                    subtitle = "Automatic TV/Web Series episode grouping (S01E01, Ep 01), Continue / Recent / Unwatched / 4K filters, and pure AMOLED #000000 interface.",
+                    modifier = Modifier.fillMaxWidth()
+                )
             }
 
             // 5. Built With Card (Chips only)
@@ -569,7 +616,7 @@ fun AboutScreen(
                             color = MaterialTheme.colorScheme.primary
                         )
                         Text(
-                            text = "No ads, no tracking, no login. Internet is used only when you tap Check for updates.",
+                            text = "No ads, no tracking, no login. Internet is used only to check for app updates.",
                             style = MaterialTheme.typography.bodySmall,
                             color = ABOUT_TEXT_MUTED
                         )
@@ -860,22 +907,19 @@ fun AppUpdateDialog(
         },
         confirmButton = {
             Button(
-                enabled = !updateState.isDownloading,
-                onClick = onDownloadAndInstall
+                onClick = {
+                    val target = latest.apkDownloadUrl?.takeIf { it.isNotBlank() } ?: latest.htmlUrl
+                    onOpenReleaseUrl(target)
+                    if (!isForced) onDismiss()
+                }
             ) {
-                Text(if (latest.apkDownloadUrl != null) "Download & Install APK" else "Open Release")
+                Text("Download in Browser")
             }
         },
         dismissButton = {
             Row {
-                if (latest.apkDownloadUrl != null && !updateState.isDownloading) {
-                    TextButton(onClick = { onOpenReleaseUrl(latest.htmlUrl) }) {
-                        Text("View Release")
-                    }
-                }
                 if (!isForced) {
                     TextButton(
-                        enabled = !updateState.isDownloading,
                         onClick = onDismiss
                     ) {
                         Text(dismissLabel)
@@ -920,16 +964,12 @@ private fun AboutFeatureCard(
             Text(
                 text = title,
                 style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                color = Color.White,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+                color = Color.White
             )
             Text(
                 text = subtitle,
-                style = MaterialTheme.typography.labelSmall,
-                color = ABOUT_TEXT_MUTED,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+                style = MaterialTheme.typography.bodySmall,
+                color = ABOUT_TEXT_MUTED
             )
         }
     }

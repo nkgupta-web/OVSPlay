@@ -397,8 +397,12 @@ class MediaRepository(
         )
     }
 
-    suspend fun deleteMedia(uri: Uri, origin: MediaOrigin): MediaOpResult {
-        val result = fileOperator.deleteMedia(uri, origin)
+    suspend fun deleteMedia(
+        uri: Uri,
+        origin: MediaOrigin,
+        directFilePath: String? = null
+    ): MediaOpResult {
+        val result = fileOperator.deleteMedia(uri, origin, directFilePath)
         if (result is MediaOpResult.Success) {
             executeIncrementalScan()
         }
@@ -423,13 +427,69 @@ class MediaRepository(
         uri: Uri,
         origin: MediaOrigin,
         currentDisplayName: String,
-        requestedName: String
+        requestedName: String,
+        directFilePath: String? = null
     ): MediaOpResult {
-        val result = fileOperator.renameMedia(uri, origin, currentDisplayName, requestedName)
+        val result = fileOperator.renameMedia(uri, origin, currentDisplayName, requestedName, directFilePath)
         if (result is MediaOpResult.Success) {
             executeIncrementalScan()
         }
         return result
+    }
+
+    suspend fun moveFileToDirectory(
+        uri: Uri,
+        origin: MediaOrigin,
+        directFilePath: String?,
+        displayName: String,
+        mimeType: String?,
+        destDir: File,
+        onBytesCopied: (Long) -> Unit = {}
+    ): Result<File> {
+        val res = fileOperator.moveFileToDirectory(
+            uri = uri,
+            origin = origin,
+            directFilePath = directFilePath,
+            displayName = displayName,
+            mimeType = mimeType,
+            destDir = destDir,
+            onBytesCopied = onBytesCopied
+        )
+        if (res.isSuccess) {
+            executeIncrementalScan()
+        }
+        return res
+    }
+
+    suspend fun copyFileToDirectory(
+        uri: Uri,
+        directFilePath: String?,
+        displayName: String,
+        mimeType: String?,
+        destDir: File,
+        onBytesCopied: (Long) -> Unit = {}
+    ): Result<File> {
+        val res = fileOperator.copyFileToDirectory(
+            uri = uri,
+            directFilePath = directFilePath,
+            displayName = displayName,
+            mimeType = mimeType,
+            destDir = destDir,
+            onBytesCopied = onBytesCopied
+        )
+        if (res.isSuccess) {
+            executeIncrementalScan()
+        }
+        return res
+    }
+
+    fun resolveDirectFile(uri: Uri, directFilePath: String?): File? =
+        fileOperator.resolveDirectFile(uri, directFilePath)
+
+    suspend fun hideMediaUris(uris: Collection<String>) {
+        uris.forEach { uriStr ->
+            preferencesRepository.hideMediaUri(uriStr)
+        }
     }
 
     suspend fun completePendingOperation(operation: PendingMediaOperation): MediaOpResult {

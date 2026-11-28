@@ -1,7 +1,16 @@
+import java.util.Properties
+
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.ksp)
+}
+
+val keystorePropertiesFile = rootProject.file("keystore.properties")
+val keystoreProperties = Properties().apply {
+    if (keystorePropertiesFile.exists()) {
+        keystorePropertiesFile.inputStream().use(::load)
+    }
 }
 
 android {
@@ -14,8 +23,8 @@ android {
         applicationId = "com.ovsplay.app"
         minSdk = 26
         targetSdk = 37
-        versionCode = 2
-        versionName = "1.1.0"
+        versionCode = 3
+        versionName = "1.2.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -29,10 +38,38 @@ android {
         }
     }
 
+    signingConfigs {
+        val storePath = keystoreProperties.getProperty("storeFile")
+        val storePwd = keystoreProperties.getProperty("storePassword")
+        val aliasName = keystoreProperties.getProperty("keyAlias")
+        val keyPwd = keystoreProperties.getProperty("keyPassword")
+        if (!storePath.isNullOrBlank() &&
+            !storePwd.isNullOrBlank() &&
+            !aliasName.isNullOrBlank() &&
+            !keyPwd.isNullOrBlank()
+        ) {
+            val keystoreFile = rootProject.file(storePath)
+            if (keystoreFile.exists()) {
+                create("release") {
+                    storeFile = keystoreFile
+                    storePassword = storePwd
+                    keyAlias = aliasName
+                    keyPassword = keyPwd
+                }
+            }
+        }
+    }
+
     buildTypes {
         release {
-            optimization {
-                enable = false
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro"
+            )
+            signingConfigs.findByName("release")?.let { releaseSigning ->
+                signingConfig = releaseSigning
             }
         }
     }

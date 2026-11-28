@@ -1,10 +1,7 @@
 package com.ovsplay.app.ui.screens.player
 
-import com.ovsplay.app.core.preferences.PictureSettings
 import com.ovsplay.app.core.preferences.PlayerOrientationPreference
 import com.ovsplay.app.core.preferences.SoundSettings
-import com.ovsplay.app.core.preferences.SubtitleColorPreset
-import com.ovsplay.app.core.preferences.SubtitleSizePreset
 import com.ovsplay.app.playback.engine.PlaybackEngineState
 import com.ovsplay.app.playback.model.PlaybackMedia
 import com.ovsplay.app.playback.repository.AbRepeatState
@@ -36,13 +33,11 @@ data class PlayerUiState(
     val bluetoothAudioDelayMs: Long = -150L,
     val autoRotateEnabled: Boolean = false,
     val autoPipOnExit: Boolean = true,
+    val backgroundPlayEnabled: Boolean = false,
     val defaultOrientation: PlayerOrientationPreference = PlayerOrientationPreference.LOCKED_CURRENT,
     val sessionOrientationOverride: PlayerOrientationPreference? = null,
-    val pictureSettings: PictureSettings = PictureSettings(),
     val soundSettings: SoundSettings = SoundSettings(),
     val subtitlesEnabled: Boolean = true,
-    val subtitleSize: SubtitleSizePreset = SubtitleSizePreset.NORMAL,
-    val subtitleColor: SubtitleColorPreset = SubtitleColorPreset.WHITE,
     val isHold2xActive: Boolean = false,
     val isMinimized: Boolean = false,
     val isCurrentMediaPrivate: Boolean = false,
@@ -57,6 +52,7 @@ data class PlayerUiState(
     val enableBrightnessGesture: Boolean = true,
     val enableVolumeGesture: Boolean = true,
     val enableHorizontalSeekGesture: Boolean = true,
+    val isAudioFavorite: Boolean = false,
     val resumePlaybackAutomatically: Boolean = true,
     val activePanel: PlayerPanel = PlayerPanel.NONE,
     val controlsVisible: Boolean = true

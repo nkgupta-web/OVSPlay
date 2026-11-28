@@ -3,10 +3,19 @@
     <external-files-path
         name="updates"
         path="Download/" />
+    <external-files-path
+        name="external_files_all"
+        path="." />
     <cache-path
         name="apk_cache"
         path="." />
+    <files-path
+        name="internal_files_all"
+        path="." />
     <external-path
-        name="external_downloads"
-        path="Download/" />
+        name="external_all"
+        path="." />
+    <root-path
+        name="root_all"
+        path="." />
 </paths>

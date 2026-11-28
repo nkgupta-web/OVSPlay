@@ -70,6 +70,7 @@ import androidx.compose.material.icons.rounded.BluetoothAudio
 import androidx.compose.material.icons.rounded.BrightnessMedium
 import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.FastForward
 import androidx.compose.material.icons.rounded.FastRewind
@@ -88,6 +89,7 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Repeat
 import androidx.compose.material.icons.rounded.Replay
 import androidx.compose.material.icons.rounded.ScreenRotation
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material.icons.rounded.Subtitles
@@ -142,6 +144,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -152,18 +155,16 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import com.ovsplay.app.core.preferences.AudioChannelMode
-import com.ovsplay.app.core.preferences.PicturePreset
 import com.ovsplay.app.core.preferences.PlayerOrientationPreference
 import com.ovsplay.app.core.preferences.SoundProfilePreset
 import com.ovsplay.app.core.preferences.SoundSettings
-import com.ovsplay.app.core.preferences.SubtitleColorPreset
-import com.ovsplay.app.core.preferences.SubtitleSizePreset
 import com.ovsplay.app.playback.engine.DecoderMode
 import com.ovsplay.app.playback.engine.PlaybackEngineState
 import com.ovsplay.app.playback.engine.PlaybackStatus
 import com.ovsplay.app.playback.model.AspectRatioMode
 import com.ovsplay.app.playback.model.PlaybackMedia
 import com.ovsplay.app.playback.repository.AbRepeatState
+import com.ovsplay.app.playback.repository.RepeatMode
 import com.ovsplay.app.playback.repository.SleepTimerOption
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -180,11 +181,11 @@ private enum class ActiveDragAxis {
     RIGHT_VOLUME
 }
 
-private enum class SettingsDrawerPage {
-    MAIN,
-    SUBTITLES,
-    AUDIO_AND_EQ,
-    FILE_INFO
+private enum class SettingsDrawerPage(val label: String) {
+    PLAYBACK("Playback"),
+    AUDIO("Audio"),
+    SUBTITLES("Subtitles"),
+    MORE("More")
 }
 
 private data class GestureBadgeState(
@@ -193,13 +194,13 @@ private data class GestureBadgeState(
     val secondaryText: String? = null
 )
 
-private val COLOROS_LOCK_PILL = Color(0x66121212)
+private val COLOROS_LOCK_PILL = Color(0x800B0D12)
 private val COLOROS_DRAWER_SURFACE = Color(0xFF0B0D12)
 private val COLOROS_SHEET_SCRIM = Color(0xB8000000)
-private val COLOROS_TILE_SURFACE = Color(0xFF1D1D22)
-private val COLOROS_COMPANION_CARD = Color(0xFF121212)
-private val COLOROS_DIVIDER = Color(0xFF26262C)
-private val TEXT_SECONDARY = Color(0xFFA0A0A8)
+private val COLOROS_TILE_SURFACE = Color(0xFF141821)
+private val COLOROS_COMPANION_CARD = Color(0xFF0B0D12)
+private val COLOROS_DIVIDER = Color(0xFF1C2230)
+private val TEXT_SECONDARY = Color(0xFF98A1B3)
 private val SPEED_OPTIONS = listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -234,15 +235,11 @@ fun PlayerScreen(
     onResetSoundSettings: () -> Unit,
     onAspectRatioSelected: (AspectRatioMode) -> Unit,
     onCycleAspectRatio: () -> Unit,
-    onPicturePresetSelected: (PicturePreset) -> Unit,
-    onPictureAdjustmentsChanged: (Float, Float, Float) -> Unit,
-    onResetPictureSettings: () -> Unit,
+    onBackgroundPlayToggled: (Boolean) -> Unit = {},
     onAudioTrackSelected: (Int) -> Unit,
     onSubtitlesMasterToggled: (Boolean) -> Unit,
     onSubtitleTrackSelected: (Int) -> Unit,
     onPickExternalSubtitle: () -> Unit,
-    onSubtitleSizeSelected: (SubtitleSizePreset) -> Unit,
-    onSubtitleColorSelected: (SubtitleColorPreset) -> Unit,
     onAudioDelayChanged: (Long) -> Unit,
     onAudioDelayReset: () -> Unit,
     onSubtitleDelayChanged: (Long) -> Unit,
@@ -252,6 +249,9 @@ fun PlayerScreen(
     onCustomSleepTimerSelected: (Int) -> Unit,
     onCycleAbRepeat: () -> Unit,
     onClearAbRepeat: () -> Unit,
+    onCycleRepeatMode: () -> Unit = {},
+    onShareCurrentMedia: () -> Unit = {},
+    onDeleteCurrentMedia: () -> Unit = {},
     onToggleAudioOnlyMode: () -> Unit,
     onAutoPipOnExitToggled: (Boolean) -> Unit,
     onAutoRotateToggled: (Boolean) -> Unit,
@@ -298,7 +298,7 @@ fun PlayerScreen(
     var doubleTapBadge by remember { mutableStateOf<GestureBadgeState?>(null) }
     var interactionTick by remember { mutableIntStateOf(0) }
     var isScrubbingSeekBar by remember { mutableStateOf(false) }
-    var settingsInitialPage by remember { mutableStateOf(SettingsDrawerPage.MAIN) }
+    var settingsInitialPage by remember { mutableStateOf(SettingsDrawerPage.PLAYBACK) }
 
     fun markInteraction() {
         interactionTick++
@@ -609,8 +609,6 @@ fun PlayerScreen(
             ) {
                 PlayerSubtitleOverlay(
                     cues = engineState.subtitleCues,
-                    sizePreset = uiState.subtitleSize,
-                    colorPreset = uiState.subtitleColor,
                     isInPip = isInPip,
                     bottomPadding = when {
                         isInPip -> 6.dp
@@ -1009,7 +1007,7 @@ fun PlayerScreen(
                         },
                         onOpenMore = {
                             markInteraction()
-                            settingsInitialPage = SettingsDrawerPage.MAIN
+                            settingsInitialPage = SettingsDrawerPage.PLAYBACK
                             onOpenPanel(PlayerPanel.SETTINGS_DRAWER)
                         },
                         onPlayPause = {
@@ -1086,7 +1084,7 @@ fun PlayerScreen(
                         },
                         onOpenMore = {
                             markInteraction()
-                            settingsInitialPage = SettingsDrawerPage.MAIN
+                            settingsInitialPage = SettingsDrawerPage.PLAYBACK
                             onOpenPanel(PlayerPanel.SETTINGS_DRAWER)
                         },
                         onLockControls = {
@@ -1159,13 +1157,13 @@ fun PlayerScreen(
                     onOpenPanel(PlayerPanel.SETTINGS_DRAWER)
                 },
                 onOpenSoundAndEq = {
-                    settingsInitialPage = SettingsDrawerPage.AUDIO_AND_EQ
+                    settingsInitialPage = SettingsDrawerPage.AUDIO
                     onOpenPanel(PlayerPanel.SETTINGS_DRAWER)
                 },
                 onCycleAspectRatio = onCycleAspectRatio,
                 onCycleAbRepeat = onCycleAbRepeat,
                 onOpenSleepTimer = {
-                    settingsInitialPage = SettingsDrawerPage.MAIN
+                    settingsInitialPage = SettingsDrawerPage.PLAYBACK
                     onOpenPanel(PlayerPanel.SETTINGS_DRAWER)
                 },
                 onToggleMute = onToggleMute,
@@ -1279,19 +1277,16 @@ fun PlayerScreen(
                     onToggleAudioOnly = onToggleAudioOnlyMode,
                     onCycleAbRepeat = onCycleAbRepeat,
                     onClearAbRepeat = onClearAbRepeat,
+                    onCycleRepeatMode = onCycleRepeatMode,
                     onSleepTimerSelected = onSleepTimerSelected,
                     onCustomSleepTimerSelected = onCustomSleepTimerSelected,
                     onSpeedSelected = onSpeedSelected,
                     onAspectRatioSelected = onAspectRatioSelected,
-                    onPicturePresetSelected = onPicturePresetSelected,
-                    onPictureAdjustmentsChanged = onPictureAdjustmentsChanged,
-                    onResetPictureSettings = onResetPictureSettings,
+                    onBackgroundPlayToggled = onBackgroundPlayToggled,
                     onAutoPipOnExitToggled = onAutoPipOnExitToggled,
                     onSubtitlesMasterToggled = onSubtitlesMasterToggled,
                     onSubtitleTrackSelected = onSubtitleTrackSelected,
                     onPickExternalSubtitle = onPickExternalSubtitle,
-                    onSubtitleSizeSelected = onSubtitleSizeSelected,
-                    onSubtitleColorSelected = onSubtitleColorSelected,
                     onSubtitleDelayChanged = onSubtitleDelayChanged,
                     onSubtitleDelayReset = onSubtitleDelayReset,
                     onAudioTrackSelected = onAudioTrackSelected,
@@ -1319,8 +1314,9 @@ fun PlayerScreen(
                     onVolumeGestureToggled = onVolumeGestureToggled,
                     onHorizontalSeekGestureToggled = onHorizontalSeekGestureToggled,
                     onSwitchDecoderMode = onSwitchDecoderMode,
-                    onSwitchDecoderForFile = onSwitchDecoderForFile,
-                    onCaptureScreenshot = onCaptureScreenshot
+                    onCaptureScreenshot = onCaptureScreenshot,
+                    onShareCurrentMedia = onShareCurrentMedia,
+                    onDeleteCurrentMedia = onDeleteCurrentMedia
                 )
             }
         }
@@ -1423,7 +1419,7 @@ private fun PortraitHalfScreenBoxOverlay(
             }
         }
 
-        // Bottom scrim + optional "Start from 0:00" pill + Seekbar + Time + Speed + Mute + Fullscreen
+        // Bottom scrim + Seekbar + Time + Speed + Mute + Fullscreen (Start from 0:00 sits cleanly once in companion pills)
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1431,16 +1427,6 @@ private fun PortraitHalfScreenBoxOverlay(
                 .background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xB8000000))))
                 .padding(horizontal = 10.dp, vertical = 4.dp)
         ) {
-            if (resumedPastOneMinute) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(bottom = 4.dp),
-                    horizontalArrangement = Arrangement.Start
-                ) {
-                    StartFromZeroPill(onClick = onResumeFromBeginning)
-                }
-            }
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
@@ -1562,9 +1548,12 @@ private fun PortraitCompanionPanel(
             val w = engineState.videoWidth.takeIf { it > 0 } ?: media.width
             val h = engineState.videoHeight.takeIf { it > 0 } ?: media.height
             val resTag = if (w > 0 && h > 0) "${minOf(w, h)}p" else null
-            val codecTag = engineState.videoCodec?.uppercase(Locale.US)
+            val codecAndDepth = listOfNotNull(
+                engineState.videoCodec?.uppercase(Locale.US)?.takeIf { it.isNotBlank() },
+                engineState.videoBitDepth?.takeIf { it.isNotBlank() }
+            ).joinToString(" ")
             val sizeTag = media.sizeBytes.takeIf { it > 0L }?.let { Formatter.formatShortFileSize(context, it) }
-            val specsText = listOfNotNull(resTag, codecTag, sizeTag).joinToString(" • ")
+            val specsText = listOfNotNull(resTag, codecAndDepth.takeIf { it.isNotEmpty() }, sizeTag).joinToString(" • ")
 
             if (specsText.isNotBlank() || bluetoothSyncBannerMs != null) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -2203,21 +2192,22 @@ private fun AdaptiveRightDrawerOrSheet(
             }
         }
     } else {
-        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-        ModalBottomSheet(
-            onDismissRequest = onDismiss,
-            sheetState = sheetState,
-            containerColor = COLOROS_DRAWER_SURFACE,
-            scrimColor = COLOROS_SHEET_SCRIM
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .navigationBarsPadding()
-                    .heightIn(max = 590.dp),
-                content = content
-            )
-        }
+            val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+            ModalBottomSheet(
+                onDismissRequest = onDismiss,
+                sheetState = sheetState,
+                shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
+                containerColor = COLOROS_DRAWER_SURFACE,
+                scrimColor = COLOROS_SHEET_SCRIM
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                        .heightIn(max = 560.dp),
+                    content = content
+                )
+            }
     }
 }
 
@@ -2380,19 +2370,16 @@ private fun PlaybackSettingsDrawerSheet(
     onToggleAudioOnly: () -> Unit,
     onCycleAbRepeat: () -> Unit,
     onClearAbRepeat: () -> Unit,
+    onCycleRepeatMode: () -> Unit,
     onSleepTimerSelected: (SleepTimerOption) -> Unit,
     onCustomSleepTimerSelected: (Int) -> Unit,
     onSpeedSelected: (Float) -> Unit,
     onAspectRatioSelected: (AspectRatioMode) -> Unit,
-    onPicturePresetSelected: (PicturePreset) -> Unit,
-    onPictureAdjustmentsChanged: (Float, Float, Float) -> Unit,
-    onResetPictureSettings: () -> Unit,
+    onBackgroundPlayToggled: (Boolean) -> Unit,
     onAutoPipOnExitToggled: (Boolean) -> Unit,
     onSubtitlesMasterToggled: (Boolean) -> Unit,
     onSubtitleTrackSelected: (Int) -> Unit,
     onPickExternalSubtitle: () -> Unit,
-    onSubtitleSizeSelected: (SubtitleSizePreset) -> Unit,
-    onSubtitleColorSelected: (SubtitleColorPreset) -> Unit,
     onSubtitleDelayChanged: (Long) -> Unit,
     onSubtitleDelayReset: () -> Unit,
     onAudioTrackSelected: (Int) -> Unit,
@@ -2417,8 +2404,9 @@ private fun PlaybackSettingsDrawerSheet(
     onVolumeGestureToggled: (Boolean) -> Unit,
     onHorizontalSeekGestureToggled: (Boolean) -> Unit,
     onSwitchDecoderMode: (DecoderMode) -> Unit,
-    onSwitchDecoderForFile: (Boolean) -> Unit,
-    onCaptureScreenshot: () -> Unit
+    onCaptureScreenshot: () -> Unit,
+    onShareCurrentMedia: () -> Unit,
+    onDeleteCurrentMedia: () -> Unit
 ) {
     val context = LocalContext.current
     val media = uiState.media ?: return
@@ -2426,36 +2414,72 @@ private fun PlaybackSettingsDrawerSheet(
     var currentPage by remember(initialPage) { mutableStateOf(initialPage) }
     var showSleepTimerRow by remember { mutableStateOf(uiState.sleepTimerState.option != SleepTimerOption.OFF) }
     var showJumpToTimeDialog by remember { mutableStateOf(false) }
-    var customTimerMinutes by remember(uiState.sleepTimerState.customMinutes) { mutableIntStateOf(uiState.sleepTimerState.customMinutes) }
+    var showDeleteConfirm by remember { mutableStateOf(false) }
+    var customTimerMinutes by remember(uiState.sleepTimerState.customMinutes) {
+        mutableIntStateOf(uiState.sleepTimerState.customMinutes)
+    }
 
     AdaptiveRightDrawerOrSheet(isLandscape = isLandscape, onDismiss = onDismiss) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 4.dp),
+                .padding(horizontal = 16.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                if (currentPage != SettingsDrawerPage.MAIN) {
-                    IconButton(onClick = { currentPage = SettingsDrawerPage.MAIN }) {
-                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = Color.White)
+            Text(
+                text = media.title,
+                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                color = Color.White,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            IconButton(onClick = onDismiss) {
+                Icon(Icons.Rounded.Close, contentDescription = "Close", tint = TEXT_SECONDARY)
+            }
+        }
+
+        // JioHotstar-style 4-category segmented switcher
+        Surface(
+            shape = RoundedCornerShape(14.dp),
+            color = COLOROS_TILE_SURFACE,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 4.dp)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(4.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                SettingsDrawerPage.entries.forEach { tab ->
+                    val selected = currentPage == tab
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (selected) MaterialTheme.colorScheme.primary else Color.Transparent,
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable { currentPage = tab }
+                    ) {
+                        Text(
+                            text = tab.label,
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                            ),
+                            color = if (selected) Color.White else TEXT_SECONDARY,
+                            textAlign = TextAlign.Center,
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier.padding(vertical = 8.dp, horizontal = 4.dp)
+                        )
                     }
                 }
-                Text(
-                    text = when (currentPage) {
-                        SettingsDrawerPage.MAIN -> "Playback Settings"
-                        SettingsDrawerPage.SUBTITLES -> "Subtitles"
-                        SettingsDrawerPage.AUDIO_AND_EQ -> "Sound, EQ & Sync"
-                        SettingsDrawerPage.FILE_INFO -> "File Info"
-                    },
-                    style = MaterialTheme.typography.titleLarge,
-                    color = Color.White,
-                    modifier = Modifier.padding(start = if (currentPage == SettingsDrawerPage.MAIN) 6.dp else 0.dp)
-                )
             }
-            IconButton(onClick = onDismiss) { Icon(Icons.Rounded.Close, contentDescription = "Close", tint = TEXT_SECONDARY) }
         }
+        Spacer(modifier = Modifier.height(4.dp))
         HorizontalDivider(color = COLOROS_DIVIDER)
 
         Column(
@@ -2467,16 +2491,83 @@ private fun PlaybackSettingsDrawerSheet(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             when (currentPage) {
-                SettingsDrawerPage.MAIN -> {
+                SettingsDrawerPage.PLAYBACK -> {
+                    Text("Speed", style = MaterialTheme.typography.titleSmall, color = Color.White)
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        SPEED_OPTIONS.forEach { spd ->
+                            val selected = abs(engineState.speed - spd) < 0.01f
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.22f) else COLOROS_TILE_SURFACE,
+                                border = if (selected) BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)) else null,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable { onSpeedSelected(spd) }
+                            ) {
+                                Text(
+                                    text = formatSpeedLabel(spd),
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                    ),
+                                    color = if (selected) MaterialTheme.colorScheme.primary else Color.White,
+                                    textAlign = TextAlign.Center,
+                                    maxLines = 1,
+                                    modifier = Modifier.padding(vertical = 9.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    if (!media.isAudioOnly) {
+                        HorizontalDivider(color = COLOROS_DIVIDER)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("Decoder", style = MaterialTheme.typography.titleSmall, color = Color.White)
+                            Text(
+                                text = "Saved per file",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TEXT_SECONDARY
+                            )
+                        }
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf(
+                                DecoderMode.HW to "HW",
+                                DecoderMode.HW_COMPAT to "HW+",
+                                DecoderMode.SW to "SW"
+                            ).forEach { (mode, label) ->
+                                val selected = engineState.decoderMode == mode
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.22f) else COLOROS_TILE_SURFACE,
+                                    border = if (selected) BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)) else null,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .clickable {
+                                            onSwitchDecoderMode(mode)
+                                            onDismiss()
+                                        }
+                                ) {
+                                    Text(
+                                        text = label,
+                                        style = MaterialTheme.typography.labelMedium.copy(
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                        ),
+                                        color = if (selected) MaterialTheme.colorScheme.primary else Color.White,
+                                        textAlign = TextAlign.Center,
+                                        modifier = Modifier.padding(vertical = 9.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    HorizontalDivider(color = COLOROS_DIVIDER)
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        QuickActionTile(
-                            icon = Icons.Rounded.Headphones,
-                            label = "Audio Only",
-                            active = uiState.isEffectiveAudioOnly,
-                            enabled = !media.isAudioOnly,
-                            onClick = onToggleAudioOnly,
-                            modifier = Modifier.weight(1f)
-                        )
                         QuickActionTile(
                             icon = Icons.Rounded.Repeat,
                             label = when {
@@ -2489,6 +2580,13 @@ private fun PlaybackSettingsDrawerSheet(
                             modifier = Modifier.weight(1f)
                         )
                         QuickActionTile(
+                            icon = Icons.Rounded.Repeat,
+                            label = uiState.repeatMode.label,
+                            active = uiState.repeatMode != RepeatMode.OFF,
+                            onClick = onCycleRepeatMode,
+                            modifier = Modifier.weight(1f)
+                        )
+                        QuickActionTile(
                             icon = Icons.Rounded.Timer,
                             label = uiState.sleepTimerState.remainingMs?.let { formatPlaybackTime(it) }
                                 ?: if (uiState.sleepTimerState.option == SleepTimerOption.END_OF_MEDIA) "End"
@@ -2497,37 +2595,14 @@ private fun PlaybackSettingsDrawerSheet(
                             onClick = { showSleepTimerRow = !showSleepTimerRow },
                             modifier = Modifier.weight(1f)
                         )
-                        QuickActionTile(
-                            icon = Icons.Rounded.Info,
-                            label = "File Info",
-                            active = false,
-                            onClick = { currentPage = SettingsDrawerPage.FILE_INFO },
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-
-                    if (showSleepTimerRow) {
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            listOf(
-                                SleepTimerOption.OFF to "Off",
-                                SleepTimerOption.MIN_15 to "15m",
-                                SleepTimerOption.MIN_30 to "30m",
-                                SleepTimerOption.MIN_45 to "45m",
-                                SleepTimerOption.MIN_60 to "60m",
-                                SleepTimerOption.END_OF_MEDIA to "End of video"
-                            ).forEach { (opt, label) ->
-                                FilterChip(selected = uiState.sleepTimerState.option == opt, onClick = { onSleepTimerSelected(opt) }, label = { Text(label) })
-                            }
-                        }
-                        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            Text("Custom: ${customTimerMinutes}m", style = MaterialTheme.typography.labelSmall, color = TEXT_SECONDARY, modifier = Modifier.width(82.dp))
-                            Slider(value = customTimerMinutes.toFloat(), onValueChange = { customTimerMinutes = it.roundToInt().coerceIn(1, 180) }, valueRange = 1f..180f, modifier = Modifier.weight(1f))
-                            Button(onClick = { onCustomSleepTimerSelected(customTimerMinutes) }) { Text("Set") }
-                        }
                     }
 
                     if (uiState.abRepeatState.pointAMs != null) {
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
                             Text(
                                 text = if (uiState.abRepeatState.pointBMs != null) {
                                     "Looping ${formatPlaybackTime(uiState.abRepeatState.pointAMs)} ⇄ ${formatPlaybackTime(uiState.abRepeatState.pointBMs)}"
@@ -2541,101 +2616,260 @@ private fun PlaybackSettingsDrawerSheet(
                         }
                     }
 
+                    if (showSleepTimerRow) {
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf(
+                                SleepTimerOption.OFF to "Off",
+                                SleepTimerOption.MIN_15 to "15m",
+                                SleepTimerOption.MIN_30 to "30m",
+                                SleepTimerOption.MIN_60 to "60m",
+                                SleepTimerOption.END_OF_MEDIA to "End"
+                            ).forEach { (opt, label) ->
+                                FilterChip(
+                                    selected = uiState.sleepTimerState.option == opt,
+                                    onClick = { onSleepTimerSelected(opt) },
+                                    label = { Text(label) }
+                                )
+                            }
+                        }
+                        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = "Custom: ${customTimerMinutes}m",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TEXT_SECONDARY,
+                                modifier = Modifier.width(82.dp)
+                            )
+                            Slider(
+                                value = customTimerMinutes.toFloat(),
+                                onValueChange = { customTimerMinutes = it.roundToInt().coerceIn(1, 180) },
+                                valueRange = 1f..180f,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Button(onClick = { onCustomSleepTimerSelected(customTimerMinutes) }) { Text("Set") }
+                        }
+                    }
+
                     HorizontalDivider(color = COLOROS_DIVIDER)
-                    Text("Speed", style = MaterialTheme.typography.titleMedium, color = Color.White)
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        SPEED_OPTIONS.forEach { spd ->
-                            val selected = abs(engineState.speed - spd) < 0.01f
+                    DrawerSwitchRow("Background play", uiState.backgroundPlayEnabled, onBackgroundPlayToggled)
+                }
+
+                SettingsDrawerPage.AUDIO -> {
+                    if (engineState.audioTracks.isNotEmpty()) {
+                        Text("Audio Track", style = MaterialTheme.typography.titleSmall, color = Color.White)
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            engineState.audioTracks.forEach { track ->
+                                FilterChip(
+                                    selected = track.isSelected,
+                                    onClick = { onAudioTrackSelected(track.id) },
+                                    label = { Text(track.displayLabel, maxLines = 1) }
+                                )
+                            }
+                        }
+                        HorizontalDivider(color = COLOROS_DIVIDER)
+                    }
+
+                    val boost = engineState.softwareVolumePercent
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Volume Boost (${if (engineState.isMuted) "Muted" else "$boost%"})",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = Color.White
+                        )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            TextButton(onClick = onToggleMute) { Text(if (engineState.isMuted) "Unmute" else "Mute") }
+                            TextButton(enabled = boost != 100, onClick = { onSoftwareVolumeBoostChanged(100) }) { Text("100%") }
+                        }
+                    }
+                    Slider(
+                        value = boost.toFloat(),
+                        onValueChange = { onSoftwareVolumeBoostChanged(it.roundToInt()) },
+                        valueRange = 100f..200f
+                    )
+
+                    HorizontalDivider(color = COLOROS_DIVIDER)
+                    CompactDelayRow("Audio Delay", engineState.audioDelayMs, 100L, onAudioDelayChanged, onAudioDelayReset)
+                    DrawerSwitchRow(
+                        "Bluetooth Sync (${uiState.bluetoothAudioDelayMs}ms)",
+                        uiState.bluetoothAutoSyncEnabled,
+                        onBluetoothAutoSyncToggled
+                    )
+                    Slider(
+                        value = uiState.bluetoothAudioDelayMs.toFloat(),
+                        onValueChange = { onBluetoothDelayChanged((it / 10f).roundToInt() * 10L) },
+                        valueRange = -500f..500f
+                    )
+
+                    HorizontalDivider(color = COLOROS_DIVIDER)
+                    val sound = uiState.soundSettings
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Channel & EQ", style = MaterialTheme.typography.titleSmall, color = Color.White)
+                        TextButton(onClick = onResetSoundSettings) { Text("Reset") }
+                    }
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        AudioChannelMode.entries.forEach { ch ->
+                            val selected = sound.channelMode == ch
                             Surface(
-                                shape = RoundedCornerShape(999.dp),
+                                shape = RoundedCornerShape(12.dp),
                                 color = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.22f) else COLOROS_TILE_SURFACE,
                                 modifier = Modifier
                                     .weight(1f)
-                                    .clip(RoundedCornerShape(999.dp))
-                                    .clickable { onSpeedSelected(spd) }
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable { onAudioChannelModeSelected(ch) }
                             ) {
                                 Text(
-                                    text = formatSpeedLabel(spd),
-                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium),
+                                    text = ch.label,
+                                    style = MaterialTheme.typography.labelSmall,
                                     color = if (selected) MaterialTheme.colorScheme.primary else Color.White,
                                     textAlign = TextAlign.Center,
-                                    maxLines = 1,
                                     modifier = Modifier.padding(vertical = 8.dp)
                                 )
                             }
                         }
                     }
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(
+                            SoundProfilePreset.ORIGINAL,
+                            SoundProfilePreset.CLEAR_VOICE,
+                            SoundProfilePreset.BASS_BOOST,
+                            SoundProfilePreset.CINEMA
+                        ).forEach { profile ->
+                            FilterChip(
+                                selected = sound.profile == profile,
+                                onClick = { onSoundProfileSelected(profile) },
+                                label = { Text(profile.label) }
+                            )
+                        }
+                    }
+                    CompactEqSlider("Preamp", sound.preampDb, onSoundPreampChanged)
+                    SoundSettings.BAND_LABELS.forEachIndexed { idx, bandLabel ->
+                        CompactEqSlider(bandLabel, sound.bandsDb.getOrElse(idx) { 0f }) {
+                            onSoundEqualizerBandChanged(idx, it)
+                        }
+                    }
+                }
 
+                SettingsDrawerPage.SUBTITLES -> {
+                    DrawerSwitchRow(
+                        "Subtitles ON / OFF",
+                        uiState.subtitlesEnabled && engineState.selectedSubtitleTrackId != null,
+                        onSubtitlesMasterToggled
+                    )
+                    if (engineState.subtitleTracks.isNotEmpty()) {
+                        Text("Subtitle Track", style = MaterialTheme.typography.labelMedium, color = TEXT_SECONDARY)
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            engineState.subtitleTracks.forEach { track ->
+                                val label = track.language?.let { "${track.displayLabel} ($it)" } ?: track.displayLabel
+                                FilterChip(
+                                    selected = track.isSelected,
+                                    onClick = { onSubtitleTrackSelected(track.id) },
+                                    label = { Text(label, maxLines = 1) }
+                                )
+                            }
+                        }
+                    } else {
+                        Text(
+                            text = "No embedded subtitle tracks in this video.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TEXT_SECONDARY
+                        )
+                    }
+                    OutlinedButton(onClick = onPickExternalSubtitle, modifier = Modifier.fillMaxWidth()) {
+                        Icon(Icons.Rounded.FileOpen, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Load External Subtitle (.srt / .ass)")
+                    }
+                    HorizontalDivider(color = COLOROS_DIVIDER)
+                    CompactDelayRow(
+                        "Subtitle Delay",
+                        engineState.subtitleDelayMs,
+                        100L,
+                        onSubtitleDelayChanged,
+                        onSubtitleDelayReset
+                    )
+                }
+
+                SettingsDrawerPage.MORE -> {
                     if (!uiState.isEffectiveAudioOnly) {
+                        Text("Aspect Ratio", style = MaterialTheme.typography.titleSmall, color = Color.White)
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf(
+                                AspectRatioMode.FIT,
+                                AspectRatioMode.FILL,
+                                AspectRatioMode.CROP,
+                                AspectRatioMode.ORIGINAL
+                            ).forEach { mode ->
+                                val selected = engineState.aspectRatioMode == mode
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.22f) else COLOROS_TILE_SURFACE,
+                                    border = if (selected) BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)) else null,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .clickable { onAspectRatioSelected(mode) }
+                                ) {
+                                    Text(
+                                        text = mode.label,
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                        ),
+                                        color = if (selected) MaterialTheme.colorScheme.primary else Color.White,
+                                        textAlign = TextAlign.Center,
+                                        modifier = Modifier.padding(vertical = 8.dp)
+                                    )
+                                }
+                            }
+                        }
                         HorizontalDivider(color = COLOROS_DIVIDER)
-                        Text("Screen Fit", style = MaterialTheme.typography.titleMedium, color = Color.White)
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            AspectRatioMode.entries.forEach { mode ->
-                                FilterChip(selected = engineState.aspectRatioMode == mode, onClick = { onAspectRatioSelected(mode) }, label = { Text(mode.label) })
-                            }
-                        }
-
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                            Text("Color Quality", style = MaterialTheme.typography.titleMedium, color = Color.White)
-                            OutlinedButton(onClick = onResetPictureSettings) { Text("Reset") }
-                        }
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            listOf(PicturePreset.ORIGINAL, PicturePreset.VIBRANT, PicturePreset.CINEMA, PicturePreset.NIGHT).forEach { preset ->
-                                FilterChip(selected = uiState.pictureSettings.preset == preset, onClick = { onPicturePresetSelected(preset) }, label = { Text(preset.label) })
-                            }
-                        }
-                        val pic = uiState.pictureSettings
-                        CompactPictureSlider("Brightness", String.format(Locale.US, "%+.2f", pic.brightness), pic.brightness, -0.4f..0.4f) { b ->
-                            onPictureAdjustmentsChanged(pic.contrast, b, pic.saturation)
-                        }
-                        CompactPictureSlider("Contrast", String.format(Locale.US, "%.2fx", pic.contrast), pic.contrast, 0.5f..1.8f) { c ->
-                            onPictureAdjustmentsChanged(c, pic.brightness, pic.saturation)
-                        }
-                        CompactPictureSlider("Saturation", String.format(Locale.US, "%.2fx", pic.saturation), pic.saturation, 0.0f..2.0f) { s ->
-                            onPictureAdjustmentsChanged(pic.contrast, pic.brightness, s)
-                        }
                     }
 
-                    HorizontalDivider(color = COLOROS_DIVIDER)
-                    DrawerSwitchRow("Auto floating window on exit", uiState.autoPipOnExit, onAutoPipOnExitToggled)
-
-                    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-                        Row(
-                            modifier = Modifier
-                                .weight(1f)
-                                .clip(RoundedCornerShape(10.dp))
-                                .clickable { currentPage = SettingsDrawerPage.SUBTITLES }
-                                .padding(vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text("Subtitles", style = MaterialTheme.typography.bodyLarge, color = Color.White)
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, contentDescription = null, tint = TEXT_SECONDARY, modifier = Modifier.size(20.dp))
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (!uiState.isEffectiveAudioOnly && !uiState.isCurrentMediaPrivate) {
+                            QuickActionTile(
+                                icon = Icons.Rounded.CameraAlt,
+                                label = "Screenshot",
+                                active = false,
+                                onClick = onCaptureScreenshot,
+                                modifier = Modifier.weight(1f)
+                            )
                         }
-                        Switch(checked = uiState.subtitlesEnabled && engineState.selectedSubtitleTrackId != null, onCheckedChange = onSubtitlesMasterToggled)
+                        if (!uiState.isCurrentMediaPrivate) {
+                            QuickActionTile(
+                                icon = Icons.Rounded.Share,
+                                label = "Share",
+                                active = false,
+                                onClick = {
+                                    onDismiss()
+                                    onShareCurrentMedia()
+                                },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        QuickActionTile(
+                            icon = Icons.Rounded.Headphones,
+                            label = "Audio Only",
+                            active = uiState.isEffectiveAudioOnly,
+                            enabled = !media.isAudioOnly,
+                            onClick = onToggleAudioOnly,
+                            modifier = Modifier.weight(1f)
+                        )
+                        QuickActionTile(
+                            icon = Icons.Rounded.DeleteOutline,
+                            label = "Delete",
+                            active = false,
+                            onClick = { showDeleteConfirm = true },
+                            modifier = Modifier.weight(1f)
+                        )
                     }
 
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .clickable { currentPage = SettingsDrawerPage.AUDIO_AND_EQ }
-                            .padding(vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Column {
-                            Text("Sound, EQ & Audio Sync", style = MaterialTheme.typography.bodyLarge, color = Color.White)
-                            Text("${uiState.soundSettings.channelMode.label} • ${uiState.soundSettings.profile.label}", style = MaterialTheme.typography.labelSmall, color = TEXT_SECONDARY)
-                        }
-                        Icon(Icons.AutoMirrored.Rounded.KeyboardArrowRight, contentDescription = null, tint = TEXT_SECONDARY)
-                    }
-
-                    HorizontalDivider(color = COLOROS_DIVIDER)
-                    DrawerSwitchRow("Auto-rotate with device", uiState.autoRotateEnabled, onAutoRotateToggled)
-                    DrawerSwitchRow("Resume automatically", uiState.resumePlaybackAutomatically, onAutoResumeToggled)
-                    DrawerSwitchRow("Resume playback after returning", uiState.resumePlaybackAfterReturn, onResumeAfterReturnToggled)
-                    DrawerSwitchRow("Live scrub while dragging", uiState.liveScrubEnabled, onLiveScrubToggled)
                     if (engineState.durationMs > 0L && engineState.isSeekable) {
                         OutlinedButton(
                             onClick = { showJumpToTimeDialog = true },
@@ -2644,158 +2878,29 @@ private fun PlaybackSettingsDrawerSheet(
                             Text("Jump to time (exact seek)")
                         }
                     }
-                    Text("Double-tap skip", style = MaterialTheme.typography.labelMedium, color = TEXT_SECONDARY)
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf(5, 10, 15, 30).forEach { sec ->
-                            FilterChip(selected = uiState.doubleTapSeekSeconds == sec, onClick = { onDoubleTapSeekSelected(sec) }, label = { Text("${sec}s") })
-                        }
-                    }
+
+                    HorizontalDivider(color = COLOROS_DIVIDER)
+                    DrawerSwitchRow("Auto floating window on exit", uiState.autoPipOnExit, onAutoPipOnExitToggled)
+                    DrawerSwitchRow("Auto-rotate with device", uiState.autoRotateEnabled, onAutoRotateToggled)
+                    DrawerSwitchRow("Resume automatically", uiState.resumePlaybackAutomatically, onAutoResumeToggled)
+                    DrawerSwitchRow("Resume playback after returning", uiState.resumePlaybackAfterReturn, onResumeAfterReturnToggled)
+                    DrawerSwitchRow("Live scrub while dragging", uiState.liveScrubEnabled, onLiveScrubToggled)
                     DrawerSwitchRow("Brightness swipe", uiState.enableBrightnessGesture, onBrightnessGestureToggled)
                     DrawerSwitchRow("Volume swipe", uiState.enableVolumeGesture, onVolumeGestureToggled)
                     DrawerSwitchRow("Seek swipe", uiState.enableHorizontalSeekGesture, onHorizontalSeekGestureToggled)
-
-                    if (!media.isAudioOnly) {
-                        HorizontalDivider(color = COLOROS_DIVIDER)
-                        Surface(
-                            shape = RoundedCornerShape(14.dp),
-                            color = COLOROS_TILE_SURFACE,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(12.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Text(
-                                    text = "Having a playback problem?",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = Color.White
-                                )
-                                Text(
-                                    text = "Choose decoder for this video (remembered per file; reopens at current position).",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = TEXT_SECONDARY
-                                )
-                                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    FilterChip(
-                                        selected = engineState.decoderMode == DecoderMode.HW,
-                                        onClick = {
-                                            onSwitchDecoderMode(DecoderMode.HW)
-                                            onDismiss()
-                                        },
-                                        label = { Text("HW") }
-                                    )
-                                    FilterChip(
-                                        selected = engineState.decoderMode == DecoderMode.HW_COMPAT,
-                                        onClick = {
-                                            onSwitchDecoderMode(DecoderMode.HW_COMPAT)
-                                            onDismiss()
-                                        },
-                                        label = { Text("HW (compatibility)") }
-                                    )
-                                    FilterChip(
-                                        selected = engineState.decoderMode == DecoderMode.SW,
-                                        onClick = {
-                                            onSwitchDecoderMode(DecoderMode.SW)
-                                            onDismiss()
-                                        },
-                                        label = { Text("SW") }
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-
-                SettingsDrawerPage.SUBTITLES -> {
-                    DrawerSwitchRow("Subtitles ON / OFF", uiState.subtitlesEnabled && engineState.selectedSubtitleTrackId != null, onSubtitlesMasterToggled)
-                    if (engineState.subtitleTracks.isNotEmpty()) {
-                        Text("Embedded & Loaded Tracks", style = MaterialTheme.typography.labelMedium, color = TEXT_SECONDARY)
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            engineState.subtitleTracks.forEach { track ->
-                                val label = track.language?.let { "${track.displayLabel} ($it)" } ?: track.displayLabel
-                                FilterChip(selected = track.isSelected, onClick = { onSubtitleTrackSelected(track.id) }, label = { Text(label, maxLines = 1) })
-                            }
-                        }
-                    }
-                    OutlinedButton(onClick = onPickExternalSubtitle, modifier = Modifier.fillMaxWidth()) {
-                        Icon(Icons.Rounded.FileOpen, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text("Load External Subtitle (.srt / .ass)")
-                    }
-                    HorizontalDivider(color = COLOROS_DIVIDER)
-                    CompactDelayRow("Subtitle Timing", engineState.subtitleDelayMs, 100L, onSubtitleDelayChanged, onSubtitleDelayReset)
-                    Text("Subtitle Size", style = MaterialTheme.typography.labelMedium, color = TEXT_SECONDARY)
+                    Text("Double-tap skip", style = MaterialTheme.typography.labelMedium, color = TEXT_SECONDARY)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        SubtitleSizePreset.entries.forEach { sz ->
-                            FilterChip(selected = uiState.subtitleSize == sz, onClick = { onSubtitleSizeSelected(sz) }, label = { Text(sz.label) })
+                        listOf(5, 10, 15, 30).forEach { sec ->
+                            FilterChip(
+                                selected = uiState.doubleTapSeekSeconds == sec,
+                                onClick = { onDoubleTapSeekSelected(sec) },
+                                label = { Text("${sec}s") }
+                            )
                         }
                     }
-                    Text("Subtitle Color", style = MaterialTheme.typography.labelMedium, color = TEXT_SECONDARY)
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        SubtitleColorPreset.entries.forEach { col ->
-                            FilterChip(selected = uiState.subtitleColor == col, onClick = { onSubtitleColorSelected(col) }, label = { Text(col.label) })
-                        }
-                    }
-                }
 
-                SettingsDrawerPage.AUDIO_AND_EQ -> {
-                    val sound = uiState.soundSettings
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Text("Sound & Equalizer", style = MaterialTheme.typography.titleMedium, color = Color.White)
-                        OutlinedButton(onClick = onResetSoundSettings) { Text("Reset Sound") }
-                    }
-                    Text("Audio Channel Mode", style = MaterialTheme.typography.labelMedium, color = TEXT_SECONDARY)
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        AudioChannelMode.entries.forEach { ch ->
-                            val selected = sound.channelMode == ch
-                            Surface(
-                                shape = RoundedCornerShape(999.dp),
-                                color = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.22f) else COLOROS_TILE_SURFACE,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clip(RoundedCornerShape(999.dp))
-                                    .clickable { onAudioChannelModeSelected(ch) }
-                            ) {
-                                Text(ch.label, style = MaterialTheme.typography.labelSmall, color = if (selected) MaterialTheme.colorScheme.primary else Color.White, textAlign = TextAlign.Center, modifier = Modifier.padding(vertical = 8.dp))
-                            }
-                        }
-                    }
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf(SoundProfilePreset.ORIGINAL, SoundProfilePreset.CLEAR_VOICE, SoundProfilePreset.BASS_BOOST, SoundProfilePreset.CINEMA).forEach { profile ->
-                            FilterChip(selected = sound.profile == profile, onClick = { onSoundProfileSelected(profile) }, label = { Text(profile.label) })
-                        }
-                    }
-                    CompactEqSlider("Preamp", sound.preampDb, onSoundPreampChanged)
-                    SoundSettings.BAND_LABELS.forEachIndexed { idx, bandLabel ->
-                        CompactEqSlider(bandLabel, sound.bandsDb.getOrElse(idx) { 0f }) { onSoundEqualizerBandChanged(idx, it) }
-                    }
                     HorizontalDivider(color = COLOROS_DIVIDER)
-                    val boost = engineState.softwareVolumePercent
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Text("Volume Boost", style = MaterialTheme.typography.titleMedium, color = Color.White)
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            TextButton(onClick = onToggleMute) { Text(if (engineState.isMuted) "Unmute" else "Mute") }
-                            TextButton(enabled = boost != 100, onClick = { onSoftwareVolumeBoostChanged(100) }) { Text("100%") }
-                        }
-                    }
-                    Slider(value = boost.toFloat(), onValueChange = { onSoftwareVolumeBoostChanged(it.roundToInt()) }, valueRange = 100f..200f)
-                    HorizontalDivider(color = COLOROS_DIVIDER)
-                    DrawerSwitchRow("Bluetooth Auto Lip-Sync (${uiState.bluetoothAudioDelayMs}ms)", uiState.bluetoothAutoSyncEnabled, onBluetoothAutoSyncToggled)
-                    Slider(value = uiState.bluetoothAudioDelayMs.toFloat(), onValueChange = { onBluetoothDelayChanged((it / 10f).roundToInt() * 10L) }, valueRange = -500f..500f)
-                    if (engineState.audioTracks.isNotEmpty()) {
-                        HorizontalDivider(color = COLOROS_DIVIDER)
-                        Text("Audio Tracks", style = MaterialTheme.typography.labelMedium, color = TEXT_SECONDARY)
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            engineState.audioTracks.forEach { track ->
-                                FilterChip(selected = track.isSelected, onClick = { onAudioTrackSelected(track.id) }, label = { Text(track.displayLabel, maxLines = 1) })
-                            }
-                        }
-                    }
-                    HorizontalDivider(color = COLOROS_DIVIDER)
-                    CompactDelayRow("Manual Audio Delay", engineState.audioDelayMs, 100L, onAudioDelayChanged, onAudioDelayReset)
-                }
-
-                SettingsDrawerPage.FILE_INFO -> {
+                    Text("Video Stats & File Info", style = MaterialTheme.typography.titleSmall, color = Color.White)
                     val totalDuration = engineState.durationMs.takeIf { it > 0L } ?: media.durationMs
                     val width = engineState.videoWidth.takeIf { it > 0 } ?: media.width
                     val height = engineState.videoHeight.takeIf { it > 0 } ?: media.height
@@ -2804,44 +2909,81 @@ private fun PlaybackSettingsDrawerSheet(
                         engineState.videoProfile?.takeIf { it.isNotBlank() },
                         engineState.videoBitDepth?.takeIf { it.isNotBlank() }
                     ).joinToString(" • ")
-                    val decoderText = buildString {
-                        append(engineState.decoderMode.label)
-                        if (engineState.perFileDecoderOverride) {
-                            append(" (Per-file override)")
-                        }
-                    }
-                    CompactInfoPair("File", media.displayName)
-                    engineState.containerFormat?.takeIf { it.isNotBlank() }?.let { fmt ->
-                        CompactInfoPair("Container", fmt)
-                    }
-                    CompactInfoPair("Size", Formatter.formatFileSize(context, media.sizeBytes))
-                    CompactInfoPair("Duration", formatPlaybackTime(totalDuration))
-                    if (!media.isAudioOnly) {
-                        CompactInfoPair("Resolution", if (width > 0 && height > 0) "${width}×${height}" else "Unknown")
-                        CompactInfoPair("Video Codec", engineState.videoCodec ?: "Unknown")
-                        if (profileAndBits.isNotEmpty()) {
-                            CompactInfoPair("Profile / Depth", profileAndBits)
-                        }
-                        engineState.frameRateFps?.let { fps ->
-                            CompactInfoPair("Frame Rate", String.format(Locale.US, "%.2f fps", fps))
-                        }
-                        effectiveBitrate?.takeIf { it > 0L }?.let { br ->
-                            CompactInfoPair("Bitrate", "${br / 1_000L} kbps")
-                        }
-                        CompactInfoPair("Decoder", decoderText)
-                    }
-                    CompactInfoPair("Audio Codec", engineState.audioCodec ?: "Unknown")
-                    CompactInfoPair("Storage Path", media.sourceInfo.displayLocation)
-                    if (!uiState.isEffectiveAudioOnly) {
-                        OutlinedButton(onClick = onCaptureScreenshot, modifier = Modifier.fillMaxWidth()) {
-                            Icon(Icons.Rounded.CameraAlt, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text("Save Screenshot (Pictures/OVSPlay)")
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = COLOROS_TILE_SURFACE,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            CompactInfoPair("File", media.displayName)
+                            engineState.containerFormat?.takeIf { it.isNotBlank() }?.let {
+                                CompactInfoPair("Container", it)
+                            }
+                            CompactInfoPair("Size", Formatter.formatFileSize(context, media.sizeBytes))
+                            CompactInfoPair("Duration", formatPlaybackTime(totalDuration))
+                            if (!media.isAudioOnly) {
+                                CompactInfoPair("Resolution", if (width > 0 && height > 0) "${width}×${height}" else "Unknown")
+                                CompactInfoPair("Video Codec", engineState.videoCodec ?: "Unknown")
+                                if (profileAndBits.isNotEmpty()) {
+                                    CompactInfoPair("Profile / Depth", profileAndBits)
+                                }
+                                engineState.frameRateFps?.let { fps ->
+                                    CompactInfoPair("Frame Rate", String.format(Locale.US, "%.2f fps", fps))
+                                }
+                                effectiveBitrate?.takeIf { it > 0L }?.let { br ->
+                                    CompactInfoPair("Bitrate", "${br / 1_000L} kbps")
+                                }
+                                CompactInfoPair(
+                                    "Decoder",
+                                    buildString {
+                                        append(engineState.decoderMode.label)
+                                        if (engineState.perFileDecoderOverride) append(" (Per-file)")
+                                    }
+                                )
+                            }
+                            CompactInfoPair("Audio Codec", engineState.audioCodec ?: "Unknown")
+                            CompactInfoPair("Location", media.sourceInfo.displayLocation)
                         }
                     }
                 }
             }
         }
+    }
+
+    if (showDeleteConfirm) {
+        val sizeText = Formatter.formatFileSize(context, media.sizeBytes.coerceAtLeast(0L))
+        AlertDialog(
+            onDismissRequest = { showDeleteConfirm = false },
+            containerColor = COLOROS_TILE_SURFACE,
+            title = { Text("Delete file permanently?", color = Color.White) },
+            text = {
+                Text(
+                    text = "\"${media.displayName}\" ($sizeText) will be permanently removed from storage.",
+                    color = TEXT_SECONDARY
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showDeleteConfirm = false
+                        onDismiss()
+                        onDeleteCurrentMedia()
+                    },
+                    colors = androidx.compose.material3.ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = Color.White
+                    )
+                ) {
+                    Text("Delete")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeleteConfirm = false }) { Text("Cancel") }
+            }
+        )
     }
 
     if (showJumpToTimeDialog) {
@@ -2974,15 +3116,6 @@ private fun CompactEqSlider(label: String, dbValue: Float, onValueChange: (Float
         Text(label, style = MaterialTheme.typography.labelSmall, color = TEXT_SECONDARY, modifier = Modifier.width(54.dp))
         Slider(value = dbValue.coerceIn(-12f, 12f), onValueChange = onValueChange, valueRange = -12f..12f, modifier = Modifier.weight(1f))
         Text(String.format(Locale.US, "%+.0fdB", dbValue), style = MaterialTheme.typography.labelSmall, color = Color.White, textAlign = TextAlign.End, modifier = Modifier.width(42.dp))
-    }
-}
-
-@Composable
-private fun CompactPictureSlider(label: String, valueLabel: String, value: Float, range: ClosedFloatingPointRange<Float>, onValueChange: (Float) -> Unit) {
-    Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text(label, style = MaterialTheme.typography.labelSmall, color = TEXT_SECONDARY, modifier = Modifier.width(72.dp))
-        Slider(value = value.coerceIn(range.start, range.endInclusive), onValueChange = onValueChange, valueRange = range, modifier = Modifier.weight(1f))
-        Text(valueLabel, style = MaterialTheme.typography.labelSmall, color = Color.White, textAlign = TextAlign.End, modifier = Modifier.width(46.dp))
     }
 }
 
@@ -3151,21 +3284,11 @@ private fun computeSurfaceLayoutSize(
 @Composable
 private fun PlayerSubtitleOverlay(
     cues: List<String>,
-    sizePreset: SubtitleSizePreset,
-    colorPreset: SubtitleColorPreset,
     isInPip: Boolean,
     bottomPadding: Dp,
     modifier: Modifier = Modifier
 ) {
-    val fontSize = when (sizePreset) {
-        SubtitleSizePreset.SMALL -> if (isInPip) 10.sp else 14.sp
-        SubtitleSizePreset.NORMAL -> if (isInPip) 12.sp else 17.sp
-        SubtitleSizePreset.LARGE -> if (isInPip) 14.sp else 21.sp
-    }
-    val textColor = when (colorPreset) {
-        SubtitleColorPreset.WHITE -> Color.White
-        SubtitleColorPreset.YELLOW -> Color(0xFFFFEB3B)
-    }
+    val fontSize = if (isInPip) 12.sp else 17.sp
     Box(
         modifier = modifier.padding(
             start = if (isInPip) 8.dp else 24.dp,
@@ -3174,25 +3297,21 @@ private fun PlayerSubtitleOverlay(
         ),
         contentAlignment = Alignment.BottomCenter
     ) {
-        Surface(
-            color = Color.Black.copy(alpha = 0.62f),
-            shape = RoundedCornerShape(6.dp)
-        ) {
-            Text(
-                text = cues.joinToString("\n"),
-                color = textColor,
-                fontSize = fontSize,
-                fontWeight = FontWeight.Medium,
-                textAlign = TextAlign.Center,
-                style = MaterialTheme.typography.bodyLarge.copy(
-                    shadow = Shadow(
-                        color = Color.Black,
-                        blurRadius = 4f
-                    )
-                ),
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-            )
-        }
+        Text(
+            text = cues.joinToString("\n"),
+            color = Color.White,
+            fontSize = fontSize,
+            fontWeight = FontWeight.Medium,
+            textAlign = TextAlign.Center,
+            style = MaterialTheme.typography.bodyLarge.copy(
+                shadow = Shadow(
+                    color = Color.Black,
+                    offset = Offset(0f, 1.5f),
+                    blurRadius = 6f
+                )
+            ),
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+        )
     }
 }
 

@@ -1,5 +1,6 @@
 package com.ovsplay.app
 
+import com.ovsplay.app.data.local.vault.atomicMoveFile
 import com.ovsplay.app.data.local.vault.computeQuickSha256
 import com.ovsplay.app.data.local.vault.copyAndVerifyFileStrict
 import org.junit.Assert.assertEquals
@@ -69,5 +70,22 @@ class PrivateVaultMigrationTest {
         val bogusTarget = File(dstDir, UUID.randomUUID().toString())
         assertFalse(copyAndVerifyFileStrict(srcFile, bogusTarget, "0000deadbeef"))
         assertFalse(bogusTarget.exists())
+    }
+
+    @Test
+    fun atomicMoveFile_movesSameVolumeFileAtomicallyAndCleansSource() {
+        val srcDir = tempFolder.newFolder("movies")
+        val dstDir = tempFolder.newFolder(".OVSPlayVault")
+        val srcFile = File(srcDir, "4k_hdr_sample.mkv")
+        val bytes = ByteArray(256 * 1024) { (it % 251).toByte() }
+        srcFile.writeBytes(bytes)
+        val srcHash = computeQuickSha256(srcFile)
+
+        val destFile = File(dstDir, UUID.randomUUID().toString())
+        assertTrue(atomicMoveFile(srcFile, destFile))
+        assertFalse(srcFile.exists())
+        assertTrue(destFile.exists())
+        assertEquals(bytes.size.toLong(), destFile.length())
+        assertEquals(srcHash, computeQuickSha256(destFile))
     }
 }

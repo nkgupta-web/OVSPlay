@@ -3,10 +3,6 @@ package com.ovsplay.app.playback.engine
 import android.content.ContentValues
 import android.content.Context
 import android.graphics.Bitmap
-import android.graphics.Canvas
-import android.graphics.ColorMatrix
-import android.graphics.ColorMatrixColorFilter
-import android.graphics.Paint
 import android.media.MediaCodecInfo
 import android.media.MediaMetadataRetriever
 import android.media.MediaScannerConnection
@@ -27,6 +23,7 @@ import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
@@ -61,10 +58,7 @@ import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.extractor.DefaultExtractorsFactory
 import io.github.anilbeesetti.nextlib.media3ext.ffdecoder.FfmpegAudioRenderer
 import com.ovsplay.app.core.preferences.AudioChannelMode
-import com.ovsplay.app.core.preferences.PictureSettings
 import com.ovsplay.app.core.preferences.SoundSettings
-import com.ovsplay.app.core.preferences.SubtitleColorPreset
-import com.ovsplay.app.core.preferences.SubtitleSizePreset
 import com.ovsplay.app.playback.debug.PlaybackDiagnosticLog
 import com.ovsplay.app.playback.model.AspectRatioMode
 import com.ovsplay.app.playback.model.AudioTrackInfo
@@ -146,6 +140,9 @@ class Media3PlaybackEngine(context: Context) : PlaybackEngine {
     override val perFileDecoderOverrideEvents: SharedFlow<Pair<String, DecoderMode?>> =
         _perFileDecoderOverrideEvents.asSharedFlow()
 
+    private val _activePlayer = MutableStateFlow<Player?>(null)
+    override val activePlayer: StateFlow<Player?> = _activePlayer.asStateFlow()
+
     private val channelModeProcessor = ChannelModeAudioProcessor()
     private val audioDelayProcessor = AudioDelayAudioProcessor()
 
@@ -162,6 +159,8 @@ class Media3PlaybackEngine(context: Context) : PlaybackEngine {
     private var currentUri: Uri? = null
     private var currentMimeType: String? = null
     private var currentDirectFilePath: String? = null
+    private var currentMediaTitle: String? = null
+    private var currentMediaArtist: String? = null
     private var isCurrentMediaPrivate: Boolean = false
     private var pendingFallbackDurationMs: Long = 0L
     private var externalSubtitles = mutableListOf<ExternalSubtitleEntry>()
@@ -207,6 +206,14 @@ class Media3PlaybackEngine(context: Context) : PlaybackEngine {
     private var attachedPlayerRef: WeakReference<ExoPlayer>? = null
     private var attachedSurfaceViewRef: WeakReference<SurfaceView>? = null
     private var attachedSurfaceObj: Surface? = null
+    @Volatile
+    private var renderedFrameOnCurrentSurface: Boolean = false
+    @Volatile
+    private var surfaceGeneration: Long = 0L
+    @Volatile
+    private var pendingInitialSpeed: Float? = null
+    private var resumeDecoderBounceAttempts: Int = 0
+    private var resumeFrameWatchdogJob: Job? = null
 
     @Volatile
     private var lastValidPlaybackPosMs: Long = 0L
@@ -323,6 +330,20 @@ class Media3PlaybackEngine(context: Context) : PlaybackEngine {
                 if (userWantsPlaying && isForegroundActive && !isKeyguardBlocked && !player.playWhenReady) {
                     player.playWhenReady = true
                 }
+                if (_state.value.isAudioOnlyMode || currentMimeType?.startsWith("audio/") == true) {
+                    val deferred = pendingInitialSpeed
+                    if (deferred != null) {
+                        pendingInitialSpeed = null
+                        player.playbackParameters = PlaybackParameters(deferred)
+                    }
+                } else if ((player.isPlaying || (userWantsPlaying && player.playWhenReady)) &&
+                    !renderedFrameOnCurrentSurface &&
+                    isForegroundActive &&
+                    !isKeyguardBlocked &&
+                    surfaceValid
+                ) {
+                    scheduleResumeVideoFrameWatchdog(player, surfaceGeneration)
+                }
             }
 
             if (playbackState == Player.STATE_BUFFERING && firstReadyLogged) {
@@ -395,6 +416,15 @@ class Media3PlaybackEngine(context: Context) : PlaybackEngine {
                     userWantsPlaying = userWantsPlaying
                 )
             }
+            if (isPlaying &&
+                !_state.value.isAudioOnlyMode &&
+                !renderedFrameOnCurrentSurface &&
+                isForegroundActive &&
+                !isKeyguardBlocked &&
+                surfaceValid
+            ) {
+                scheduleResumeVideoFrameWatchdog(player, surfaceGeneration)
+            }
             syncLoopsForState(newStatus)
         }
 
@@ -466,6 +496,16 @@ class Media3PlaybackEngine(context: Context) : PlaybackEngine {
                 return
             }
             firstFrameRenderedForCurrentMedia = true
+            renderedFrameOnCurrentSurface = true
+            resumeDecoderBounceAttempts = 0
+            resumeFrameWatchdogJob?.cancel()
+            resumeFrameWatchdogJob = null
+            val deferredSpeed = pendingInitialSpeed
+            if (deferredSpeed != null) {
+                pendingInitialSpeed = null
+                exoPlayer?.playbackParameters = PlaybackParameters(deferredSpeed)
+                PlaybackDiagnosticLog.record("SPEED", "Applied deferred speed=${deferredSpeed}x after first frame")
+            }
             val elapsed = if (openStartElapsedMs > 0L) (SystemClock.elapsedRealtime() - openStartElapsedMs).coerceAtLeast(0L) else -1L
             if (!firstFrameLogged) {
                 firstFrameLogged = true
@@ -724,11 +764,8 @@ class Media3PlaybackEngine(context: Context) : PlaybackEngine {
         startPositionMs: Long,
         initialSpeed: Float,
         initialAspectRatio: AspectRatioMode,
-        initialPictureSettings: PictureSettings,
         initialSoundSettings: SoundSettings,
         subtitlesEnabled: Boolean,
-        subtitleSize: SubtitleSizePreset,
-        subtitleColor: SubtitleColorPreset,
         initialAudioDelayMs: Long,
         initialSubtitleDelayMs: Long,
         initialSoftwareVolumePercent: Int,
@@ -737,6 +774,8 @@ class Media3PlaybackEngine(context: Context) : PlaybackEngine {
         forceSoftwareDecoder: Boolean,
         initialDecoderMode: DecoderMode,
         isPrivate: Boolean,
+        mediaTitle: String?,
+        mediaArtist: String?,
         autoPlay: Boolean,
         caller: String
     ) {
@@ -750,11 +789,8 @@ class Media3PlaybackEngine(context: Context) : PlaybackEngine {
                     startPositionMs = startPositionMs,
                     initialSpeed = initialSpeed,
                     initialAspectRatio = initialAspectRatio,
-                    initialPictureSettings = initialPictureSettings,
                     initialSoundSettings = initialSoundSettings,
                     subtitlesEnabled = subtitlesEnabled,
-                    subtitleSize = subtitleSize,
-                    subtitleColor = subtitleColor,
                     initialAudioDelayMs = initialAudioDelayMs,
                     initialSubtitleDelayMs = initialSubtitleDelayMs,
                     initialSoftwareVolumePercent = initialSoftwareVolumePercent,
@@ -763,8 +799,11 @@ class Media3PlaybackEngine(context: Context) : PlaybackEngine {
                     initialSubtitleTrackId = initialSubtitleTrackId,
                     decoderMode = initialDecoderMode,
                     isPrivate = isPrivate,
+                    mediaTitle = mediaTitle,
+                    mediaArtist = mediaArtist,
                     autoPlay = autoPlay,
                     isNewMedia = true,
+                    forceRebuildPlayer = false,
                     caller = caller
                 )
             }
@@ -779,11 +818,8 @@ class Media3PlaybackEngine(context: Context) : PlaybackEngine {
         startPositionMs: Long,
         initialSpeed: Float,
         initialAspectRatio: AspectRatioMode,
-        initialPictureSettings: PictureSettings,
         initialSoundSettings: SoundSettings,
         subtitlesEnabled: Boolean,
-        subtitleSize: SubtitleSizePreset,
-        subtitleColor: SubtitleColorPreset,
         initialAudioDelayMs: Long,
         initialSubtitleDelayMs: Long,
         initialSoftwareVolumePercent: Int,
@@ -792,8 +828,11 @@ class Media3PlaybackEngine(context: Context) : PlaybackEngine {
         initialSubtitleTrackId: Int?,
         decoderMode: DecoderMode,
         isPrivate: Boolean,
+        mediaTitle: String? = currentMediaTitle,
+        mediaArtist: String? = currentMediaArtist,
         autoPlay: Boolean,
         isNewMedia: Boolean,
+        forceRebuildPlayer: Boolean = false,
         caller: String
     ) {
         if (isReleased.get()) return
@@ -840,6 +879,8 @@ class Media3PlaybackEngine(context: Context) : PlaybackEngine {
         currentUri = uri
         currentMimeType = mimeType
         currentDirectFilePath = directFilePath
+        currentMediaTitle = mediaTitle
+        currentMediaArtist = mediaArtist
         isCurrentMediaPrivate = isPrivate
         pendingFallbackDurationMs = knownDurationMs.coerceAtLeast(0L)
         pendingSubtitlesEnabled = subtitlesEnabled
@@ -874,10 +915,7 @@ class Media3PlaybackEngine(context: Context) : PlaybackEngine {
                 softwareVolumePercent = initialSoftwareVolumePercent.coerceIn(0, 200),
                 isMuted = initialMuted,
                 aspectRatioMode = initialAspectRatio,
-                pictureSettings = initialPictureSettings,
                 soundSettings = initialSoundSettings,
-                subtitleSize = subtitleSize,
-                subtitleColor = subtitleColor,
                 audioTracks = emptyList(),
                 selectedAudioTrackId = null,
                 subtitleTracks = emptyList(),
@@ -910,7 +948,7 @@ class Media3PlaybackEngine(context: Context) : PlaybackEngine {
 
         try {
             val forceFfmpegAudio = (uriStr == forceFfmpegAudioForUri)
-            val player = ensurePlayerForDecoderMode(resolvedMode, forceFfmpegAudio)
+            val player = ensurePlayerForDecoderMode(resolvedMode, forceFfmpegAudio, forceRebuildPlayer)
             trackSelector?.let { selector ->
                 selector.setParameters(
                     selector.buildUponParameters()
@@ -923,10 +961,25 @@ class Media3PlaybackEngine(context: Context) : PlaybackEngine {
                 )
             }
 
+            if (isNewMedia) {
+                resumeDecoderBounceAttempts = 0
+            }
+            renderedFrameOnCurrentSurface = false
+            resumeFrameWatchdogJob?.cancel()
+            resumeFrameWatchdogJob = null
+
+            val targetSpeed = initialSpeed.coerceIn(0.25f, 3.0f)
             applyVolumeAndBoost(player, initialSoftwareVolumePercent, initialMuted)
-            player.playbackParameters = PlaybackParameters(initialSpeed.coerceIn(0.25f, 3.0f))
+            if (initAudioOnly) {
+                pendingInitialSpeed = null
+                player.playbackParameters = PlaybackParameters(targetSpeed)
+            } else {
+                // Keep 1.0x until first video frame renders so cold mid-stream opens don't desync MediaCodec.
+                pendingInitialSpeed = if (abs(targetSpeed - 1.0f) > 0.01f) targetSpeed else null
+                player.playbackParameters = PlaybackParameters(1.0f)
+            }
             applyAudioEqualizer(initialSoundSettings)
-            attachSurfaceIfAllowed(player)
+            attachSurfaceIfAllowed(player, forceReattach = true)
 
             val mediaItem = buildMediaItem(uri, mimeType)
             if (effectiveStartMs > 0L) {
@@ -958,10 +1011,12 @@ class Media3PlaybackEngine(context: Context) : PlaybackEngine {
 
     private fun ensurePlayerForDecoderMode(
         mode: DecoderMode,
-        forceFfmpegAudio: Boolean = false
+        forceFfmpegAudio: Boolean = false,
+        forceRebuild: Boolean = false
     ): ExoPlayer {
         val existing = exoPlayer
         if (existing != null &&
+            !forceRebuild &&
             builtForDecoderMode == mode &&
             builtWithForceFfmpegAudio == forceFfmpegAudio
         ) {
@@ -1044,6 +1099,8 @@ class Media3PlaybackEngine(context: Context) : PlaybackEngine {
                 .setLoadControl(loadControl)
                 .setAudioAttributes(audioAttrs, true)
                 .setHandleAudioBecomingNoisy(true)
+                .setSeekBackIncrementMs(10_000L)
+                .setSeekForwardIncrementMs(10_000L)
                 .setVideoScalingMode(C.VIDEO_SCALING_MODE_SCALE_TO_FIT)
                 .build()
         } catch (err: Throwable) {
@@ -1061,6 +1118,8 @@ class Media3PlaybackEngine(context: Context) : PlaybackEngine {
                     .setLoadControl(loadControl)
                     .setAudioAttributes(audioAttrs, true)
                     .setHandleAudioBecomingNoisy(true)
+                    .setSeekBackIncrementMs(10_000L)
+                    .setSeekForwardIncrementMs(10_000L)
                     .setVideoScalingMode(C.VIDEO_SCALING_MODE_SCALE_TO_FIT)
                     .build()
             } else {
@@ -1073,6 +1132,7 @@ class Media3PlaybackEngine(context: Context) : PlaybackEngine {
         builtForDecoderMode = mode
         builtWithForceFfmpegAudio = forceFfmpegAudio
         exoPlayer = player
+        _activePlayer.value = player
         playerRebuildDurationMs = (SystemClock.elapsedRealtime() - rebuildStartMs).coerceAtLeast(0L)
         return player
     }
@@ -1082,6 +1142,23 @@ class Media3PlaybackEngine(context: Context) : PlaybackEngine {
         if (!mimeType.isNullOrBlank()) {
             builder.setMimeType(mimeType)
         }
+        val metadata = if (isCurrentMediaPrivate) {
+            MediaMetadata.Builder()
+                .setTitle("Private Media")
+                .setDisplayTitle("Private Media")
+                .setArtist(null)
+                .setAlbumTitle(null)
+                .setArtworkUri(null)
+                .setArtworkData(null, MediaMetadata.PICTURE_TYPE_OTHER)
+                .build()
+        } else {
+            MediaMetadata.Builder()
+                .setTitle(currentMediaTitle)
+                .setDisplayTitle(currentMediaTitle)
+                .setArtist(currentMediaArtist)
+                .build()
+        }
+        builder.setMediaMetadata(metadata)
         if (externalSubtitles.isNotEmpty()) {
             val configs = externalSubtitles.map { ext ->
                 MediaItem.SubtitleConfiguration.Builder(ext.uri)
@@ -1095,7 +1172,7 @@ class Media3PlaybackEngine(context: Context) : PlaybackEngine {
         return builder.build()
     }
 
-    private fun attachSurfaceIfAllowed(player: ExoPlayer?) {
+    private fun attachSurfaceIfAllowed(player: ExoPlayer?, forceReattach: Boolean = false) {
         val p = player ?: exoPlayer ?: return
         val sv = surfaceViewRef?.get()
         val audioOnly = _state.value.isAudioOnlyMode
@@ -1117,17 +1194,24 @@ class Media3PlaybackEngine(context: Context) : PlaybackEngine {
         }
         if (sv != null && surfaceValid && sv.holder.surface.isValid) {
             val surface = sv.holder.surface
-            if (attachedPlayerRef?.get() === p &&
+            val isSameBinding = attachedPlayerRef?.get() === p &&
                 attachedSurfaceViewRef?.get() === sv &&
                 attachedSurfaceObj === surface
-            ) {
+            if (isSameBinding && !forceReattach) {
                 return
+            }
+            if (attachedSurfaceObj !== surface || forceReattach) {
+                renderedFrameOnCurrentSurface = false
+                surfaceGeneration++
             }
             p.setVideoSurfaceView(sv)
             attachedPlayerRef = WeakReference(p)
             attachedSurfaceViewRef = WeakReference(sv)
             attachedSurfaceObj = surface
-            PlaybackDiagnosticLog.record("SURFACE", "Attached ExoPlayer -> SurfaceView (${surfaceWidth}x${surfaceHeight})")
+            PlaybackDiagnosticLog.record(
+                "SURFACE",
+                "Attached ExoPlayer -> SurfaceView (${surfaceWidth}x${surfaceHeight}, force=$forceReattach, gen=$surfaceGeneration)"
+            )
         }
     }
 
@@ -1138,7 +1222,7 @@ class Media3PlaybackEngine(context: Context) : PlaybackEngine {
             if (surfaceValid) {
                 surfaceWidth = surfaceView.width
                 surfaceHeight = surfaceView.height
-                attachSurfaceIfAllowed(exoPlayer)
+                attachSurfaceIfAllowed(exoPlayer, forceReattach = true)
             }
         }
     }
@@ -1146,6 +1230,9 @@ class Media3PlaybackEngine(context: Context) : PlaybackEngine {
     override fun unregisterSurfaceView(surfaceView: SurfaceView) {
         mainHandler.post {
             if (surfaceViewRef?.get() === surfaceView) {
+                resumeFrameWatchdogJob?.cancel()
+                resumeFrameWatchdogJob = null
+                renderedFrameOnCurrentSurface = false
                 exoPlayer?.clearVideoSurfaceView(surfaceView)
                 surfaceViewRef = null
                 surfaceValid = false
@@ -1162,8 +1249,31 @@ class Media3PlaybackEngine(context: Context) : PlaybackEngine {
             surfaceValid = surfaceView.holder.surface?.isValid == true
             surfaceWidth = width
             surfaceHeight = height
-            PlaybackDiagnosticLog.record("SURFACE", "surfaceCreated ${width}x${height}")
-            attachSurfaceIfAllowed(exoPlayer)
+            renderedFrameOnCurrentSurface = false
+            surfaceGeneration++
+            val gen = surfaceGeneration
+            PlaybackDiagnosticLog.record("SURFACE", "surfaceCreated ${width}x${height} gen=$gen")
+            val player = exoPlayer
+            attachSurfaceIfAllowed(player, forceReattach = true)
+            if (player != null &&
+                !_state.value.isAudioOnlyMode &&
+                isForegroundActive &&
+                !isKeyguardBlocked &&
+                player.playbackState != Player.STATE_IDLE
+            ) {
+                val curPos = player.currentPosition.takeIf { it != C.TIME_UNSET && it > 0L } ?: 0L
+                if (curPos > 0L) {
+                    player.setSeekParameters(SeekParameters.PREVIOUS_SYNC)
+                    player.seekTo(curPos)
+                    PlaybackDiagnosticLog.record(
+                        "SURFACE",
+                        "surfaceCreated mid-stream decoder keyframe resync seekTo=${curPos}ms"
+                    )
+                }
+                if (userWantsPlaying || player.isPlaying) {
+                    scheduleResumeVideoFrameWatchdog(player, gen)
+                }
+            }
         }
     }
 
@@ -1173,6 +1283,16 @@ class Media3PlaybackEngine(context: Context) : PlaybackEngine {
             surfaceValid = surfaceView.holder.surface?.isValid == true
             surfaceWidth = width
             surfaceHeight = height
+            if (source == "surfaceHolder" && surfaceValid) {
+                val surfaceChangedObj = surfaceView.holder.surface !== attachedSurfaceObj
+                if (surfaceChangedObj || !renderedFrameOnCurrentSurface) {
+                    attachSurfaceIfAllowed(exoPlayer, forceReattach = true)
+                    val p = exoPlayer
+                    if (p != null && (userWantsPlaying || p.isPlaying) && !_state.value.isAudioOnlyMode) {
+                        scheduleResumeVideoFrameWatchdog(p, surfaceGeneration)
+                    }
+                }
+            }
         }
     }
 
@@ -1180,6 +1300,9 @@ class Media3PlaybackEngine(context: Context) : PlaybackEngine {
         mainHandler.post {
             if (surfaceViewRef?.get() === surfaceView) {
                 surfaceValid = false
+                renderedFrameOnCurrentSurface = false
+                resumeFrameWatchdogJob?.cancel()
+                resumeFrameWatchdogJob = null
                 exoPlayer?.clearVideoSurfaceView(surfaceView)
                 attachedPlayerRef = null
                 attachedSurfaceViewRef = null
@@ -1209,9 +1332,12 @@ class Media3PlaybackEngine(context: Context) : PlaybackEngine {
             if (player.playbackState == Player.STATE_IDLE && currentUri != null) {
                 player.prepare()
             }
-            attachSurfaceIfAllowed(player)
+            attachSurfaceIfAllowed(player, forceReattach = true)
             player.playWhenReady = true
             player.play()
+            if (!_state.value.isAudioOnlyMode && !renderedFrameOnCurrentSurface && surfaceValid) {
+                scheduleResumeVideoFrameWatchdog(player, surfaceGeneration)
+            }
         }
     }
 
@@ -1305,6 +1431,7 @@ class Media3PlaybackEngine(context: Context) : PlaybackEngine {
         startPosMs: Long,
         autoPlay: Boolean,
         decoderModeOverride: DecoderMode,
+        forceRebuildPlayer: Boolean = false,
         caller: String
     ) {
         mediaOpMutex.withLock {
@@ -1314,6 +1441,7 @@ class Media3PlaybackEngine(context: Context) : PlaybackEngine {
                     startPosMs = startPosMs,
                     autoPlay = autoPlay,
                     decoderModeOverride = decoderModeOverride,
+                    forceRebuildPlayer = forceRebuildPlayer,
                     caller = caller
                 )
             }
@@ -1325,6 +1453,7 @@ class Media3PlaybackEngine(context: Context) : PlaybackEngine {
         startPosMs: Long,
         autoPlay: Boolean,
         decoderModeOverride: DecoderMode,
+        forceRebuildPlayer: Boolean = false,
         caller: String
     ) {
         val snap = _state.value
@@ -1336,11 +1465,8 @@ class Media3PlaybackEngine(context: Context) : PlaybackEngine {
             startPositionMs = startPosMs,
             initialSpeed = snap.speed,
             initialAspectRatio = snap.aspectRatioMode,
-            initialPictureSettings = snap.pictureSettings,
             initialSoundSettings = snap.soundSettings,
             subtitlesEnabled = pendingSubtitlesEnabled,
-            subtitleSize = snap.subtitleSize,
-            subtitleColor = snap.subtitleColor,
             initialAudioDelayMs = snap.audioDelayMs,
             initialSubtitleDelayMs = snap.subtitleDelayMs,
             initialSoftwareVolumePercent = snap.softwareVolumePercent,
@@ -1351,6 +1477,7 @@ class Media3PlaybackEngine(context: Context) : PlaybackEngine {
             isPrivate = isCurrentMediaPrivate,
             autoPlay = autoPlay,
             isNewMedia = false,
+            forceRebuildPlayer = forceRebuildPlayer,
             caller = caller
         )
     }
@@ -1514,6 +1641,9 @@ class Media3PlaybackEngine(context: Context) : PlaybackEngine {
         stopLoops()
         frameRefreshSafetyJob?.cancel()
         frameRefreshSafetyJob = null
+        resumeFrameWatchdogJob?.cancel()
+        resumeFrameWatchdogJob = null
+        renderedFrameOnCurrentSurface = false
 
         if (isCurrentMediaPrivate) {
             clearPrivateSnapshots("BackgroundedPrivate")
@@ -1548,12 +1678,21 @@ class Media3PlaybackEngine(context: Context) : PlaybackEngine {
                 "ON_START uri=$activeUri keyguard=$isKeyguardLocked userWantsPlaying=$userWantsPlaying resumeAfterReturn=$resumeAfterReturnEnabled"
             )
             if (!isKeyguardLocked) {
-                attachSurfaceIfAllowed(player)
+                renderedFrameOnCurrentSurface = false
+                attachSurfaceIfAllowed(player, forceReattach = true)
                 val shouldPlay = userWantsPlaying || (resumeAfterReturnEnabled && _state.value.status != PlaybackStatus.ENDED)
                 if (shouldPlay) {
                     userWantsPlaying = true
                     player.playWhenReady = true
                     player.play()
+                    val posNow = player.currentPosition.takeIf { it != C.TIME_UNSET && it > 0L } ?: 0L
+                    if (posNow > 0L && surfaceValid && !_state.value.isAudioOnlyMode) {
+                        player.setSeekParameters(SeekParameters.PREVIOUS_SYNC)
+                        player.seekTo(posNow)
+                    }
+                    if (!_state.value.isAudioOnlyMode) {
+                        scheduleResumeVideoFrameWatchdog(player, surfaceGeneration)
+                    }
                 } else {
                     player.playWhenReady = false
                     schedulePausedFrameRefreshSafety(player)
@@ -1569,14 +1708,90 @@ class Media3PlaybackEngine(context: Context) : PlaybackEngine {
             isKeyguardBlocked = false
             val player = exoPlayer ?: return@post
             if (!isForegroundActive) return@post
-            attachSurfaceIfAllowed(player)
+            renderedFrameOnCurrentSurface = false
+            attachSurfaceIfAllowed(player, forceReattach = true)
             if (userWantsPlaying || (resumeAfterReturnEnabled && _state.value.status != PlaybackStatus.ENDED)) {
                 userWantsPlaying = true
                 player.playWhenReady = true
                 player.play()
+                val posNow = player.currentPosition.takeIf { it != C.TIME_UNSET && it > 0L } ?: 0L
+                if (posNow > 0L && surfaceValid && !_state.value.isAudioOnlyMode) {
+                    player.setSeekParameters(SeekParameters.PREVIOUS_SYNC)
+                    player.seekTo(posNow)
+                }
+                if (!_state.value.isAudioOnlyMode) {
+                    scheduleResumeVideoFrameWatchdog(player, surfaceGeneration)
+                }
             } else {
                 player.playWhenReady = false
                 schedulePausedFrameRefreshSafety(player)
+            }
+        }
+    }
+
+    private fun scheduleResumeVideoFrameWatchdog(player: ExoPlayer, expectedSurfaceGen: Long) {
+        resumeFrameWatchdogJob?.cancel()
+        resumeFrameWatchdogJob = engineScope.launch {
+            delay(1_500L)
+            if (isReleased.get() || exoPlayer !== player) return@launch
+            if (!isForegroundActive || isKeyguardBlocked || !surfaceValid) return@launch
+            if (_state.value.isAudioOnlyMode) return@launch
+            if (surfaceGeneration != expectedSurfaceGen || renderedFrameOnCurrentSurface) return@launch
+            val activelyPlaying = player.isPlaying ||
+                (player.playbackState == Player.STATE_READY && player.playWhenReady)
+            if (!activelyPlaying) return@launch
+
+            val activeUri = currentUri ?: return@launch
+            val curPos = player.currentPosition.takeIf { it != C.TIME_UNSET && it >= 0L }
+                ?: lastKnownPositionMs.coerceAtLeast(_state.value.positionMs)
+            val currentMode = _state.value.decoderMode
+
+            if (resumeDecoderBounceAttempts == 0) {
+                resumeDecoderBounceAttempts++
+                PlaybackDiagnosticLog.record(
+                    "WATCHDOG",
+                    "No video frame rendered after 1500ms on surface -> recreating ${currentMode.label} decoder at pos=${curPos}ms"
+                )
+                reopenSilentlyAtPosition(
+                    activeUri = activeUri,
+                    startPosMs = curPos,
+                    autoPlay = true,
+                    decoderModeOverride = currentMode,
+                    forceRebuildPlayer = true,
+                    caller = "PostResumeFrameWatchdogBounce"
+                )
+            } else if (currentMode == DecoderMode.HW) {
+                resumeDecoderBounceAttempts++
+                PlaybackDiagnosticLog.record(
+                    "WATCHDOG",
+                    "Still black after decoder bounce -> escalating HW_COMPAT at pos=${curPos}ms"
+                )
+                _perFileDecoderOverrideEvents.tryEmit(activeUri.toString() to DecoderMode.HW_COMPAT)
+                _notices.tryEmit("Switched to HW (compat) to recover video frames")
+                reopenSilentlyAtPosition(
+                    activeUri = activeUri,
+                    startPosMs = curPos,
+                    autoPlay = true,
+                    decoderModeOverride = DecoderMode.HW_COMPAT,
+                    forceRebuildPlayer = true,
+                    caller = "PostResumeFrameWatchdogHwCompat"
+                )
+            } else if (currentMode == DecoderMode.HW_COMPAT) {
+                resumeDecoderBounceAttempts++
+                PlaybackDiagnosticLog.record(
+                    "WATCHDOG",
+                    "Still black on HW_COMPAT -> escalating SW at pos=${curPos}ms"
+                )
+                _perFileDecoderOverrideEvents.tryEmit(activeUri.toString() to DecoderMode.SW)
+                _notices.tryEmit("Switched to SW decoder to recover video frames")
+                reopenSilentlyAtPosition(
+                    activeUri = activeUri,
+                    startPosMs = curPos,
+                    autoPlay = true,
+                    decoderModeOverride = DecoderMode.SW,
+                    forceRebuildPlayer = true,
+                    caller = "PostResumeFrameWatchdogSw"
+                )
             }
         }
     }
@@ -1660,10 +1875,6 @@ class Media3PlaybackEngine(context: Context) : PlaybackEngine {
         syncSurfaceSizeAndAspect("setAspectRatio(${mode.label})")
     }
 
-    override fun setPictureSettings(settings: PictureSettings) {
-        _state.update { it.copy(pictureSettings = settings) }
-    }
-
     override fun setSoundSettings(settings: SoundSettings) {
         channelModeProcessor.channelMode = settings.channelMode
         _state.update { it.copy(soundSettings = settings) }
@@ -1739,10 +1950,6 @@ class Media3PlaybackEngine(context: Context) : PlaybackEngine {
             }
         }
         return 0f
-    }
-
-    override suspend fun updateSubtitleStyle(size: SubtitleSizePreset, color: SubtitleColorPreset) {
-        _state.update { it.copy(subtitleSize = size, subtitleColor = color) }
     }
 
     override fun selectAudioTrack(trackId: Int) {
@@ -1849,29 +2056,13 @@ class Media3PlaybackEngine(context: Context) : PlaybackEngine {
         }
         val sv = surfaceViewRef?.get()
             ?: return Result.failure(IllegalStateException("Video surface is not attached."))
-        val rawBitmap = withContext(Dispatchers.Main.immediate) {
+        val finalBitmap = withContext(Dispatchers.Main.immediate) {
             if (sv.width > 0 && sv.height > 0 && sv.holder.surface.isValid) {
                 captureSurfaceViewBitmap(sv)
             } else {
                 null
             }
         } ?: return Result.failure(IllegalStateException("No video frame available to capture."))
-
-        val pictureSettings = _state.value.pictureSettings
-        val finalBitmap = if (pictureSettings.isDefault) {
-            rawBitmap
-        } else {
-            withContext(Dispatchers.Default) {
-                runCatching {
-                    val out = Bitmap.createBitmap(rawBitmap.width, rawBitmap.height, Bitmap.Config.ARGB_8888)
-                    val canvas = Canvas(out)
-                    val paint = Paint().apply { colorFilter = buildPictureColorFilter(pictureSettings) }
-                    canvas.drawBitmap(rawBitmap, 0f, 0f, paint)
-                    rawBitmap.recycle()
-                    out
-                }.getOrDefault(rawBitmap)
-            }
-        }
 
         return withContext(Dispatchers.IO) {
             try {
@@ -1987,10 +2178,7 @@ class Media3PlaybackEngine(context: Context) : PlaybackEngine {
                 PlaybackEngineState(
                     speed = it.speed,
                     aspectRatioMode = it.aspectRatioMode,
-                    pictureSettings = it.pictureSettings,
                     soundSettings = it.soundSettings,
-                    subtitleSize = it.subtitleSize,
-                    subtitleColor = it.subtitleColor,
                     softwareVolumePercent = it.softwareVolumePercent,
                     isMuted = it.isMuted
                 )
@@ -2011,6 +2199,7 @@ class Media3PlaybackEngine(context: Context) : PlaybackEngine {
                 release()
             }
             exoPlayer = null
+            _activePlayer.value = null
             trackSelector = null
             attachedPlayerRef = null
             attachedSurfaceViewRef = null
@@ -2580,25 +2769,6 @@ class Media3PlaybackEngine(context: Context) : PlaybackEngine {
         val scale = maxEdge.toFloat() / maxOf(srcW, srcH).toFloat()
         return (srcW * scale).roundToInt().coerceAtLeast(1) to
             (srcH * scale).roundToInt().coerceAtLeast(1)
-    }
-
-    private fun buildPictureColorFilter(settings: PictureSettings): ColorMatrixColorFilter {
-        val c = settings.contrast.coerceIn(0.5f, 1.8f)
-        val b = (settings.brightness * 128f).coerceIn(-128f, 128f)
-        val translate = ((1f - c) * 127.5f) + b
-        val contrastMatrix = ColorMatrix(
-            floatArrayOf(
-                c, 0f, 0f, 0f, translate,
-                0f, c, 0f, 0f, translate,
-                0f, 0f, c, 0f, translate,
-                0f, 0f, 0f, 1f, 0f
-            )
-        )
-        val satMatrix = ColorMatrix().apply {
-            setSaturation(settings.saturation.coerceIn(0f, 2.2f))
-        }
-        contrastMatrix.postConcat(satMatrix)
-        return ColorMatrixColorFilter(contrastMatrix)
     }
 
     private fun logDetailedTracksDiagnostic(tracks: Tracks) {

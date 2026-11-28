@@ -11,12 +11,15 @@ import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.drawable.Icon
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
+import android.provider.OpenableColumns
 import android.util.Log
 import android.util.Rational
 import android.view.WindowManager
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -29,6 +32,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -38,14 +42,19 @@ import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.lifecycleScope
 import androidx.navigation.compose.NavHost
+import com.ovsplay.app.playback.model.toPlaybackQueueItem
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.ovsplay.app.core.permissions.MediaPermissionHelper
 import com.ovsplay.app.core.permissions.MediaPermissionState
 import com.ovsplay.app.core.preferences.UserSettings
+import com.ovsplay.app.domain.model.MediaOrigin
+import com.ovsplay.app.domain.model.MediaSourceInfo
 import com.ovsplay.app.playback.debug.PlaybackDiagnosticLog
 import com.ovsplay.app.playback.engine.PlaybackStatus
+import com.ovsplay.app.playback.model.PlaybackMedia
+import com.ovsplay.app.playback.model.PlaybackQueueItem
 import com.ovsplay.app.ui.screens.home.HomeScreen
 import com.ovsplay.app.ui.screens.home.HomeViewModel
 import com.ovsplay.app.ui.screens.player.AudioPlayerScreen
@@ -54,7 +63,9 @@ import com.ovsplay.app.ui.screens.player.PlayerViewModel
 import com.ovsplay.app.ui.screens.settings.AboutScreen
 import com.ovsplay.app.ui.screens.settings.AppUpdateDialog
 import com.ovsplay.app.ui.theme.OVSPlayTheme
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import java.io.File
 
 private object AppRoutes {
     const val HOME = "home"
@@ -66,6 +77,7 @@ private object AppRoutes {
 private const val ACTION_PIP_REWIND = "com.ovsplay.app.PIP_REWIND"
 private const val ACTION_PIP_PLAY_PAUSE = "com.ovsplay.app.PIP_PLAY_PAUSE"
 private const val ACTION_PIP_FORWARD = "com.ovsplay.app.PIP_FORWARD"
+private const val ACTION_LOCK_VAULT_NOW = "com.ovsplay.app.ACTION_LOCK_VAULT_NOW"
 
 class MainActivity : FragmentActivity() {
 
@@ -96,6 +108,11 @@ class MainActivity : FragmentActivity() {
 
     @Volatile
     private var stealthPopToHomeAction: (() -> Unit)? = null
+
+    private var vaultAutoLockJob: Job? = null
+    private var vaultBackgroundedElapsedMs: Long = 0L
+    private val pendingExternalRoute = mutableStateOf<String?>(null)
+    private var externalLaunchNonce by mutableIntStateOf(0)
 
     private val pipActionReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -135,6 +152,8 @@ class MainActivity : FragmentActivity() {
             lifecycleScope.launch {
                 app.playbackRepository.restoreSnapshotAfterProcessDeathIfNeeded()
             }
+        } else {
+            processIncomingIntent(intent)
         }
 
         setContent {
@@ -221,6 +240,17 @@ class MainActivity : FragmentActivity() {
                 }
             }
 
+            val externalTargetRoute = pendingExternalRoute.value
+            LaunchedEffect(externalLaunchNonce, externalTargetRoute) {
+                if (externalTargetRoute != null) {
+                    pendingExternalRoute.value = null
+                    navController.navigate(externalTargetRoute) {
+                        popUpTo(AppRoutes.HOME) { inclusive = false }
+                        launchSingleTop = true
+                    }
+                }
+            }
+
             LaunchedEffect(
                 playerUiState.isInPictureInPictureMode,
                 playerUiState.isCurrentMediaPrivate,
@@ -263,16 +293,56 @@ class MainActivity : FragmentActivity() {
                                 onResetPinAfterDeviceAuth = homeViewModel::onResetPinAfterDeviceAuth,
                                 onVerifyPin = homeViewModel::verifyPin,
                                 onBiometricLockToggled = homeViewModel::onBiometricLockToggled,
+                                onVaultAutoLockDelayChanged = homeViewModel::onVaultAutoLockDelayChanged,
                                 onEnterPrivateVault = homeViewModel::onEnterPrivateVault,
                                 onExitPrivateVault = homeViewModel::onExitPrivateVault,
                                 onLoadVaultStorageSummary = homeViewModel::onLoadVaultStorageSummary,
                                 onRebuildVaultIndex = homeViewModel::onRebuildVaultIndex,
+                                onMarkAllFilesPromptShown = homeViewModel::onMarkAllFilesPromptShown,
                                 onPrivateFolderClicked = homeViewModel::onPrivateFolderClicked,
                                 onBackFromPrivateFolder = homeViewModel::onBackFromPrivateFolder,
                                 onLockFolderToPrivate = homeViewModel::onLockFolderToPrivate,
                                 onUnlockFolderFromPrivate = homeViewModel::onUnlockFolderFromPrivate,
                                 onLockMediaToPrivate = homeViewModel::onLockMediaToPrivate,
                                 onUnlockVideoFromPrivate = homeViewModel::onUnlockVideoFromPrivate,
+                                onLockVideosToPrivate = homeViewModel::onLockVideosToPrivate,
+                                onLockFoldersToPrivate = homeViewModel::onLockFoldersToPrivate,
+                                onUnlockVideosFromPrivate = homeViewModel::onUnlockVideosFromPrivate,
+                                onUnlockFoldersFromPrivate = homeViewModel::onUnlockFoldersFromPrivate,
+                                onBatchMoveEntries = homeViewModel::onBatchMoveEntries,
+                                onBatchCopyEntries = homeViewModel::onBatchCopyEntries,
+                                onDeleteEntriesPermanently = homeViewModel::onDeleteEntriesPermanently,
+                                onVideoFilterSelected = homeViewModel::onVideoFilterSelected,
+                                onSeriesClicked = homeViewModel::onSeriesClicked,
+                                onBackFromSeries = homeViewModel::onBackFromSeries,
+                                onAudioSubTabSelected = homeViewModel::onAudioSubTabSelected,
+                                onAudioFolderClicked = homeViewModel::onAudioFolderClicked,
+                                onBackFromAudioFolder = homeViewModel::onBackFromAudioFolder,
+                                onPlaylistClicked = homeViewModel::onPlaylistClicked,
+                                onBackFromPlaylist = homeViewModel::onBackFromPlaylist,
+                                onShowVaultInBottomBarToggled = homeViewModel::onShowVaultInBottomBarToggled,
+                                onToggleFavoriteAudio = homeViewModel::onToggleFavoriteAudio,
+                                onToggleWatchedVideo = homeViewModel::onToggleWatchedVideo,
+                                onCreateEmptyPlaylist = homeViewModel::onCreateEmptyPlaylist,
+                                onRenamePlaylist = homeViewModel::onRenamePlaylist,
+                                onDeletePlaylist = homeViewModel::onDeletePlaylist,
+                                onRemoveTrackFromPlaylist = homeViewModel::onRemoveTrackFromPlaylist,
+                                onMovePlaylistTrack = homeViewModel::onMovePlaylistTrack,
+                                onLockAudiosToPrivate = homeViewModel::onLockAudiosToPrivate,
+                                onUnlockAudioFromPrivate = homeViewModel::onUnlockAudioFromPrivate,
+                                onUnlockAudiosFromPrivate = homeViewModel::onUnlockAudiosFromPrivate,
+                                onPlayAudioNext = { audio ->
+                                    app.playbackRepository.enqueueNext(audio.toPlaybackQueueItem())
+                                },
+                                onAddAudioToQueue = { audio ->
+                                    app.playbackRepository.addToQueue(audio.toPlaybackQueueItem())
+                                },
+                                onOpenUpdateReleaseInBrowser = app.updateManager::openUpdateInBrowser,
+                                onBatchHideEntries = homeViewModel::onBatchHideEntries,
+                                onHideFolders = homeViewModel::onHideFolders,
+                                onUndoHideUris = homeViewModel::onUndoHideUris,
+                                onCreatePlaylistAndAdd = homeViewModel::onCreatePlaylistAndAdd,
+                                onAddToPlaylist = homeViewModel::onAddToPlaylist,
                                 onOpenAbout = {
                                     navController.navigate(AppRoutes.ABOUT) {
                                         launchSingleTop = true
@@ -342,6 +412,7 @@ class MainActivity : FragmentActivity() {
                                     }
                                 },
                                 onToggleMiniPlayerPlayPause = playerViewModel::onPlayPauseClicked,
+                                onNextMiniPlayer = playerViewModel::onNextClicked,
                                 onCloseMiniPlayer = playerViewModel::onExitPlayer
                             )
                         }
@@ -377,9 +448,20 @@ class MainActivity : FragmentActivity() {
                                 onResetSoundSettings = playerViewModel::onResetSoundSettings,
                                 onAspectRatioSelected = playerViewModel::onAspectRatioSelected,
                                 onCycleAspectRatio = playerViewModel::onCycleAspectRatio,
-                                onPicturePresetSelected = playerViewModel::onPicturePresetSelected,
-                                onPictureAdjustmentsChanged = playerViewModel::onPictureAdjustmentsChanged,
-                                onResetPictureSettings = playerViewModel::onResetPictureSettings,
+                                onBackgroundPlayToggled = { enabled ->
+                                    if (enabled &&
+                                        Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                        ContextCompat.checkSelfPermission(
+                                            this@MainActivity,
+                                            android.Manifest.permission.POST_NOTIFICATIONS
+                                        ) != PackageManager.PERMISSION_GRANTED
+                                    ) {
+                                        permissionLauncher.launch(
+                                            arrayOf(android.Manifest.permission.POST_NOTIFICATIONS)
+                                        )
+                                    }
+                                    playerViewModel.onBackgroundPlayToggled(enabled)
+                                },
                                 onAudioTrackSelected = playerViewModel::onAudioTrackSelected,
                                 onSubtitlesMasterToggled = playerViewModel::onSubtitlesMasterToggled,
                                 onSubtitleTrackSelected = playerViewModel::onSubtitleTrackSelected,
@@ -388,8 +470,6 @@ class MainActivity : FragmentActivity() {
                                         subtitlePickerLauncher.launch(arrayOf("*/*"))
                                     }
                                 },
-                                onSubtitleSizeSelected = playerViewModel::onSubtitleSizeSelected,
-                                onSubtitleColorSelected = playerViewModel::onSubtitleColorSelected,
                                 onAudioDelayChanged = playerViewModel::onAudioDelayChanged,
                                 onAudioDelayReset = playerViewModel::onAudioDelayReset,
                                 onSubtitleDelayChanged = playerViewModel::onSubtitleDelayChanged,
@@ -429,6 +509,76 @@ class MainActivity : FragmentActivity() {
                                 onSurfaceViewChanged = playerViewModel::onSurfaceViewChanged,
                                 onSurfaceViewDestroyed = playerViewModel::onSurfaceViewDestroyed,
                                 onSyncSurfaceSizeAndAspect = playerViewModel::syncSurfaceSizeAndAspect,
+                                onCycleRepeatMode = playerViewModel::onCycleRepeatMode,
+                                onShareCurrentMedia = {
+                                    val active = app.playbackRepository.currentMedia.value ?: playerUiState.media
+                                    if (active != null && !isPrivatePlaybackActive()) {
+                                        val shareUri = when {
+                                            active.uri.scheme == "content" -> active.uri
+                                            active.directFilePath != null -> runCatching {
+                                                androidx.core.content.FileProvider.getUriForFile(
+                                                    this@MainActivity,
+                                                    "${packageName}.fileprovider",
+                                                    File(active.directFilePath)
+                                                )
+                                            }.getOrNull()
+                                            else -> null
+                                        }
+                                        if (shareUri != null) {
+                                            val intent = Intent(Intent.ACTION_SEND).apply {
+                                                type = active.mimeType ?: "video/*"
+                                                putExtra(Intent.EXTRA_STREAM, shareUri)
+                                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                            }
+                                            runCatching {
+                                                startActivity(Intent.createChooser(intent, "Share video"))
+                                            }
+                                        }
+                                    }
+                                },
+                                onDeleteCurrentMedia = {
+                                    val active = app.playbackRepository.currentMedia.value ?: playerUiState.media
+                                    if (active != null) {
+                                        val homeState = homeViewModel.uiState.value
+                                        val allVideos = homeState.videos +
+                                            homeState.lockedVideosInVault +
+                                            homeState.lockedFoldersInVault.flatMap { it.videos }
+                                        val matchedVideo = allVideos.firstOrNull {
+                                            it.contentUri == active.uri
+                                        }
+                                        val matchedAudio = homeState.audios.firstOrNull {
+                                            it.contentUri == active.uri
+                                        }
+                                        val targetEntry = matchedVideo?.let {
+                                            com.ovsplay.app.ui.screens.home.MediaEntry.Video(it)
+                                        } ?: matchedAudio?.let {
+                                            com.ovsplay.app.ui.screens.home.MediaEntry.Audio(it)
+                                        } ?: com.ovsplay.app.ui.screens.home.MediaEntry.Video(
+                                            com.ovsplay.app.domain.model.VideoItem(
+                                                id = active.uri.toString(),
+                                                mediaStoreId = null,
+                                                contentUri = active.uri,
+                                                title = active.title,
+                                                displayName = active.displayName,
+                                                mimeType = active.mimeType,
+                                                durationMs = active.durationMs,
+                                                sizeBytes = active.sizeBytes,
+                                                width = active.width,
+                                                height = active.height,
+                                                bitrate = active.bitrate,
+                                                dateAddedSec = 0L,
+                                                dateModifiedSec = 0L,
+                                                folderKey = "external",
+                                                folderName = active.sourceInfo.bucketDisplayName ?: "Storage",
+                                                directFilePath = active.directFilePath,
+                                                sourceInfo = active.sourceInfo
+                                            )
+                                        )
+                                        playerViewModel.onExitPlayer()
+                                        navController.popBackStack()
+                                        homeViewModel.onDeleteRequested(targetEntry)
+                                    }
+                                },
                                 onMinimize = {
                                     playerViewModel.onMinimizePlayer()
                                     navController.popBackStack()
@@ -463,6 +613,24 @@ class MainActivity : FragmentActivity() {
                                 onSoundPreampChanged = playerViewModel::onSoundPreampChanged,
                                 onResetSoundSettings = playerViewModel::onResetSoundSettings,
                                 onPlayQueueIndex = playerViewModel::onPlayQueueIndex,
+                                onToggleFavorite = playerViewModel::onToggleFavoriteCurrentAudio,
+                                onRemoveQueueIndex = playerViewModel::onRemoveQueueIndex,
+                                onMoveQueueItem = playerViewModel::onMoveQueueItem,
+                                onClearUpcomingQueue = playerViewModel::onClearUpcomingQueue,
+                                onBackgroundPlayToggled = { enabled ->
+                                    if (enabled &&
+                                        Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                        ContextCompat.checkSelfPermission(
+                                            this@MainActivity,
+                                            android.Manifest.permission.POST_NOTIFICATIONS
+                                        ) != PackageManager.PERMISSION_GRANTED
+                                    ) {
+                                        permissionLauncher.launch(
+                                            arrayOf(android.Manifest.permission.POST_NOTIFICATIONS)
+                                        )
+                                    }
+                                    playerViewModel.onBackgroundPlayToggled(enabled)
+                                },
                                 onMinimize = {
                                     playerViewModel.onMinimizePlayer()
                                     navController.popBackStack()
@@ -639,8 +807,131 @@ class MainActivity : FragmentActivity() {
         }
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        processIncomingIntent(intent)
+    }
+
+    private fun processIncomingIntent(incomingIntent: Intent?) {
+        if (incomingIntent == null) return
+        when (incomingIntent.action) {
+            ACTION_LOCK_VAULT_NOW -> {
+                incomingIntent.action = null
+                vaultAutoLockJob?.cancel()
+                vaultAutoLockJob = null
+                vaultBackgroundedElapsedMs = 0L
+                if (isPrivatePlaybackActive()) {
+                    playerViewModel.stopAndClearSession()
+                }
+                homeViewModel.onExitPrivateVault()
+                stealthPopToHomeAction?.invoke()
+                Toast.makeText(this, "Private Vault locked.", Toast.LENGTH_SHORT).show()
+            }
+
+            Intent.ACTION_VIEW -> {
+                val uri = incomingIntent.data ?: return
+                val rawMime = incomingIntent.type ?: runCatching { contentResolver.getType(uri) }.getOrNull()
+                val hasReadGrant = (incomingIntent.flags and Intent.FLAG_GRANT_READ_URI_PERMISSION) != 0
+                if ((incomingIntent.flags and Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION) != 0 && hasReadGrant) {
+                    runCatching {
+                        contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                }
+                incomingIntent.action = null
+                val media = buildExternalPlaybackMedia(uri, rawMime)
+                app.playbackRepository.openMediaAsync(media)
+                pendingExternalRoute.value = if (media.isAudioOnly) {
+                    AppRoutes.AUDIO_PLAYER
+                } else {
+                    AppRoutes.PLAYER
+                }
+                externalLaunchNonce++
+            }
+        }
+    }
+
+    private fun buildExternalPlaybackMedia(uri: Uri, rawMimeType: String?): PlaybackMedia {
+        var displayName: String? = null
+        var sizeBytes = 0L
+        runCatching {
+            contentResolver.query(
+                uri,
+                arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
+                null,
+                null,
+                null
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
+                    if (nameIdx >= 0) displayName = cursor.getString(nameIdx)
+                    if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) sizeBytes = cursor.getLong(sizeIdx)
+                }
+            }
+        }
+        val directPath = if (uri.scheme.equals("file", ignoreCase = true)) uri.path else null
+        val resolvedName = displayName?.takeIf { it.isNotBlank() }
+            ?: directPath?.let { File(it).name }
+            ?: uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
+            ?: "External Media"
+        val resolvedMime = rawMimeType?.takeIf { it.isNotBlank() }
+        val ext = resolvedName.substringAfterLast('.', "").lowercase()
+        val isAudio = resolvedMime?.startsWith("audio/", ignoreCase = true) == true ||
+            ext in setOf("mp3", "m4a", "aac", "flac", "wav", "ogg", "opus", "wma", "ac3", "dts", "amr", "mka", "alac", "aiff")
+        val title = resolvedName.substringBeforeLast('.').ifBlank { resolvedName }
+        val sourceInfo = MediaSourceInfo.fromMediaStore(
+            uri = uri,
+            volumeName = if (directPath != null) "Storage" else (uri.authority ?: "External"),
+            relativePath = directPath?.let { File(it).parentFile?.name },
+            bucketDisplayName = uri.authority ?: "Open With"
+        )
+        val queueItem = PlaybackQueueItem(
+            id = "external_${uri.hashCode()}",
+            contentUri = uri,
+            title = title,
+            displayName = resolvedName,
+            mimeType = resolvedMime,
+            durationMs = 0L,
+            sizeBytes = sizeBytes,
+            width = 0,
+            height = 0,
+            isAudioOnly = isAudio,
+            directFilePath = directPath,
+            sourceInfo = sourceInfo,
+            isPrivate = false
+        )
+        return PlaybackMedia(
+            uri = uri,
+            title = title,
+            displayName = resolvedName,
+            mimeType = resolvedMime,
+            durationMs = 0L,
+            sizeBytes = sizeBytes,
+            width = 0,
+            height = 0,
+            isAudioOnly = isAudio,
+            directFilePath = directPath,
+            sourceInfo = sourceInfo,
+            queueIndex = 0,
+            queueList = listOf(queueItem),
+            isPrivate = false
+        )
+    }
+
     override fun onStart() {
         super.onStart()
+        vaultAutoLockJob?.cancel()
+        vaultAutoLockJob = null
+        val autoLockDelayMs = homeViewModel.uiState.value.userSettings.vaultAutoLockDelayMs
+        if (vaultBackgroundedElapsedMs > 0L && autoLockDelayMs >= 0L) {
+            val elapsed = (SystemClock.elapsedRealtime() - vaultBackgroundedElapsedMs).coerceAtLeast(0L)
+            if (autoLockDelayMs == 0L || elapsed >= autoLockDelayMs) {
+                homeViewModel.onExitPrivateVault()
+            }
+        }
+        vaultBackgroundedElapsedMs = 0L
+
         val activeMedia = app.playbackRepository.currentMedia.value
         val isPrivatePlayback = activeMedia?.isPrivate == true ||
             homeViewModel.isMediaUriInPrivateVault(activeMedia?.uri?.toString())
@@ -740,24 +1031,46 @@ class MainActivity : FragmentActivity() {
                 activeMedia?.isPrivate == true ||
                 homeViewModel.isMediaUriInPrivateVault(activeMedia?.uri?.toString())
             val wasVaultOpen = homeViewModel.uiState.value.isPrivateVaultUnlocked
+            val autoLockDelayMs = homeViewModel.uiState.value.userSettings.vaultAutoLockDelayMs
 
             if (isPrivatePlayback) {
                 syncWindowSecureFlag(true)
                 app.playbackRepository.clearFrozenFrameOverlay("PrivateActivityStop")
-                playerViewModel.stopAndClearSession()
-                stealthPopToHomeAction?.invoke()
+                if (st.backgroundPlayEnabled) {
+                    app.playbackRepository.onBackgroundedAsync(keepAudioInBackground = true)
+                } else {
+                    playerViewModel.stopAndClearSession()
+                    stealthPopToHomeAction?.invoke()
+                }
             } else if (activeMedia != null) {
                 PlaybackDiagnosticLog.record(
                     "LIFECYCLE",
-                    "Activity.onStop (pip=$isInPictureInPictureMode, changingConfig=$isChangingConfigurations)"
+                    "Activity.onStop (pip=$isInPictureInPictureMode, changingConfig=$isChangingConfigurations, bgPlay=${st.backgroundPlayEnabled})"
                 )
                 playerViewModel.onStopHold2x()
-                val keepAudioBg = st.isEffectiveAudioOnly && app.playbackRepository.isMinimized.value
+                val keepAudioBg = st.backgroundPlayEnabled ||
+                    (st.isEffectiveAudioOnly && app.playbackRepository.isMinimized.value)
                 app.playbackRepository.onBackgroundedAsync(keepAudioInBackground = keepAudioBg)
             }
-            if (wasVaultOpen || isPrivatePlayback) {
-                homeViewModel.onExitPrivateVault()
-            } else {
+            if (wasVaultOpen || (isPrivatePlayback && !st.backgroundPlayEnabled)) {
+                vaultAutoLockJob?.cancel()
+                when {
+                    autoLockDelayMs == 0L -> {
+                        vaultBackgroundedElapsedMs = 0L
+                        homeViewModel.onExitPrivateVault()
+                    }
+                    autoLockDelayMs > 0L -> {
+                        vaultBackgroundedElapsedMs = SystemClock.elapsedRealtime()
+                        vaultAutoLockJob = lifecycleScope.launch {
+                            kotlinx.coroutines.delay(autoLockDelayMs)
+                            homeViewModel.onExitPrivateVault()
+                        }
+                    }
+                    else -> {
+                        vaultBackgroundedElapsedMs = 0L
+                    }
+                }
+            } else if (!wasVaultOpen) {
                 homeViewModel.onStealthBackgroundExit()
             }
         }

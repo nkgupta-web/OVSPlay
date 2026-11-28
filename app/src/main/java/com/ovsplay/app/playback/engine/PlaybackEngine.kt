@@ -3,13 +3,12 @@ package com.ovsplay.app.playback.engine
 import android.graphics.Bitmap
 import android.net.Uri
 import android.view.SurfaceView
-import com.ovsplay.app.core.preferences.PictureSettings
+import androidx.media3.common.Player
 import com.ovsplay.app.core.preferences.SoundSettings
-import com.ovsplay.app.core.preferences.SubtitleColorPreset
-import com.ovsplay.app.core.preferences.SubtitleSizePreset
 import com.ovsplay.app.playback.model.AspectRatioMode
 import com.ovsplay.app.playback.model.AudioTrackInfo
 import com.ovsplay.app.playback.model.SubtitleTrackInfo
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 
@@ -51,10 +50,7 @@ data class PlaybackEngineState(
     val softwareVolumePercent: Int = 100,
     val isMuted: Boolean = false,
     val aspectRatioMode: AspectRatioMode = AspectRatioMode.FIT,
-    val pictureSettings: PictureSettings = PictureSettings(),
     val soundSettings: SoundSettings = SoundSettings(),
-    val subtitleSize: SubtitleSizePreset = SubtitleSizePreset.NORMAL,
-    val subtitleColor: SubtitleColorPreset = SubtitleColorPreset.WHITE,
     val audioTracks: List<AudioTrackInfo> = emptyList(),
     val selectedAudioTrackId: Int? = null,
     val subtitleTracks: List<SubtitleTrackInfo> = emptyList(),
@@ -90,6 +86,8 @@ interface PlaybackEngine {
     val frozenFrameOverlay: StateFlow<Bitmap?>
     val notices: SharedFlow<String>
     val perFileDecoderOverrideEvents: SharedFlow<Pair<String, DecoderMode?>>
+    val activePlayer: StateFlow<Player?>
+        get() = MutableStateFlow(null)
 
     suspend fun open(
         uri: Uri,
@@ -99,11 +97,8 @@ interface PlaybackEngine {
         startPositionMs: Long = 0L,
         initialSpeed: Float = 1.0f,
         initialAspectRatio: AspectRatioMode = AspectRatioMode.FIT,
-        initialPictureSettings: PictureSettings = PictureSettings(),
         initialSoundSettings: SoundSettings = SoundSettings(),
         subtitlesEnabled: Boolean = true,
-        subtitleSize: SubtitleSizePreset = SubtitleSizePreset.NORMAL,
-        subtitleColor: SubtitleColorPreset = SubtitleColorPreset.WHITE,
         initialAudioDelayMs: Long = 0L,
         initialSubtitleDelayMs: Long = 0L,
         initialSoftwareVolumePercent: Int = 100,
@@ -112,6 +107,8 @@ interface PlaybackEngine {
         forceSoftwareDecoder: Boolean = false,
         initialDecoderMode: DecoderMode = if (forceSoftwareDecoder) DecoderMode.SW else DecoderMode.HW,
         isPrivate: Boolean = false,
+        mediaTitle: String? = null,
+        mediaArtist: String? = null,
         autoPlay: Boolean = true,
         caller: String = "OpenMedia"
     )
@@ -149,9 +146,7 @@ interface PlaybackEngine {
     fun toggleMute()
     fun setAudioFadeFraction(fraction: Float)
     fun setAspectRatio(mode: AspectRatioMode)
-    fun setPictureSettings(settings: PictureSettings)
     fun setSoundSettings(settings: SoundSettings)
-    suspend fun updateSubtitleStyle(size: SubtitleSizePreset, color: SubtitleColorPreset)
     fun selectAudioTrack(trackId: Int)
     fun selectSubtitleTrack(trackId: Int)
     fun disableSubtitles()

@@ -1,6 +1,7 @@
 package com.ovsplay.app.playback.repository
 
 import android.content.BroadcastReceiver
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
@@ -13,16 +14,19 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.view.SurfaceView
+import androidx.annotation.OptIn
 import androidx.core.content.ContextCompat
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.session.MediaController
+import androidx.media3.session.SessionToken
+import com.google.common.util.concurrent.ListenableFuture
 import com.ovsplay.app.core.preferences.ActivePlaybackSnapshot
 import com.ovsplay.app.core.preferences.AudioChannelMode
-import com.ovsplay.app.core.preferences.PicturePreset
-import com.ovsplay.app.core.preferences.PictureSettings
 import com.ovsplay.app.core.preferences.SoundProfilePreset
 import com.ovsplay.app.core.preferences.SoundSettings
-import com.ovsplay.app.core.preferences.SubtitleColorPreset
-import com.ovsplay.app.core.preferences.SubtitleSizePreset
 import com.ovsplay.app.core.preferences.UserPreferencesRepository
+import com.ovsplay.app.playback.service.OvsMediaPlaybackService
 import com.ovsplay.app.domain.model.MediaOrigin
 import com.ovsplay.app.domain.model.MediaSourceInfo
 import com.ovsplay.app.playback.engine.DecoderMode
@@ -127,6 +131,7 @@ class PlaybackRepository(
     val messages: SharedFlow<String> = _messages.asSharedFlow()
 
     val engineState: StateFlow<PlaybackEngineState> = engine.state
+    val activePlayerFlow: StateFlow<Player?> = engine.activePlayer
     val frozenFrameOverlay: StateFlow<Bitmap?> = engine.frozenFrameOverlay
 
     private var lastHandledEndUri: String? = null
@@ -134,6 +139,7 @@ class PlaybackRepository(
     private var periodicSaveJob: Job? = null
     private var lastAbJumpTimestampMs: Long = 0L
     private var manualAudioDelayMs: Long = 0L
+    private var mediaControllerFuture: ListenableFuture<MediaController>? = null
 
     @Volatile
     private var hadExternalHeadset: Boolean = false
@@ -203,6 +209,11 @@ class PlaybackRepository(
         scope.launch {
             engine.perFileDecoderOverrideEvents.collect { (uriStr, mode) ->
                 preferencesRepository.setPerFileDecoderMode(uriStr, mode?.name)
+                preferencesRepository.updatePerFilePlaybackPrefs(
+                    uriString = uriStr,
+                    decoderModeName = mode?.name,
+                    updateDecoderMode = true
+                )
             }
         }
 
@@ -468,13 +479,14 @@ class PlaybackRepository(
 
         val settings = preferencesRepository.settingsFlow.first()
         val uriString = media.uri.toString()
+        val perFilePrefs = preferencesRepository.getPerFilePlaybackPrefs(uriString)
         val rawSavedPosition = preferencesRepository.getResumePositionMs(uriString)
         val knownDur = media.durationMs
-        val isWatchedPastThreshold = knownDur > 0L && (
-            rawSavedPosition >= knownDur - 3_000L ||
-                rawSavedPosition * 100L >= knownDur * 95L
-            )
+        val isWatchedPastThreshold = UserPreferencesRepository.isResumeFinished(rawSavedPosition, knownDur)
         val savedPosition = if (isWatchedPastThreshold) 0L else rawSavedPosition
+        if (media.isAudioOnly && !media.isPrivate) {
+            preferencesRepository.recordRecentAudioUri(uriString)
+        }
         val startPos = if (settings.resumePlaybackAutomatically && savedPosition >= 2_000L) {
             savedPosition
         } else {
@@ -486,10 +498,19 @@ class PlaybackRepository(
             _pendingResumePromptMs.value = savedPosition
         }
 
-        val resolvedMode = when {
+        val perFileMode = perFilePrefs?.decoderModeName?.let { name ->
+            runCatching { DecoderMode.valueOf(name) }.getOrNull()
+        }
+        val resolvedMode = perFileMode ?: when {
             uriString in settings.forcedSoftwareDecoderUris -> DecoderMode.SW
             uriString in settings.forcedHwCompatDecoderUris -> DecoderMode.HW_COMPAT
             else -> DecoderMode.HW
+        }
+        val restoredSubTrack = perFilePrefs?.subtitleTrackId
+        val restoredSubsEnabled = if (restoredSubTrack != null) {
+            restoredSubTrack >= 0
+        } else {
+            settings.subtitlesEnabled
         }
 
         engine.open(
@@ -498,19 +519,22 @@ class PlaybackRepository(
             knownDurationMs = media.durationMs,
             directFilePath = media.directFilePath,
             startPositionMs = startPos,
-            initialSpeed = settings.defaultPlaybackSpeed,
+            initialSpeed = perFilePrefs?.speed ?: settings.defaultPlaybackSpeed,
             initialAspectRatio = settings.lastAspectRatio,
-            initialPictureSettings = settings.pictureSettings,
             initialSoundSettings = settings.soundSettings,
-            subtitlesEnabled = settings.subtitlesEnabled,
-            subtitleSize = settings.subtitleSize,
-            subtitleColor = settings.subtitleColor,
+            subtitlesEnabled = restoredSubsEnabled,
+            initialSubtitleDelayMs = perFilePrefs?.subtitleDelayMs ?: 0L,
+            initialAudioTrackId = perFilePrefs?.audioTrackId,
+            initialSubtitleTrackId = restoredSubTrack?.takeIf { it >= 0 },
             forceSoftwareDecoder = resolvedMode == DecoderMode.SW,
             initialDecoderMode = resolvedMode,
             isPrivate = media.isPrivate,
+            mediaTitle = if (media.isPrivate) "Private Media" else media.title,
+            mediaArtist = if (media.isPrivate) null else media.artist,
             autoPlay = true,
             caller = "OpenMedia"
         )
+        ensureMediaSessionConnected()
 
         val btConnected = checkBluetoothConnected()
         _isBluetoothConnected.value = btConnected
@@ -536,11 +560,8 @@ class PlaybackRepository(
             startPositionMs = currentPos,
             initialSpeed = st.speed,
             initialAspectRatio = st.aspectRatioMode,
-            initialPictureSettings = st.pictureSettings,
             initialSoundSettings = st.soundSettings,
             subtitlesEnabled = settings.subtitlesEnabled,
-            subtitleSize = settings.subtitleSize,
-            subtitleColor = settings.subtitleColor,
             initialAudioDelayMs = st.audioDelayMs,
             initialSubtitleDelayMs = st.subtitleDelayMs,
             initialSoftwareVolumePercent = st.softwareVolumePercent,
@@ -549,9 +570,12 @@ class PlaybackRepository(
             forceSoftwareDecoder = st.isSoftwareDecoder,
             initialDecoderMode = st.decoderMode,
             isPrivate = media.isPrivate,
+            mediaTitle = if (media.isPrivate) "Private Media" else media.title,
+            mediaArtist = if (media.isPrivate) null else media.artist,
             autoPlay = true,
             caller = "UserRetry"
         )
+        ensureMediaSessionConnected()
     }
 
     suspend fun retryWithSoftwareDecoder() {
@@ -675,7 +699,164 @@ class PlaybackRepository(
 
     fun setSpeed(speed: Float) {
         engine.setSpeed(speed)
+        val uriString = _currentMedia.value?.uri?.toString() ?: return
+        scope.launch {
+            preferencesRepository.updatePerFilePlaybackPrefs(
+                uriString = uriString,
+                speed = speed
+            )
+        }
     }
+
+    fun seekByDeltaMs(deltaMs: Long) {
+        val st = engine.state.value
+        val maxDur = st.durationMs.takeIf { it > 0L } ?: Long.MAX_VALUE
+        val target = (st.positionMs + deltaMs).coerceIn(0L, maxDur)
+        seekTo(target, exact = false)
+    }
+
+    fun playNextAsync() {
+        scope.launch { playNext() }
+    }
+
+    fun playPreviousAsync() {
+        scope.launch { playPrevious() }
+    }
+
+    fun enqueueNext(item: com.ovsplay.app.playback.model.PlaybackQueueItem): Boolean {
+        val current = _currentMedia.value
+        if (current == null) {
+            openMediaAsync(
+                PlaybackMedia(
+                    uri = item.contentUri,
+                    title = item.title,
+                    displayName = item.displayName,
+                    mimeType = item.mimeType,
+                    durationMs = item.durationMs,
+                    sizeBytes = item.sizeBytes,
+                    width = item.width,
+                    height = item.height,
+                    bitrate = item.bitrate,
+                    isAudioOnly = item.isAudioOnly,
+                    artist = item.artist,
+                    album = item.album,
+                    directFilePath = item.directFilePath,
+                    sourceInfo = item.sourceInfo,
+                    queueIndex = 0,
+                    queueList = listOf(item),
+                    isPrivate = item.isPrivate
+                )
+            )
+            return true
+        }
+        val mutable = current.queueList.toMutableList()
+        val currentItem = mutable.getOrNull(current.queueIndex)
+        if (currentItem?.contentUri == item.contentUri) {
+            _messages.tryEmit("Already playing \"${item.title}\"")
+            return false
+        }
+        val existingIdx = mutable.indexOfFirst { it.contentUri == item.contentUri }
+        var adjustedCurrentIdx = current.queueIndex
+        if (existingIdx >= 0) {
+            mutable.removeAt(existingIdx)
+            if (existingIdx < adjustedCurrentIdx) {
+                adjustedCurrentIdx--
+            }
+        }
+        val insertIdx = (adjustedCurrentIdx + 1).coerceIn(0, mutable.size)
+        mutable.add(insertIdx, item)
+        _currentMedia.value = current.copy(
+            queueIndex = adjustedCurrentIdx,
+            queueList = mutable
+        )
+        _messages.tryEmit("Playing next: ${item.title}")
+        return true
+    }
+
+    fun addToQueue(item: com.ovsplay.app.playback.model.PlaybackQueueItem): Boolean {
+        val current = _currentMedia.value
+        if (current == null) {
+            return enqueueNext(item)
+        }
+        val mutable = current.queueList.toMutableList()
+        if (mutable.any { it.contentUri == item.contentUri }) {
+            _messages.tryEmit("\"${item.title}\" is already in the queue")
+            return false
+        }
+        mutable.add(item)
+        _currentMedia.value = current.copy(queueList = mutable)
+        _messages.tryEmit("Added to queue: ${item.title}")
+        return true
+    }
+
+    fun removeQueueIndex(index: Int) {
+        val current = _currentMedia.value ?: return
+        if (index !in current.queueList.indices) return
+        if (current.queueList.size <= 1) {
+            _messages.tryEmit("Cannot remove the only item in queue")
+            return
+        }
+        val mutable = current.queueList.toMutableList()
+        mutable.removeAt(index)
+        when {
+            index == current.queueIndex -> {
+                val nextIdx = index.coerceAtMost(mutable.lastIndex)
+                val updated = current.copy(queueIndex = nextIdx, queueList = mutable)
+                openMediaAsync(updated.withSelectedIndex(nextIdx))
+            }
+            index < current.queueIndex -> {
+                _currentMedia.value = current.copy(
+                    queueIndex = (current.queueIndex - 1).coerceAtLeast(0),
+                    queueList = mutable
+                )
+            }
+            else -> {
+                _currentMedia.value = current.copy(queueList = mutable)
+            }
+        }
+    }
+
+    fun moveQueueItem(fromIndex: Int, toIndex: Int) {
+        val current = _currentMedia.value ?: return
+        if (fromIndex !in current.queueList.indices ||
+            toIndex !in current.queueList.indices ||
+            fromIndex == toIndex
+        ) return
+        val mutable = current.queueList.toMutableList()
+        val moved = mutable.removeAt(fromIndex)
+        mutable.add(toIndex, moved)
+        val newCurrentIdx = when {
+            current.queueIndex == fromIndex -> toIndex
+            fromIndex < current.queueIndex && toIndex >= current.queueIndex -> current.queueIndex - 1
+            fromIndex > current.queueIndex && toIndex <= current.queueIndex -> current.queueIndex + 1
+            else -> current.queueIndex
+        }
+        _currentMedia.value = current.copy(
+            queueIndex = newCurrentIdx,
+            queueList = mutable
+        )
+    }
+
+    fun clearUpcomingQueue() {
+        val current = _currentMedia.value ?: return
+        val activeItem = current.queueList.getOrNull(current.queueIndex) ?: return
+        _currentMedia.value = current.copy(
+            queueIndex = 0,
+            queueList = listOf(activeItem)
+        )
+        _messages.tryEmit("Cleared upcoming queue")
+    }
+
+    fun toggleCurrentAudioFavorite() {
+        val uriString = _currentMedia.value?.uri?.toString() ?: return
+        scope.launch {
+            val nowFav = preferencesRepository.toggleFavoriteAudioUri(uriString)
+            _messages.tryEmit(if (nowFav) "Added to Favorites" else "Removed from Favorites")
+        }
+    }
+
+    fun isCurrentMediaPrivate(): Boolean =
+        engine.state.value.isCurrentMediaPrivate || (_currentMedia.value?.isPrivate == true)
 
     fun setSoftwareVolumeBoost(percent: Int) {
         engine.setSoftwareVolumeBoost(percent)
@@ -689,35 +870,6 @@ class PlaybackRepository(
         engine.setAspectRatio(mode)
         scope.launch {
             preferencesRepository.updateAspectRatioMode(mode)
-        }
-    }
-
-    fun setPicturePreset(preset: PicturePreset) {
-        val settings = PictureSettings(
-            preset = preset,
-            contrast = preset.contrast,
-            brightness = preset.brightness,
-            saturation = preset.saturation,
-            gamma = preset.gamma
-        )
-        engine.setPictureSettings(settings)
-        scope.launch {
-            preferencesRepository.updatePictureSettings(settings)
-        }
-    }
-
-    fun setPictureAdjustments(contrast: Float, brightness: Float, saturation: Float) {
-        val currentGamma = engine.state.value.pictureSettings.gamma
-        val settings = PictureSettings(
-            preset = PicturePreset.CUSTOM,
-            contrast = contrast.coerceIn(0.5f, 1.8f),
-            brightness = brightness.coerceIn(-0.4f, 0.4f),
-            saturation = saturation.coerceIn(0.0f, 2.0f),
-            gamma = currentGamma
-        )
-        engine.setPictureSettings(settings)
-        scope.launch {
-            preferencesRepository.updatePictureSettings(settings)
         }
     }
 
@@ -769,19 +921,45 @@ class PlaybackRepository(
         scope.launch { preferencesRepository.updateSoundSettings(next) }
     }
 
-    fun selectAudioTrack(trackId: Int) = engine.selectAudioTrack(trackId)
+    fun selectAudioTrack(trackId: Int) {
+        engine.selectAudioTrack(trackId)
+        val uriString = _currentMedia.value?.uri?.toString() ?: return
+        scope.launch {
+            preferencesRepository.updatePerFilePlaybackPrefs(
+                uriString = uriString,
+                audioTrackId = trackId,
+                updateAudioTrack = true
+            )
+        }
+    }
 
     fun selectSubtitleTrack(trackId: Int) {
         engine.selectSubtitleTrack(trackId)
+        val uriString = _currentMedia.value?.uri?.toString()
         scope.launch {
             preferencesRepository.updateSubtitlesEnabled(trackId >= 0)
+            if (uriString != null) {
+                preferencesRepository.updatePerFilePlaybackPrefs(
+                    uriString = uriString,
+                    subtitleTrackId = trackId,
+                    updateSubtitleTrack = true
+                )
+            }
         }
     }
 
     fun disableSubtitles() {
         engine.disableSubtitles()
+        val uriString = _currentMedia.value?.uri?.toString()
         scope.launch {
             preferencesRepository.updateSubtitlesEnabled(false)
+            if (uriString != null) {
+                preferencesRepository.updatePerFilePlaybackPrefs(
+                    uriString = uriString,
+                    subtitleTrackId = -1,
+                    updateSubtitleTrack = true
+                )
+            }
         }
     }
 
@@ -815,16 +993,16 @@ class PlaybackRepository(
         engine.setAudioDelayMs(manualAudioDelayMs)
     }
 
-    fun setSubtitleDelayMs(delayMs: Long) = engine.setSubtitleDelayMs(delayMs)
-
-    suspend fun setSubtitleSize(size: SubtitleSizePreset) {
-        preferencesRepository.updateSubtitleSize(size)
-        engine.updateSubtitleStyle(size, engine.state.value.subtitleColor)
-    }
-
-    suspend fun setSubtitleColor(color: SubtitleColorPreset) {
-        preferencesRepository.updateSubtitleColor(color)
-        engine.updateSubtitleStyle(engine.state.value.subtitleSize, color)
+    fun setSubtitleDelayMs(delayMs: Long) {
+        engine.setSubtitleDelayMs(delayMs)
+        val uriString = _currentMedia.value?.uri?.toString() ?: return
+        scope.launch {
+            preferencesRepository.updatePerFilePlaybackPrefs(
+                uriString = uriString,
+                subtitleDelayMs = delayMs.coerceIn(-10_000L, 10_000L),
+                updateSubtitleDelay = true
+            )
+        }
     }
 
     suspend fun captureScreenshot(): Result<String> = engine.captureScreenshot()
@@ -943,6 +1121,7 @@ class PlaybackRepository(
         _currentMedia.value = null
         lastHandledEndUri = null
         manualAudioDelayMs = 0L
+        releaseMediaSessionController()
         engine.stop("StopSession")
     }
 
@@ -968,6 +1147,7 @@ class PlaybackRepository(
         _currentMedia.value = null
         lastHandledEndUri = null
         manualAudioDelayMs = 0L
+        releaseMediaSessionController()
         engine.clearFrozenFrameOverlay("PrivateStealthExit")
         engine.pause("PrivateStealthExit")
         scope.launch {
@@ -1034,20 +1214,38 @@ class PlaybackRepository(
             startPositionMs = snapshot.positionMs,
             initialSpeed = snapshot.speed,
             initialAspectRatio = aspectRatio,
-            initialPictureSettings = settings.pictureSettings,
             initialSoundSettings = settings.soundSettings,
             subtitlesEnabled = settings.subtitlesEnabled,
-            subtitleSize = settings.subtitleSize,
-            subtitleColor = settings.subtitleColor,
             initialAudioDelayMs = 0L,
             initialSubtitleDelayMs = snapshot.subtitleDelayMs,
             initialSoftwareVolumePercent = snapshot.softwareVolumePercent,
             initialAudioTrackId = snapshot.audioTrackId,
             initialSubtitleTrackId = snapshot.subtitleTrackId,
             forceSoftwareDecoder = snapshot.useSoftwareDecoder,
+            mediaTitle = media.title,
+            mediaArtist = media.artist,
             autoPlay = snapshot.wasPlaying
         )
+        ensureMediaSessionConnected()
         return media
+    }
+
+    @OptIn(UnstableApi::class)
+    private fun ensureMediaSessionConnected() {
+        if (mediaControllerFuture != null) return
+        runCatching {
+            val token = SessionToken(
+                appContext,
+                ComponentName(appContext, OvsMediaPlaybackService::class.java)
+            )
+            mediaControllerFuture = MediaController.Builder(appContext, token).buildAsync()
+        }
+    }
+
+    private fun releaseMediaSessionController() {
+        val future = mediaControllerFuture ?: return
+        mediaControllerFuture = null
+        runCatching { MediaController.releaseFuture(future) }
     }
 
     private suspend fun persistSnapshotLocked(

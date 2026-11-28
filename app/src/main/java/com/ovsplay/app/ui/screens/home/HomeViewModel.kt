@@ -10,6 +10,7 @@ import com.ovsplay.app.core.permissions.MediaPermissionState
 import com.ovsplay.app.core.permissions.MediaPermissionStatus
 import com.ovsplay.app.core.preferences.ResumePositionEntry
 import com.ovsplay.app.core.preferences.UserPreferencesRepository
+import com.ovsplay.app.core.preferences.UserPlaylist
 import com.ovsplay.app.core.preferences.UserSettings
 import com.ovsplay.app.core.security.AppLockManager
 import com.ovsplay.app.core.updater.GitHubUpdateManager
@@ -23,6 +24,8 @@ import com.ovsplay.app.data.local.vault.PrivateVaultStorage
 import com.ovsplay.app.data.local.vault.VaultEntry
 import com.ovsplay.app.data.local.vault.VaultStorageSummary
 import com.ovsplay.app.data.local.vault.VaultTransferProgress
+import com.ovsplay.app.domain.VideoSeriesGroup
+import com.ovsplay.app.domain.VideoSeriesParser
 import com.ovsplay.app.domain.model.AudioItem
 import com.ovsplay.app.domain.model.DuplicateConfidence
 import com.ovsplay.app.domain.model.FolderGroup
@@ -50,7 +53,25 @@ import java.io.File
 enum class HomeTab(val label: String) {
     VIDEOS("Videos"),
     FOLDERS("Folders"),
-    AUDIO("Audio")
+    AUDIO("Audio"),
+    VAULT("Vault")
+}
+
+enum class VideoFilterPreset(val label: String) {
+    ALL("All"),
+    CONTINUE("Continue"),
+    RECENT("Recent"),
+    UNWATCHED("Unwatched"),
+    SERIES("Series"),
+    FOUR_K("4K")
+}
+
+enum class AudioSubTab(val label: String) {
+    SONGS("Songs"),
+    FOLDERS("Folders"),
+    FAVORITES("Favorites"),
+    PLAYLISTS("Playlists"),
+    RECENT("Recent")
 }
 
 enum class HomeViewMode {
@@ -130,10 +151,26 @@ data class HomeUiState(
     val viewMode: HomeViewMode = HomeViewMode.LIST,
     val searchQuery: String = "",
     val sortConfig: SortConfig = SortConfig(),
+    val videoFilter: VideoFilterPreset = VideoFilterPreset.ALL,
+    val audioSubTab: AudioSubTab = AudioSubTab.SONGS,
     val selectedFolderKey: String? = null,
+    val selectedAudioFolderKey: String? = null,
+    val selectedPlaylistId: String? = null,
+    val selectedSeriesKey: String? = null,
     val continueWatching: List<ContinueWatchingItem> = emptyList(),
     val videos: List<VideoItem> = emptyList(),
+    val videoSeries: List<VideoSeriesGroup> = emptyList(),
+    val activeSeries: VideoSeriesGroup? = null,
+    val videoProgressByUri: Map<String, ResumePositionEntry> = emptyMap(),
     val audios: List<AudioItem> = emptyList(),
+    val audioFolders: List<FolderGroup> = emptyList(),
+    val activeAudioFolder: FolderGroup? = null,
+    val favoriteAudios: List<AudioItem> = emptyList(),
+    val recentAudios: List<AudioItem> = emptyList(),
+    val activeAudioPlaylist: UserPlaylist? = null,
+    val activePlaylistAudios: List<AudioItem> = emptyList(),
+    val watchedVideoUris: Set<String> = emptySet(),
+    val favoriteAudioUris: Set<String> = emptySet(),
     val folders: List<FolderGroup> = emptyList(),
     val activeFolder: FolderGroup? = null,
     val safFolders: List<SafFolderStatus> = emptyList(),
@@ -143,9 +180,11 @@ data class HomeUiState(
     val showContinueWatching: Boolean = true,
     val autoPipOnExit: Boolean = true,
     val resumePlaybackAutomatically: Boolean = true,
+    val showVaultInBottomBar: Boolean = false,
     val userSettings: UserSettings = UserSettings(),
     val lockedFoldersInVault: List<FolderGroup> = emptyList(),
     val lockedVideosInVault: List<VideoItem> = emptyList(),
+    val lockedAudiosInVault: List<AudioItem> = emptyList(),
     val isPrivateVaultUnlocked: Boolean = false,
     val privateVaultFolder: FolderGroup? = null,
     val hasRecoverableOrphanedVault: Boolean = false,
@@ -160,7 +199,9 @@ sealed interface HomeEvent {
     data class LaunchIntentSender(val intentSender: IntentSender) : HomeEvent
     data class ShowMessage(
         val message: String,
-        val undoHideUri: Uri? = null
+        val undoHideUri: Uri? = null,
+        val undoHideUris: Set<String> = emptySet(),
+        val durationMs: Long = 4_000L
     ) : HomeEvent
 }
 
@@ -169,7 +210,12 @@ private data class HomeFilterControls(
     val viewMode: HomeViewMode = HomeViewMode.LIST,
     val searchQuery: String = "",
     val sortConfig: SortConfig = SortConfig(),
+    val videoFilter: VideoFilterPreset = VideoFilterPreset.ALL,
+    val audioSubTab: AudioSubTab = AudioSubTab.SONGS,
     val selectedFolderKey: String? = null,
+    val selectedAudioFolderKey: String? = null,
+    val selectedPlaylistId: String? = null,
+    val selectedSeriesKey: String? = null,
     val isPrivateVaultUnlocked: Boolean = false,
     val privateSelectedFolderKey: String? = null
 )
@@ -244,17 +290,57 @@ class HomeViewModel(
         val lockedMediaSet = settings.lockedMediaUris
 
         val query = ctrl.searchQuery.trim()
-        val filteredVideos = sortVideos(
-            lib.videos.filter { video ->
-                video.folderKey !in lockedFolderSet &&
-                    video.contentUri.toString() !in lockedMediaSet &&
-                    (query.isEmpty() ||
-                        video.title.contains(query, ignoreCase = true) ||
-                        video.displayName.contains(query, ignoreCase = true) ||
-                        video.folderName.contains(query, ignoreCase = true))
-            },
-            ctrl.sortConfig
-        )
+        val nowSec = System.currentTimeMillis() / 1_000L
+        val resumeFinishedUris = resumeEntries
+            .asSequence()
+            .filter { UserPreferencesRepository.isResumeFinished(it.positionMs, it.durationMs) }
+            .map { it.uriString }
+            .toHashSet()
+        val watchedVideoUris = settings.watchedVideoUris + resumeFinishedUris
+        val videoProgressByUri = resumeEntries.associateBy { it.uriString }
+
+        val publicBaseVideos = lib.videos.filter { video ->
+            video.folderKey !in lockedFolderSet &&
+                video.contentUri.toString() !in lockedMediaSet &&
+                (query.isEmpty() ||
+                    video.title.contains(query, ignoreCase = true) ||
+                    video.displayName.contains(query, ignoreCase = true) ||
+                    video.folderName.contains(query, ignoreCase = true))
+        }
+        val videoSeries = VideoSeriesParser.groupSeries(publicBaseVideos)
+        val activeSeries = if (ctrl.videoFilter == VideoFilterPreset.SERIES) {
+            ctrl.selectedSeriesKey?.let { key -> videoSeries.firstOrNull { it.seriesKey == key } }
+        } else {
+            null
+        }
+
+        val rawFilteredVideos = publicBaseVideos.filter { video ->
+            val uri = video.contentUri.toString()
+            when (ctrl.videoFilter) {
+                VideoFilterPreset.ALL -> true
+                VideoFilterPreset.CONTINUE -> {
+                    val entry = videoProgressByUri[uri] ?: return@filter false
+                    val effectiveDur = video.durationMs.takeIf { it > 0L } ?: entry.durationMs
+                    entry.positionMs > 0L &&
+                        effectiveDur > 0L &&
+                        !UserPreferencesRepository.isResumeFinished(entry.positionMs, effectiveDur) &&
+                        uri !in watchedVideoUris
+                }
+                VideoFilterPreset.RECENT -> isVideoRecentWithin7Days(video.dateModifiedSec, nowSec)
+                VideoFilterPreset.UNWATCHED -> uri !in watchedVideoUris
+                VideoFilterPreset.SERIES -> false
+                VideoFilterPreset.FOUR_K -> isVideo4K(video.width, video.height)
+            }
+        }
+        val filteredVideos = when (ctrl.videoFilter) {
+            VideoFilterPreset.CONTINUE -> {
+                rawFilteredVideos.sortedByDescending {
+                    videoProgressByUri[it.contentUri.toString()]?.updatedAtMs ?: 0L
+                }
+            }
+            VideoFilterPreset.RECENT -> rawFilteredVideos.sortedByDescending { it.dateModifiedSec }
+            else -> sortVideos(rawFilteredVideos, ctrl.sortConfig)
+        }
 
         val filteredAudios = sortAudios(
             lib.audios.filter { audio ->
@@ -269,6 +355,52 @@ class HomeViewModel(
             },
             ctrl.sortConfig
         )
+
+        val publicAudiosByUri = filteredAudios.associateBy { it.contentUri.toString() }
+        val audioFolders = sortFolders(
+            filteredAudios
+                .groupBy { it.folderKey }
+                .map { (folderKey, tracks) ->
+                    val first = tracks.first()
+                    FolderGroup(
+                        folderKey = folderKey,
+                        name = first.folderName,
+                        origin = first.sourceInfo.origin,
+                        relativePath = first.sourceInfo.relativePath,
+                        safTreeUri = first.sourceInfo.safTreeUri,
+                        videoCount = 0,
+                        audioCount = tracks.size,
+                        totalSizeBytes = tracks.sumOf { it.sizeBytes },
+                        latestModifiedSec = tracks.maxOfOrNull { it.dateModifiedSec } ?: 0L,
+                        isSafUnavailable = false,
+                        safErrorReason = null,
+                        videos = emptyList(),
+                        audios = tracks
+                    )
+                },
+            ctrl.sortConfig
+        )
+        val activeAudioFolder = ctrl.selectedAudioFolderKey?.let { key ->
+            audioFolders.firstOrNull { it.folderKey == key }
+        }
+        val favoriteAudios = filteredAudios.filter { it.contentUri.toString() in settings.favoriteAudioUris }
+        val recentPlayedAudios = settings.recentAudioUris.mapNotNull { publicAudiosByUri[it] }
+        val recentAudioCutoffSec = nowSec - (14L * 86_400L)
+        val recentAddedAudios = filteredAudios
+            .filter { maxOf(it.dateAddedSec, it.dateModifiedSec) >= recentAudioCutoffSec }
+            .sortedByDescending { maxOf(it.dateAddedSec, it.dateModifiedSec) }
+        val recentAudios = (recentPlayedAudios + recentAddedAudios).distinctBy { it.id }
+
+        val activeAudioPlaylist = ctrl.selectedPlaylistId?.let { id ->
+            settings.playlists.firstOrNull { it.id == id }
+        }
+        val allPublicAudiosByUri = lib.audios
+            .filter { it.folderKey !in lockedFolderSet && it.contentUri.toString() !in lockedMediaSet }
+            .associateBy { it.contentUri.toString() }
+        val activePlaylistAudios = activeAudioPlaylist
+            ?.itemUris
+            ?.mapNotNull { uri -> allPublicAudiosByUri[uri] }
+            ?: emptyList()
 
         // Completely hide locked folders and sanitize out individually locked videos from public folders
         val filteredFolders = sortFolders(
@@ -333,7 +465,7 @@ class HomeViewModel(
                 val effectiveDuration = video.durationMs.takeIf { it > 0L } ?: entry.durationMs
                 if (effectiveDuration <= 0L) return@mapNotNull null
                 val ratio = entry.positionMs.toFloat() / effectiveDuration.toFloat()
-                if (entry.positionMs > 5_000L && ratio < 0.95f) {
+                if (entry.positionMs > 5_000L && ratio < 0.90f && entry.uriString !in watchedVideoUris) {
                     ContinueWatchingItem(
                         video = video,
                         positionMs = entry.positionMs,
@@ -380,6 +512,7 @@ class HomeViewModel(
             .map { it.toVideoItem() }
         val legacyLockedVideos = lib.videos.filter { it.contentUri.toString() in lockedMediaSet }
         val lockedVideosInVault = vaultStandaloneVideos + legacyLockedVideos
+        val lockedAudiosInVault = lib.audios.filter { it.contentUri.toString() in lockedMediaSet }
 
         val privateVaultFolder = ctrl.privateSelectedFolderKey?.let { key ->
             lockedFoldersInVault.firstOrNull { it.folderKey == key }
@@ -396,10 +529,26 @@ class HomeViewModel(
             viewMode = ctrl.viewMode,
             searchQuery = ctrl.searchQuery,
             sortConfig = ctrl.sortConfig,
+            videoFilter = ctrl.videoFilter,
+            audioSubTab = ctrl.audioSubTab,
             selectedFolderKey = if (rawActiveFolder != null) ctrl.selectedFolderKey else null,
+            selectedAudioFolderKey = activeAudioFolder?.folderKey,
+            selectedPlaylistId = activeAudioPlaylist?.id,
+            selectedSeriesKey = activeSeries?.seriesKey,
             continueWatching = continueWatching,
             videos = filteredVideos,
+            videoSeries = videoSeries,
+            activeSeries = activeSeries,
+            videoProgressByUri = videoProgressByUri,
             audios = filteredAudios,
+            audioFolders = audioFolders,
+            activeAudioFolder = activeAudioFolder,
+            favoriteAudios = favoriteAudios,
+            recentAudios = recentAudios,
+            activeAudioPlaylist = activeAudioPlaylist,
+            activePlaylistAudios = activePlaylistAudios,
+            watchedVideoUris = watchedVideoUris,
+            favoriteAudioUris = settings.favoriteAudioUris,
             folders = filteredFolders,
             activeFolder = activeFolder,
             safFolders = lib.safFolders,
@@ -409,9 +558,11 @@ class HomeViewModel(
             showContinueWatching = settings.showContinueWatching,
             autoPipOnExit = settings.autoPipOnExit,
             resumePlaybackAutomatically = settings.resumePlaybackAutomatically,
+            showVaultInBottomBar = settings.showVaultInBottomBar,
             userSettings = settings,
             lockedFoldersInVault = lockedFoldersInVault,
             lockedVideosInVault = lockedVideosInVault,
+            lockedAudiosInVault = lockedAudiosInVault,
             isPrivateVaultUnlocked = ctrl.isPrivateVaultUnlocked,
             privateVaultFolder = privateVaultFolder,
             hasRecoverableOrphanedVault = settings.encryptedPinPayload.isNullOrBlank() && vaultEntries.isNotEmpty(),
@@ -421,6 +572,110 @@ class HomeViewModel(
             updateState = updateState,
             errorMessage = lib.errorMessage
         )
+    }
+
+    fun onVideoFilterSelected(filter: VideoFilterPreset) {
+        controls.update { it.copy(videoFilter = filter, selectedSeriesKey = null) }
+    }
+
+    fun onSeriesClicked(seriesKey: String) {
+        controls.update { it.copy(selectedSeriesKey = seriesKey) }
+    }
+
+    fun onBackFromSeries() {
+        controls.update { it.copy(selectedSeriesKey = null) }
+    }
+
+    fun onAudioSubTabSelected(subTab: AudioSubTab) {
+        controls.update {
+            it.copy(
+                audioSubTab = subTab,
+                selectedAudioFolderKey = null,
+                selectedPlaylistId = null
+            )
+        }
+    }
+
+    fun onAudioFolderClicked(folderKey: String) {
+        controls.update { it.copy(selectedAudioFolderKey = folderKey) }
+    }
+
+    fun onBackFromAudioFolder() {
+        controls.update { it.copy(selectedAudioFolderKey = null) }
+    }
+
+    fun onPlaylistClicked(playlistId: String) {
+        controls.update { it.copy(selectedPlaylistId = playlistId) }
+    }
+
+    fun onBackFromPlaylist() {
+        controls.update { it.copy(selectedPlaylistId = null) }
+    }
+
+    fun onShowVaultInBottomBarToggled(enabled: Boolean) {
+        viewModelScope.launch {
+            preferencesRepository.updateShowVaultInBottomBar(enabled)
+        }
+    }
+
+    fun onToggleFavoriteAudio(audio: AudioItem) {
+        viewModelScope.launch {
+            val isFav = preferencesRepository.toggleFavoriteAudioUri(audio.contentUri.toString())
+            _events.emit(
+                HomeEvent.ShowMessage(
+                    if (isFav) "Added \"${audio.title}\" to Favorites" else "Removed from Favorites"
+                )
+            )
+        }
+    }
+
+    fun onToggleWatchedVideo(video: VideoItem, watched: Boolean) {
+        viewModelScope.launch {
+            preferencesRepository.setVideoWatched(video.contentUri.toString(), watched)
+            _events.emit(
+                HomeEvent.ShowMessage(
+                    if (watched) "Marked as watched" else "Marked as unwatched"
+                )
+            )
+        }
+    }
+
+    fun onCreateEmptyPlaylist(name: String) {
+        viewModelScope.launch {
+            val created = preferencesRepository.createPlaylistAndAdd(name = name, uriStrings = emptyList())
+            _events.emit(HomeEvent.ShowMessage("Created playlist \"${created.name}\""))
+        }
+    }
+
+    fun onRenamePlaylist(playlistId: String, newName: String) {
+        viewModelScope.launch {
+            val updated = preferencesRepository.renamePlaylist(playlistId, newName)
+            if (updated != null) {
+                _events.emit(HomeEvent.ShowMessage("Renamed playlist to \"${updated.name}\""))
+            }
+        }
+    }
+
+    fun onDeletePlaylist(playlistId: String) {
+        viewModelScope.launch {
+            preferencesRepository.deletePlaylist(playlistId)
+            controls.update {
+                if (it.selectedPlaylistId == playlistId) it.copy(selectedPlaylistId = null) else it
+            }
+            _events.emit(HomeEvent.ShowMessage("Playlist deleted"))
+        }
+    }
+
+    fun onRemoveTrackFromPlaylist(playlistId: String, uriString: String) {
+        viewModelScope.launch {
+            preferencesRepository.removeUriFromPlaylist(playlistId, uriString)
+        }
+    }
+
+    fun onMovePlaylistTrack(playlistId: String, fromIndex: Int, toIndex: Int) {
+        viewModelScope.launch {
+            preferencesRepository.movePlaylistItem(playlistId, fromIndex, toIndex)
+        }
     }
 
     fun onTabSelected(tab: HomeTab) {
@@ -503,6 +758,12 @@ class HomeViewModel(
     fun onBiometricLockToggled(enabled: Boolean) {
         viewModelScope.launch {
             preferencesRepository.updateAppLockBiometric(enabled)
+        }
+    }
+
+    fun onVaultAutoLockDelayChanged(delayMs: Long) {
+        viewModelScope.launch {
+            preferencesRepository.updateVaultAutoLockDelayMs(delayMs)
         }
     }
 
@@ -666,7 +927,8 @@ class HomeViewModel(
                     )
                 }
                 is MediaEntry.Audio -> {
-                    _events.emit(HomeEvent.ShowMessage("Only videos can be moved to Private Vault."))
+                    preferencesRepository.lockMediaUri(entry.contentUri.toString())
+                    _events.emit(HomeEvent.ShowMessage("Locked \"${entry.title}\" in Private Folder"))
                 }
             }
         }
@@ -717,7 +979,30 @@ class HomeViewModel(
         label: String
     ) {
         if (_vaultTransferProgress.value != null) return
-        val totalExpectedBytes = videos.sumOf { it.sizeBytes.coerceAtLeast(0L) }
+        // Fast <1s path: try same-volume ATOMIC_MOVE / renameTo into /storage/emulated/0/.OVSPlayVault/
+        val (instantMoved, remainingForCopy) = privateVaultStorage.tryInstantMoveVideosToVault(
+            videos = videos,
+            vaultFolderKey = vaultFolderKey,
+            vaultFolderName = vaultFolderName,
+            onProgress = { progress -> _vaultTransferProgress.value = progress }
+        )
+        _vaultTransferProgress.value = null
+
+        if (instantMoved.isNotEmpty()) {
+            _vaultStorageSummary.value = privateVaultStorage.getVaultStorageSummary()
+            mediaRepository.refreshLibrary()
+        }
+
+        if (remainingForCopy.isEmpty()) {
+            if (instantMoved.isNotEmpty()) {
+                _events.emit(
+                    HomeEvent.ShowMessage("Moved ${instantMoved.size} video(s) to Private Folder (${label.trim('"')})")
+                )
+            }
+            return
+        }
+
+        val totalExpectedBytes = remainingForCopy.sumOf { it.sizeBytes.coerceAtLeast(0L) }
         val spaceCheck = privateVaultStorage.checkAvailableInternalSpace(totalExpectedBytes)
         if (spaceCheck.isFailure) {
             _events.emit(
@@ -731,14 +1016,14 @@ class HomeViewModel(
         val stagedEntries = try {
             _vaultTransferProgress.value = VaultTransferProgress(
                 title = "Moving to Private Vault...",
-                fileName = videos.first().displayName,
+                fileName = remainingForCopy.first().displayName,
                 bytesProcessed = 0L,
                 totalBytes = totalExpectedBytes,
                 currentIndex = 1,
-                totalCount = videos.size
+                totalCount = remainingForCopy.size
             )
             val stageResult = privateVaultStorage.stageCopyVideosToVault(
-                videos = videos,
+                videos = remainingForCopy,
                 vaultFolderKey = vaultFolderKey,
                 vaultFolderName = vaultFolderName,
                 onProgress = { progress -> _vaultTransferProgress.value = progress }
@@ -757,7 +1042,9 @@ class HomeViewModel(
         }
 
         if (stagedEntries.isEmpty()) {
-            _events.emit(HomeEvent.ShowMessage("No files copied to Private Vault."))
+            if (instantMoved.isEmpty()) {
+                _events.emit(HomeEvent.ShowMessage("No files copied to Private Vault."))
+            }
             return
         }
 
@@ -767,7 +1054,7 @@ class HomeViewModel(
                 applyVaultDeleteOutcome(
                     stagedEntries = stagedEntries,
                     deletedUriStrings = deleteResult.deletedUriStrings,
-                    alreadyCommittedCount = 0,
+                    alreadyCommittedCount = instantMoved.size,
                     failedCount = deleteResult.failedCount,
                     label = label
                 )
@@ -783,7 +1070,7 @@ class HomeViewModel(
                     consentUriStrings = deleteResult.consentUriStrings,
                     remainingApi29UriStrings = deleteResult.remainingApi29UriStrings,
                     isBatchMediaStoreRequest = deleteResult.isBatchMediaStoreRequest,
-                    alreadyCommittedCount = immediateCommitted.size,
+                    alreadyCommittedCount = instantMoved.size + immediateCommitted.size,
                     failedCount = deleteResult.failedCount,
                     label = label
                 )
@@ -915,16 +1202,28 @@ class HomeViewModel(
 
     fun onRenameRequested(entry: MediaEntry, requestedName: String) {
         viewModelScope.launch {
-            if (findVaultEntry(entry.id, entry.contentUri.toString()) != null) {
-                _events.emit(HomeEvent.ShowMessage("Restore video to public library before renaming."))
+            val vaultEntry = findVaultEntry(entry.id, entry.contentUri.toString())
+            if (vaultEntry != null) {
+                val newName = buildRenamedPreview(entry.displayName, requestedName)
+                if (newName == null) {
+                    _events.emit(HomeEvent.ShowMessage("Please enter a valid file name."))
+                    return@launch
+                }
+                privateVaultStorage.renameVaultEntry(vaultEntry, newName)
+                _events.emit(HomeEvent.ShowMessage("Renamed to $newName."))
                 return@launch
+            }
+            val directPath = when (entry) {
+                is MediaEntry.Video -> entry.item.directFilePath
+                is MediaEntry.Audio -> entry.item.directFilePath
             }
             when (
                 val result = mediaRepository.renameMedia(
                     uri = entry.contentUri,
                     origin = entry.sourceInfo.origin,
                     currentDisplayName = entry.displayName,
-                    requestedName = requestedName
+                    requestedName = requestedName,
+                    directFilePath = directPath
                 )
             ) {
                 is MediaOpResult.Success -> {
@@ -948,13 +1247,19 @@ class HomeViewModel(
             val vaultEntry = findVaultEntry(entry.id, entry.contentUri.toString())
             if (vaultEntry != null) {
                 privateVaultStorage.deleteEntryPermanently(vaultEntry)
+                _vaultStorageSummary.value = privateVaultStorage.getVaultStorageSummary()
                 _events.emit(HomeEvent.ShowMessage("Deleted \"${entry.displayName}\" from Private Vault."))
                 return@launch
+            }
+            val directPath = when (entry) {
+                is MediaEntry.Video -> entry.item.directFilePath
+                is MediaEntry.Audio -> entry.item.directFilePath
             }
             when (
                 val result = mediaRepository.deleteMedia(
                     uri = entry.contentUri,
-                    origin = entry.sourceInfo.origin
+                    origin = entry.sourceInfo.origin,
+                    directFilePath = directPath
                 )
             ) {
                 is MediaOpResult.Success -> {
@@ -1107,6 +1412,336 @@ class HomeViewModel(
         }
     }
 
+    fun onUndoHideUris(uris: Set<String>) {
+        if (uris.isEmpty()) return
+        viewModelScope.launch {
+            mediaRepository.unhideMediaUris(uris)
+        }
+    }
+
+    fun onMarkAllFilesPromptShown() {
+        viewModelScope.launch {
+            preferencesRepository.markAllFilesPromptShown()
+        }
+    }
+
+    fun onBatchHideEntries(entries: List<MediaEntry>) {
+        if (entries.isEmpty()) return
+        viewModelScope.launch {
+            val publicUris = entries
+                .filter { findVaultEntry(it.id, it.contentUri.toString()) == null }
+                .map { it.contentUri.toString() }
+                .toSet()
+            if (publicUris.isEmpty()) {
+                _events.emit(HomeEvent.ShowMessage("Selected items are already hidden in Private Vault."))
+                return@launch
+            }
+            mediaRepository.hideMediaUris(publicUris)
+            _events.emit(
+                HomeEvent.ShowMessage(
+                    message = "Hidden ${publicUris.size} item(s) from OVSPlay",
+                    undoHideUris = publicUris,
+                    durationMs = 8_000L
+                )
+            )
+        }
+    }
+
+    fun onHideFolders(folders: List<FolderGroup>) {
+        if (folders.isEmpty()) return
+        val entries = folders.flatMap { f ->
+            f.videos.map { MediaEntry.Video(it) } + f.audios.map { MediaEntry.Audio(it) }
+        }
+        onBatchHideEntries(entries)
+    }
+
+    fun onCreatePlaylistAndAdd(name: String, entries: List<MediaEntry>) {
+        if (entries.isEmpty()) return
+        viewModelScope.launch {
+            val created = preferencesRepository.createPlaylistAndAdd(
+                name = name,
+                uriStrings = entries.map { it.contentUri.toString() }
+            )
+            _events.emit(
+                HomeEvent.ShowMessage("Added ${entries.size} item(s) to \"${created.name}\"")
+            )
+        }
+    }
+
+    fun onAddToPlaylist(playlistId: String, entries: List<MediaEntry>) {
+        if (entries.isEmpty()) return
+        viewModelScope.launch {
+            val updated = preferencesRepository.addUrisToPlaylist(
+                playlistId = playlistId,
+                uriStrings = entries.map { it.contentUri.toString() }
+            )
+            if (updated != null) {
+                _events.emit(
+                    HomeEvent.ShowMessage("Added ${entries.size} item(s) to \"${updated.name}\"")
+                )
+            }
+        }
+    }
+
+    fun onLockVideosToPrivate(videos: List<VideoItem>) {
+        if (videos.isEmpty()) return
+        viewModelScope.launch {
+            moveVideosToVault(
+                videos = videos,
+                vaultFolderKey = null,
+                vaultFolderName = null,
+                label = "${videos.size} video(s)"
+            )
+        }
+    }
+
+    fun onLockAudiosToPrivate(audios: List<AudioItem>) {
+        if (audios.isEmpty()) return
+        viewModelScope.launch {
+            audios.forEach { audio ->
+                preferencesRepository.lockMediaUri(audio.contentUri.toString())
+            }
+            _events.emit(HomeEvent.ShowMessage("Locked ${audios.size} audio file(s) in Private Folder"))
+        }
+    }
+
+    fun onUnlockAudioFromPrivate(audio: AudioItem) {
+        viewModelScope.launch {
+            preferencesRepository.unlockMediaUri(audio.contentUri.toString())
+            _events.emit(HomeEvent.ShowMessage("Unlocked \"${audio.title}\""))
+        }
+    }
+
+    fun onUnlockAudiosFromPrivate(audios: List<AudioItem>) {
+        if (audios.isEmpty()) return
+        viewModelScope.launch {
+            audios.forEach { audio ->
+                preferencesRepository.unlockMediaUri(audio.contentUri.toString())
+            }
+            _events.emit(HomeEvent.ShowMessage("Unlocked ${audios.size} audio file(s)"))
+        }
+    }
+
+    fun onLockFoldersToPrivate(folders: List<FolderGroup>) {
+        if (folders.isEmpty()) return
+        viewModelScope.launch {
+            for (folder in folders) {
+                if (folder.videos.isNotEmpty()) {
+                    moveVideosToVault(
+                        videos = folder.videos,
+                        vaultFolderKey = folder.folderKey,
+                        vaultFolderName = folder.name,
+                        label = "\"${folder.name}\""
+                    )
+                }
+            }
+        }
+    }
+
+    fun onUnlockVideosFromPrivate(videos: List<VideoItem>) {
+        if (videos.isEmpty()) return
+        viewModelScope.launch {
+            if (_vaultTransferProgress.value != null) return@launch
+            var restoredCount = 0
+            try {
+                for ((idx, video) in videos.withIndex()) {
+                    val entry = findVaultEntry(video.id, video.contentUri.toString())
+                    if (entry != null) {
+                        val res = privateVaultStorage.restoreEntryToPublic(entry) { prog ->
+                            _vaultTransferProgress.value = prog.copy(
+                                currentIndex = idx + 1,
+                                totalCount = videos.size
+                            )
+                        }
+                        if (res.isSuccess) restoredCount++
+                    } else {
+                        preferencesRepository.unlockMediaUri(video.contentUri.toString())
+                        restoredCount++
+                    }
+                }
+            } finally {
+                _vaultTransferProgress.value = null
+            }
+            _vaultStorageSummary.value = privateVaultStorage.getVaultStorageSummary()
+            mediaRepository.refreshLibrary()
+            _events.emit(HomeEvent.ShowMessage("Restored $restoredCount video(s) from Private Vault"))
+        }
+    }
+
+    fun onUnlockFoldersFromPrivate(folders: List<FolderGroup>) {
+        if (folders.isEmpty()) return
+        folders.forEach { onUnlockFolderFromPrivate(it.folderKey, it.name) }
+    }
+
+    fun onBatchMoveEntries(entries: List<MediaEntry>, destDir: File) {
+        if (entries.isEmpty()) return
+        viewModelScope.launch {
+            if (_vaultTransferProgress.value != null) return@launch
+            val totalBytes = entries.sumOf { it.sizeBytes.coerceAtLeast(0L) }
+            var movedCount = 0
+            var failCount = 0
+            var processedBytes = 0L
+            try {
+                entries.forEachIndexed { idx, entry ->
+                    _vaultTransferProgress.value = VaultTransferProgress(
+                        title = "Moving to ${destDir.name}...",
+                        fileName = entry.displayName,
+                        bytesProcessed = processedBytes,
+                        totalBytes = totalBytes.coerceAtLeast(1L),
+                        currentIndex = idx + 1,
+                        totalCount = entries.size
+                    )
+                    val vaultEntry = findVaultEntry(entry.id, entry.contentUri.toString())
+                    if (vaultEntry != null) {
+                        privateVaultStorage.moveVaultEntryToVirtualFolder(
+                            entry = vaultEntry,
+                            folderKey = destDir.absolutePath,
+                            folderName = destDir.name
+                        )
+                        movedCount++
+                    } else {
+                        val directPath = when (entry) {
+                            is MediaEntry.Video -> entry.item.directFilePath
+                            is MediaEntry.Audio -> entry.item.directFilePath
+                        }
+                        val res = mediaRepository.moveFileToDirectory(
+                            uri = entry.contentUri,
+                            origin = entry.sourceInfo.origin,
+                            directFilePath = directPath,
+                            displayName = entry.displayName,
+                            mimeType = entry.mimeType,
+                            destDir = destDir
+                        ) { copied ->
+                            _vaultTransferProgress.value = VaultTransferProgress(
+                                title = "Moving to ${destDir.name}...",
+                                fileName = entry.displayName,
+                                bytesProcessed = processedBytes + copied,
+                                totalBytes = totalBytes.coerceAtLeast(1L),
+                                currentIndex = idx + 1,
+                                totalCount = entries.size
+                            )
+                        }
+                        if (res.isSuccess) movedCount++ else failCount++
+                    }
+                    processedBytes += entry.sizeBytes.coerceAtLeast(0L)
+                }
+            } finally {
+                _vaultTransferProgress.value = null
+            }
+            val msg = if (failCount == 0) {
+                "Moved $movedCount item(s) to ${destDir.name}"
+            } else {
+                "Moved $movedCount item(s); $failCount failed."
+            }
+            _events.emit(HomeEvent.ShowMessage(msg))
+        }
+    }
+
+    fun onBatchCopyEntries(entries: List<MediaEntry>, destDir: File) {
+        if (entries.isEmpty()) return
+        viewModelScope.launch {
+            if (_vaultTransferProgress.value != null) return@launch
+            val totalBytes = entries.sumOf { it.sizeBytes.coerceAtLeast(0L) }
+            var copiedCount = 0
+            var failCount = 0
+            var processedBytes = 0L
+            try {
+                entries.forEachIndexed { idx, entry ->
+                    _vaultTransferProgress.value = VaultTransferProgress(
+                        title = "Copying to ${destDir.name}...",
+                        fileName = entry.displayName,
+                        bytesProcessed = processedBytes,
+                        totalBytes = totalBytes.coerceAtLeast(1L),
+                        currentIndex = idx + 1,
+                        totalCount = entries.size
+                    )
+                    val directPath = when (entry) {
+                        is MediaEntry.Video -> entry.item.directFilePath
+                        is MediaEntry.Audio -> entry.item.directFilePath
+                    }
+                    val res = mediaRepository.copyFileToDirectory(
+                        uri = entry.contentUri,
+                        directFilePath = directPath,
+                        displayName = entry.displayName,
+                        mimeType = entry.mimeType,
+                        destDir = destDir
+                    ) { copied ->
+                        _vaultTransferProgress.value = VaultTransferProgress(
+                            title = "Copying to ${destDir.name}...",
+                            fileName = entry.displayName,
+                            bytesProcessed = processedBytes + copied,
+                            totalBytes = totalBytes.coerceAtLeast(1L),
+                            currentIndex = idx + 1,
+                            totalCount = entries.size
+                        )
+                    }
+                    if (res.isSuccess) copiedCount++ else failCount++
+                    processedBytes += entry.sizeBytes.coerceAtLeast(0L)
+                }
+            } finally {
+                _vaultTransferProgress.value = null
+            }
+            val msg = if (failCount == 0) {
+                "Copied $copiedCount item(s) to ${destDir.name}"
+            } else {
+                "Copied $copiedCount item(s); $failCount failed."
+            }
+            _events.emit(HomeEvent.ShowMessage(msg))
+        }
+    }
+
+    fun onDeleteEntriesPermanently(entries: List<MediaEntry>) {
+        if (entries.isEmpty()) return
+        viewModelScope.launch {
+            var deletedCount = 0
+            var failedCount = 0
+            val consentTargets = mutableListOf<Pair<Uri, MediaOrigin>>()
+            for (entry in entries) {
+                val vaultEntry = findVaultEntry(entry.id, entry.contentUri.toString())
+                if (vaultEntry != null) {
+                    privateVaultStorage.deleteEntryPermanently(vaultEntry)
+                    deletedCount++
+                } else {
+                    val directPath = when (entry) {
+                        is MediaEntry.Video -> entry.item.directFilePath
+                        is MediaEntry.Audio -> entry.item.directFilePath
+                    }
+                    when (val op = mediaRepository.deleteMedia(entry.contentUri, entry.sourceInfo.origin, directPath)) {
+                        is MediaOpResult.Success -> deletedCount++
+                        is MediaOpResult.RequiresUserConsent -> consentTargets += entry.contentUri to entry.sourceInfo.origin
+                        is MediaOpResult.Error -> failedCount++
+                    }
+                }
+            }
+            _vaultStorageSummary.value = privateVaultStorage.getVaultStorageSummary()
+            if (consentTargets.size == 1 && entries.size == 1) {
+                val (u, origin) = consentTargets.first()
+                when (val op = mediaRepository.deleteMedia(u, origin)) {
+                    is MediaOpResult.RequiresUserConsent -> {
+                        pendingOperation = op.pendingOperation
+                        _events.emit(HomeEvent.LaunchIntentSender(op.intentSender))
+                    }
+                    else -> Unit
+                }
+            } else if (consentTargets.isNotEmpty()) {
+                when (val res = mediaRepository.deleteOriginalsAfterVaultCopy(consentTargets)) {
+                    is VaultOriginalDeleteResult.RequiresConsent -> {
+                        _events.emit(HomeEvent.LaunchIntentSender(res.intentSender))
+                    }
+                    is VaultOriginalDeleteResult.Finished -> {
+                        deletedCount += res.deletedUriStrings.size
+                        mediaRepository.refreshLibrary()
+                    }
+                }
+            }
+            if (deletedCount > 0) {
+                _events.emit(HomeEvent.ShowMessage("Permanently deleted $deletedCount item(s)."))
+            } else if (failedCount > 0) {
+                _events.emit(HomeEvent.ShowMessage("Unable to delete $failedCount item(s)."))
+            }
+        }
+    }
+
     fun onUnhideSelected(uris: Set<String>) {
         if (uris.isEmpty()) return
         viewModelScope.launch {
@@ -1187,5 +1822,11 @@ class HomeViewModel(
                     ) as T
                 }
             }
+
+        internal fun isVideo4K(width: Int, height: Int): Boolean =
+            width >= 3840 || height >= 2160
+
+        internal fun isVideoRecentWithin7Days(dateModifiedSec: Long, nowSec: Long): Boolean =
+            dateModifiedSec >= nowSec - (7L * 86_400L)
     }
 }

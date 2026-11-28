@@ -4,11 +4,13 @@ import android.text.format.DateFormat
 import android.text.format.Formatter
 import androidx.activity.compose.BackHandler
 import androidx.fragment.app.FragmentActivity
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -28,6 +30,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -40,6 +43,8 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.AudioFile
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.DeleteOutline
@@ -57,6 +62,9 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.SkipNext
+import androidx.compose.material.icons.rounded.SystemUpdate
+import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.VideoLibrary
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
@@ -94,14 +102,20 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -113,9 +127,12 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.ovsplay.app.R
+import com.ovsplay.app.core.permissions.MediaPermissionHelper
 import com.ovsplay.app.core.permissions.MediaPermissionState
 import com.ovsplay.app.core.security.AppLockManager
+import com.ovsplay.app.core.preferences.UserPreferencesRepository
 import com.ovsplay.app.data.local.vault.VaultTransferProgress
+import com.ovsplay.app.domain.VideoSeriesParser
 import com.ovsplay.app.domain.model.AudioItem
 import com.ovsplay.app.domain.model.DuplicateConfidence
 import com.ovsplay.app.domain.model.FolderGroup
@@ -127,6 +144,8 @@ import com.ovsplay.app.domain.model.VideoItem
 import com.ovsplay.app.playback.engine.PlaybackEngineState
 import com.ovsplay.app.playback.engine.PlaybackStatus
 import com.ovsplay.app.playback.model.PlaybackMedia
+import com.ovsplay.app.playback.model.toPlaybackQueueItem
+import com.ovsplay.app.ui.components.AudioArtworkBox
 import com.ovsplay.app.ui.screens.lock.PrivateFolderPinScreen
 import com.ovsplay.app.ui.screens.lock.PrivatePinSetupScreen
 import kotlinx.coroutines.flow.SharedFlow
@@ -160,16 +179,52 @@ fun HomeScreen(
     onResetPinAfterDeviceAuth: (String, Boolean?) -> Unit = { _, _ -> },
     onVerifyPin: (String) -> Boolean,
     onBiometricLockToggled: (Boolean) -> Unit,
+    onVaultAutoLockDelayChanged: (Long) -> Unit = {},
     onEnterPrivateVault: () -> Unit,
     onExitPrivateVault: () -> Unit,
     onLoadVaultStorageSummary: () -> Unit = {},
     onRebuildVaultIndex: () -> Unit = {},
+    onMarkAllFilesPromptShown: () -> Unit = {},
     onPrivateFolderClicked: (String) -> Unit,
     onBackFromPrivateFolder: () -> Unit,
     onLockFolderToPrivate: (String, String) -> Unit,
     onUnlockFolderFromPrivate: (String, String) -> Unit,
     onLockMediaToPrivate: (MediaEntry) -> Unit,
     onUnlockVideoFromPrivate: (VideoItem) -> Unit,
+    onLockVideosToPrivate: (List<VideoItem>) -> Unit = {},
+    onLockFoldersToPrivate: (List<FolderGroup>) -> Unit = {},
+    onUnlockVideosFromPrivate: (List<VideoItem>) -> Unit = {},
+    onUnlockFoldersFromPrivate: (List<FolderGroup>) -> Unit = {},
+    onBatchMoveEntries: (List<MediaEntry>, java.io.File) -> Unit = { _, _ -> },
+    onBatchCopyEntries: (List<MediaEntry>, java.io.File) -> Unit = { _, _ -> },
+    onDeleteEntriesPermanently: (List<MediaEntry>) -> Unit = {},
+    onVideoFilterSelected: (VideoFilterPreset) -> Unit = {},
+    onSeriesClicked: (String) -> Unit = {},
+    onBackFromSeries: () -> Unit = {},
+    onAudioSubTabSelected: (AudioSubTab) -> Unit = {},
+    onAudioFolderClicked: (String) -> Unit = {},
+    onBackFromAudioFolder: () -> Unit = {},
+    onPlaylistClicked: (String) -> Unit = {},
+    onBackFromPlaylist: () -> Unit = {},
+    onShowVaultInBottomBarToggled: (Boolean) -> Unit = {},
+    onToggleFavoriteAudio: (AudioItem) -> Unit = {},
+    onToggleWatchedVideo: (VideoItem, Boolean) -> Unit = { _, _ -> },
+    onCreateEmptyPlaylist: (String) -> Unit = {},
+    onRenamePlaylist: (String, String) -> Unit = { _, _ -> },
+    onDeletePlaylist: (String) -> Unit = {},
+    onRemoveTrackFromPlaylist: (String, String) -> Unit = { _, _ -> },
+    onMovePlaylistTrack: (String, Int, Int) -> Unit = { _, _, _ -> },
+    onLockAudiosToPrivate: (List<AudioItem>) -> Unit = {},
+    onUnlockAudioFromPrivate: (AudioItem) -> Unit = {},
+    onUnlockAudiosFromPrivate: (List<AudioItem>) -> Unit = {},
+    onPlayAudioNext: (AudioItem) -> Unit = {},
+    onAddAudioToQueue: (AudioItem) -> Unit = {},
+    onOpenUpdateReleaseInBrowser: () -> Unit = {},
+    onBatchHideEntries: (List<MediaEntry>) -> Unit = {},
+    onHideFolders: (List<FolderGroup>) -> Unit = {},
+    onUndoHideUris: (Set<String>) -> Unit = {},
+    onCreatePlaylistAndAdd: (String, List<MediaEntry>) -> Unit = { _, _ -> },
+    onAddToPlaylist: (String, List<MediaEntry>) -> Unit = { _, _ -> },
     onOpenAbout: () -> Unit,
     onSearchQueryChanged: (String) -> Unit,
     onSortFieldSelected: (SortField) -> Unit,
@@ -196,11 +251,13 @@ fun HomeScreen(
     miniPlayerEngineState: PlaybackEngineState = PlaybackEngineState(),
     onExpandMiniPlayer: () -> Unit = {},
     onToggleMiniPlayerPlayPause: () -> Unit = {},
+    onNextMiniPlayer: () -> Unit = {},
     onCloseMiniPlayer: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val snackbarHostState = remember { SnackbarHostState() }
+    val coroutineScope = rememberCoroutineScope()
 
     var showSearchField by remember { mutableStateOf(false) }
     var showSortMenu by remember { mutableStateOf(false) }
@@ -210,6 +267,7 @@ fun HomeScreen(
     var showAppSettingsSheet by remember { mutableStateOf(false) }
     var showPrivateVaultAuthGate by remember { mutableStateOf(false) }
     var showVaultChangePin by remember { mutableStateOf(false) }
+    var showVaultAutoLockDialog by remember { mutableStateOf(false) }
     var showForgotPinResetScreen by remember { mutableStateOf(false) }
     var showRecoverOrphanedVaultDialog by remember { mutableStateOf(false) }
     var pendingRecoveryAction by remember { mutableStateOf<PendingPinSetupAction?>(null) }
@@ -217,9 +275,113 @@ fun HomeScreen(
     var showVaultLocationDialog by remember { mutableStateOf(false) }
     var pendingPinSetupAction by remember { mutableStateOf<PendingPinSetupAction?>(null) }
     var pendingVaultWarningAction by remember { mutableStateOf<PendingVaultMoveAction?>(null) }
+    var showAllFilesPromptDialog by remember { mutableStateOf(false) }
+    var pendingAllFilesDeferredAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+    var pendingFolderPickerMode by remember { mutableStateOf<String?>(null) }
+    var pendingFileOpEntries by remember { mutableStateOf<List<MediaEntry>>(emptyList()) }
+    var showAddToPlaylistSheet by remember { mutableStateOf(false) }
+    var pendingPlaylistEntries by remember { mutableStateOf<List<MediaEntry>>(emptyList()) }
+    var showBatchDeleteDialog by remember { mutableStateOf(false) }
+    var pendingBatchDeleteEntries by remember { mutableStateOf<List<MediaEntry>>(emptyList()) }
+    var batchPropertiesEntries by remember { mutableStateOf<List<MediaEntry>?>(null) }
+    var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var renameTarget by remember { mutableStateOf<MediaEntry?>(null) }
     var deleteConfirmTarget by remember { mutableStateOf<MediaEntry?>(null) }
     var infoTarget by remember { mutableStateOf<MediaEntry?>(null) }
+
+    LaunchedEffect(
+        uiState.isPrivateVaultUnlocked,
+        uiState.privateVaultFolder?.folderKey,
+        uiState.activeFolder?.folderKey,
+        uiState.selectedTab
+    ) {
+        selectedIds = emptySet()
+    }
+
+    val currentSelectableEntries: List<MediaEntry> = remember(uiState) {
+        when {
+            uiState.isPrivateVaultUnlocked && uiState.privateVaultFolder != null -> {
+                uiState.privateVaultFolder.videos.map { MediaEntry.Video(it) } +
+                    uiState.privateVaultFolder.audios.map { MediaEntry.Audio(it) }
+            }
+            uiState.isPrivateVaultUnlocked -> {
+                uiState.lockedVideosInVault.map { MediaEntry.Video(it) } +
+                    uiState.lockedAudiosInVault.map { MediaEntry.Audio(it) }
+            }
+            uiState.activeFolder != null -> {
+                uiState.activeFolder.videos.map { MediaEntry.Video(it) } +
+                    uiState.activeFolder.audios.map { MediaEntry.Audio(it) }
+            }
+            uiState.selectedTab == HomeTab.VIDEOS -> {
+                if (uiState.videoFilter == VideoFilterPreset.SERIES && uiState.activeSeries != null) {
+                    uiState.activeSeries.episodes.map { MediaEntry.Video(it.video) }
+                } else if (uiState.videoFilter == VideoFilterPreset.SERIES) {
+                    emptyList()
+                } else {
+                    uiState.videos.map { MediaEntry.Video(it) }
+                }
+            }
+            uiState.selectedTab == HomeTab.AUDIO -> {
+                val activeAudioList = when {
+                    uiState.activeAudioFolder != null -> uiState.activeAudioFolder.audios
+                    uiState.activeAudioPlaylist != null -> uiState.activePlaylistAudios
+                    uiState.audioSubTab == AudioSubTab.FAVORITES -> uiState.favoriteAudios
+                    uiState.audioSubTab == AudioSubTab.RECENT -> uiState.recentAudios
+                    else -> uiState.audios
+                }
+                activeAudioList.map { MediaEntry.Audio(it) }
+            }
+            else -> emptyList()
+        }
+    }
+    val currentSelectableFolders: List<FolderGroup> = remember(uiState) {
+        when {
+            uiState.isPrivateVaultUnlocked && uiState.privateVaultFolder == null -> uiState.lockedFoldersInVault
+            !uiState.isPrivateVaultUnlocked && uiState.activeFolder == null && uiState.selectedTab == HomeTab.FOLDERS -> uiState.folders
+            else -> emptyList()
+        }
+    }
+    val totalSelectableCount = currentSelectableFolders.size + currentSelectableEntries.size
+    val allSelectableIds: Set<String> = remember(currentSelectableFolders, currentSelectableEntries) {
+        buildSet {
+            currentSelectableFolders.forEach { add("folder_${it.folderKey}") }
+            currentSelectableEntries.forEach { add(it.id) }
+        }
+    }
+    val activeSelectedIds = remember(selectedIds, allSelectableIds) {
+        selectedIds.intersect(allSelectableIds)
+    }
+    val isSelectionMode = activeSelectedIds.isNotEmpty()
+    val selectedFolders = remember(currentSelectableFolders, activeSelectedIds) {
+        currentSelectableFolders.filter { "folder_${it.folderKey}" in activeSelectedIds }
+    }
+    val selectedEntries = remember(currentSelectableEntries, selectedFolders, activeSelectedIds) {
+        val direct = currentSelectableEntries.filter { it.id in activeSelectedIds }
+        val fromFolders = selectedFolders.flatMap { f ->
+            f.videos.map { MediaEntry.Video(it) } + f.audios.map { MediaEntry.Audio(it) }
+        }
+        (direct + fromFolders).distinctBy { it.id }
+    }
+
+    val toggleSelection: (String) -> Unit = { id ->
+        selectedIds = if (id in selectedIds) selectedIds - id else selectedIds + id
+    }
+    val ensureSelected: (String) -> Unit = { id ->
+        if (id in allSelectableIds && id !in selectedIds) {
+            selectedIds = selectedIds + id
+        }
+    }
+
+    val runOrPromptAllFilesAccess: (() -> Unit) -> Unit = { action ->
+        if (!MediaPermissionHelper.hasAllFilesAccess(context) &&
+            !uiState.userSettings.hasShownAllFilesPrompt
+        ) {
+            pendingAllFilesDeferredAction = action
+            showAllFilesPromptDialog = true
+        } else {
+            action()
+        }
+    }
 
     // Track any visible Vault/PIN/Setup screen so MainActivity keeps FLAG_SECURE active for Recents privacy.
     val isPrivateUiVisible = uiState.isPrivateVaultUnlocked ||
@@ -276,41 +438,46 @@ fun HomeScreen(
     }
 
     val requestLockFolder: (String, String) -> Unit = { folderKey, folderName ->
-        if (uiState.userSettings.encryptedPinPayload.isNullOrBlank()) {
-            val action = PendingPinSetupAction.LockFolder(folderKey, folderName)
-            if (uiState.hasRecoverableOrphanedVault) {
-                recoveryAuthError = null
-                pendingRecoveryAction = action
-                showRecoverOrphanedVaultDialog = true
+        runOrPromptAllFilesAccess {
+            if (uiState.userSettings.encryptedPinPayload.isNullOrBlank()) {
+                val action = PendingPinSetupAction.LockFolder(folderKey, folderName)
+                if (uiState.hasRecoverableOrphanedVault) {
+                    recoveryAuthError = null
+                    pendingRecoveryAction = action
+                    showRecoverOrphanedVaultDialog = true
+                } else {
+                    pendingPinSetupAction = action
+                }
+            } else if (!uiState.userSettings.hasAcknowledgedVaultWarning) {
+                pendingVaultWarningAction = PendingVaultMoveAction.LockFolder(folderKey, folderName)
             } else {
-                pendingPinSetupAction = action
+                onLockFolderToPrivate(folderKey, folderName)
             }
-        } else if (!uiState.userSettings.hasAcknowledgedVaultWarning) {
-            pendingVaultWarningAction = PendingVaultMoveAction.LockFolder(folderKey, folderName)
-        } else {
-            onLockFolderToPrivate(folderKey, folderName)
         }
     }
 
     val requestLockMedia: (MediaEntry) -> Unit = { entry ->
-        if (uiState.userSettings.encryptedPinPayload.isNullOrBlank()) {
-            val action = PendingPinSetupAction.LockMedia(entry)
-            if (uiState.hasRecoverableOrphanedVault) {
-                recoveryAuthError = null
-                pendingRecoveryAction = action
-                showRecoverOrphanedVaultDialog = true
+        runOrPromptAllFilesAccess {
+            if (uiState.userSettings.encryptedPinPayload.isNullOrBlank()) {
+                val action = PendingPinSetupAction.LockMedia(entry)
+                if (uiState.hasRecoverableOrphanedVault) {
+                    recoveryAuthError = null
+                    pendingRecoveryAction = action
+                    showRecoverOrphanedVaultDialog = true
+                } else {
+                    pendingPinSetupAction = action
+                }
+            } else if (!uiState.userSettings.hasAcknowledgedVaultWarning) {
+                pendingVaultWarningAction = PendingVaultMoveAction.LockMedia(entry)
             } else {
-                pendingPinSetupAction = action
+                onLockMediaToPrivate(entry)
             }
-        } else if (!uiState.userSettings.hasAcknowledgedVaultWarning) {
-            pendingVaultWarningAction = PendingVaultMoveAction.LockMedia(entry)
-        } else {
-            onLockMediaToPrivate(entry)
         }
     }
 
     BackHandler(
-        enabled = showPrivateVaultAuthGate ||
+        enabled = isSelectionMode ||
+            showPrivateVaultAuthGate ||
             pendingPinSetupAction != null ||
             showVaultChangePin ||
             showForgotPinResetScreen ||
@@ -322,6 +489,9 @@ fun HomeScreen(
             showSearchField
     ) {
         when {
+            isSelectionMode -> {
+                selectedIds = emptySet()
+            }
             showRecoverOrphanedVaultDialog -> {
                 showRecoverOrphanedVaultDialog = false
                 pendingRecoveryAction = null
@@ -351,6 +521,9 @@ fun HomeScreen(
                     onExitPrivateVault()
                 }
             }
+            uiState.selectedTab == HomeTab.VIDEOS && uiState.videoFilter == VideoFilterPreset.SERIES && uiState.activeSeries != null -> onBackFromSeries()
+            uiState.selectedTab == HomeTab.AUDIO && uiState.activeAudioFolder != null -> onBackFromAudioFolder()
+            uiState.selectedTab == HomeTab.AUDIO && uiState.activeAudioPlaylist != null -> onBackFromPlaylist()
             uiState.activeFolder != null -> onBackFromFolder()
             uiState.searchQuery.isNotEmpty() -> onSearchQueryChanged("")
             showSearchField -> showSearchField = false
@@ -362,14 +535,26 @@ fun HomeScreen(
             when (event) {
                 is HomeEvent.LaunchIntentSender -> onLaunchIntentSender(event.intentSender)
                 is HomeEvent.ShowMessage -> {
-                    val undoUri = event.undoHideUri
-                    val res = snackbarHostState.showSnackbar(
-                        message = event.message,
-                        actionLabel = if (undoUri != null) "Undo" else null,
-                        duration = SnackbarDuration.Short
-                    )
-                    if (res == SnackbarResult.ActionPerformed && undoUri != null) {
-                        onUndoHide(undoUri)
+                    val hasUndo = event.undoHideUri != null ||
+                        event.undoHideUris.isNotEmpty()
+                    val customDuration = event.durationMs
+                    coroutineScope {
+                        val dismissJob = if (customDuration > 4_000L || hasUndo) {
+                            launch {
+                                delay(customDuration.coerceAtLeast(4_000L))
+                                snackbarHostState.currentSnackbarData?.dismiss()
+                            }
+                        } else null
+                        val res = snackbarHostState.showSnackbar(
+                            message = event.message,
+                            actionLabel = if (hasUndo) "Undo" else null,
+                            duration = if (customDuration > 4_000L) SnackbarDuration.Indefinite else SnackbarDuration.Short
+                        )
+                        dismissJob?.cancel()
+                        if (res == SnackbarResult.ActionPerformed) {
+                            event.undoHideUri?.let(onUndoHide)
+                            if (event.undoHideUris.isNotEmpty()) onUndoHideUris(event.undoHideUris)
+                        }
                     }
                 }
             }
@@ -381,14 +566,96 @@ fun HomeScreen(
         containerColor = Color(0xFF000000),
         snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
         bottomBar = {
-            if (miniPlayerMedia != null && !uiState.isPrivateVaultUnlocked && !miniPlayerMedia.isPrivate) {
-                FloatingMiniPlayerDock(
-                    media = miniPlayerMedia,
-                    engineState = miniPlayerEngineState,
-                    onExpand = onExpandMiniPlayer,
-                    onTogglePlayPause = onToggleMiniPlayerPlayPause,
-                    onClose = onCloseMiniPlayer
+            if (isSelectionMode) {
+                val singleMedia = if (activeSelectedIds.size == 1 && selectedFolders.isEmpty()) {
+                    selectedEntries.singleOrNull()
+                } else null
+                SelectionBottomActionBar(
+                    allSelected = totalSelectableCount > 0 && activeSelectedIds.size >= totalSelectableCount,
+                    canRename = singleMedia != null,
+                    canPlaylistAndFileOps = selectedEntries.isNotEmpty(),
+                    onSelectAllToggle = {
+                        selectedIds = if (activeSelectedIds.size >= totalSelectableCount) {
+                            emptySet()
+                        } else {
+                            allSelectableIds
+                        }
+                    },
+                    onMove = {
+                        val targets = selectedEntries
+                        if (targets.isEmpty()) return@SelectionBottomActionBar
+                        runOrPromptAllFilesAccess {
+                            pendingFileOpEntries = targets
+                            pendingFolderPickerMode = "MOVE"
+                        }
+                    },
+                    onCopy = {
+                        val targets = selectedEntries
+                        if (targets.isEmpty()) return@SelectionBottomActionBar
+                        pendingFileOpEntries = targets
+                        pendingFolderPickerMode = "COPY"
+                    },
+                    onAddToPlaylist = {
+                        val targets = selectedEntries
+                        if (targets.isEmpty()) return@SelectionBottomActionBar
+                        pendingPlaylistEntries = targets
+                        showAddToPlaylistSheet = true
+                    },
+                    onProperties = {
+                        if (singleMedia != null) {
+                            infoTarget = singleMedia
+                        } else if (selectedEntries.isNotEmpty()) {
+                            batchPropertiesEntries = selectedEntries
+                        }
+                    },
+                    onRename = {
+                        singleMedia?.let { target ->
+                            runOrPromptAllFilesAccess {
+                                renameTarget = target
+                            }
+                        }
+                    },
+                    onDelete = {
+                        val targets = selectedEntries
+                        if (targets.isEmpty()) return@SelectionBottomActionBar
+                        runOrPromptAllFilesAccess {
+                            pendingBatchDeleteEntries = targets
+                            showBatchDeleteDialog = true
+                        }
+                    }
                 )
+            } else {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    if (miniPlayerMedia != null && !uiState.isPrivateVaultUnlocked && !miniPlayerMedia.isPrivate) {
+                        FloatingMiniPlayerDock(
+                            media = miniPlayerMedia,
+                            engineState = miniPlayerEngineState,
+                            onExpand = onExpandMiniPlayer,
+                            onTogglePlayPause = onToggleMiniPlayerPlayPause,
+                            onNext = onNextMiniPlayer,
+                            onClose = onCloseMiniPlayer
+                        )
+                    }
+                    if (!uiState.isPrivateVaultUnlocked || uiState.privateVaultFolder == null) {
+                        HomeBottomNavigationBar(
+                            selectedTab = if (uiState.isPrivateVaultUnlocked) HomeTab.VAULT else uiState.selectedTab,
+                            isVaultUnlocked = uiState.isPrivateVaultUnlocked,
+                            showVaultTab = uiState.showVaultInBottomBar,
+                            onSelectTab = { tab ->
+                                if (tab == HomeTab.VAULT) {
+                                    if (!uiState.isPrivateVaultUnlocked) {
+                                        openPrivateFolderGate()
+                                    }
+                                } else {
+                                    if (uiState.isPrivateVaultUnlocked) {
+                                        onExitPrivateVault()
+                                    }
+                                    onTabSelected(tab)
+                                }
+                            }
+                        )
+                    }
+                }
             }
         },
         topBar = {
@@ -402,6 +669,69 @@ fun HomeScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     when {
+                        isSelectionMode -> {
+                            val singleMedia = if (activeSelectedIds.size == 1 && selectedFolders.isEmpty()) {
+                                selectedEntries.singleOrNull()
+                            } else null
+                            SelectionTopBar(
+                                selectedCount = activeSelectedIds.size,
+                                totalCount = totalSelectableCount.coerceAtLeast(activeSelectedIds.size),
+                                isInsideVault = uiState.isPrivateVaultUnlocked,
+                                hasFoldersSelected = selectedFolders.isNotEmpty() && selectedEntries.isEmpty(),
+                                singleSelectedEntry = singleMedia,
+                                onClearSelection = { selectedIds = emptySet() },
+                                onLockOrUnlock = {
+                                    if (uiState.isPrivateVaultUnlocked) {
+                                        val foldersToUnlock = selectedFolders
+                                        val videosToUnlock = selectedEntries
+                                            .filterIsInstance<MediaEntry.Video>()
+                                            .map { it.item }
+                                            .filter { v -> foldersToUnlock.none { f -> v in f.videos } }
+                                        val audiosToUnlock = selectedEntries
+                                            .filterIsInstance<MediaEntry.Audio>()
+                                            .map { it.item }
+                                            .filter { a -> foldersToUnlock.none { f -> a in f.audios } }
+                                        selectedIds = emptySet()
+                                        if (foldersToUnlock.isNotEmpty()) onUnlockFoldersFromPrivate(foldersToUnlock)
+                                        if (videosToUnlock.isNotEmpty()) onUnlockVideosFromPrivate(videosToUnlock)
+                                        if (audiosToUnlock.isNotEmpty()) onUnlockAudiosFromPrivate(audiosToUnlock)
+                                    } else {
+                                        val foldersToLock = selectedFolders
+                                        val videosToLock = selectedEntries
+                                            .filterIsInstance<MediaEntry.Video>()
+                                            .map { it.item }
+                                            .filter { v -> foldersToLock.none { f -> v in f.videos } }
+                                        val audiosToLock = selectedEntries
+                                            .filterIsInstance<MediaEntry.Audio>()
+                                            .map { it.item }
+                                            .filter { a -> foldersToLock.none { f -> a in f.audios } }
+                                        runOrPromptAllFilesAccess {
+                                            selectedIds = emptySet()
+                                            if (foldersToLock.isNotEmpty()) onLockFoldersToPrivate(foldersToLock)
+                                            if (videosToLock.isNotEmpty()) onLockVideosToPrivate(videosToLock)
+                                            if (audiosToLock.isNotEmpty()) onLockAudiosToPrivate(audiosToLock)
+                                        }
+                                    }
+                                },
+                                onShare = {
+                                    val targets = selectedEntries
+                                    if (targets.isEmpty() || !shareMediaEntries(context, targets)) {
+                                        coroutineScope.launch {
+                                            snackbarHostState.showSnackbar("Unable to share selected item(s).")
+                                        }
+                                    }
+                                    selectedIds = emptySet()
+                                },
+                                onHide = {
+                                    val targets = selectedEntries
+                                    selectedIds = emptySet()
+                                    if (targets.isNotEmpty()) {
+                                        onBatchHideEntries(targets)
+                                    }
+                                }
+                            )
+                        }
+
                         uiState.isPrivateVaultUnlocked -> {
                             val vaultFolder = uiState.privateVaultFolder
                             IconButton(
@@ -490,6 +820,20 @@ fun HomeScreen(
                                         }
                                     )
                                     DropdownMenuItem(
+                                        text = {
+                                            val curDelay = com.ovsplay.app.core.preferences.VaultAutoLockDelay
+                                                .fromDelayMs(uiState.userSettings.vaultAutoLockDelayMs)
+                                            Text("Auto-lock: ${curDelay.label}")
+                                        },
+                                        leadingIcon = {
+                                            Icon(Icons.Rounded.Timer, contentDescription = null)
+                                        },
+                                        onClick = {
+                                            showVaultOverflowMenu = false
+                                            showVaultAutoLockDialog = true
+                                        }
+                                    )
+                                    DropdownMenuItem(
                                         text = { Text("Lock & Exit") },
                                         leadingIcon = {
                                             Icon(Icons.Rounded.Lock, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
@@ -550,10 +894,24 @@ fun HomeScreen(
                             }
                             Box {
                                 IconButton(onClick = { showOverflowMenu = true }) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.MoreVert,
-                                        contentDescription = "Library Options"
-                                    )
+                                    Box {
+                                        Icon(
+                                            imageVector = Icons.Rounded.MoreVert,
+                                            contentDescription = "Library Options"
+                                        )
+                                        if (uiState.isUpdateAvailable) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .align(Alignment.TopEnd)
+                                                    .size(8.dp)
+                                                    .clip(CircleShape)
+                                                    .background(Color.Black)
+                                                    .padding(1.dp)
+                                                    .clip(CircleShape)
+                                                    .background(MaterialTheme.colorScheme.primary)
+                                            )
+                                        }
+                                    }
                                 }
                                 HomeOverflowMenus(
                                     showOverflowMenu = showOverflowMenu,
@@ -596,6 +954,10 @@ fun HomeScreen(
                                     onOpenAbout = {
                                         showOverflowMenu = false
                                         onOpenAbout()
+                                    },
+                                    onOpenUpdateRelease = {
+                                        showOverflowMenu = false
+                                        onOpenUpdateReleaseInBrowser()
                                     }
                                 )
                             }
@@ -723,6 +1085,10 @@ fun HomeScreen(
                                     onOpenAbout = {
                                         showOverflowMenu = false
                                         onOpenAbout()
+                                    },
+                                    onOpenUpdateRelease = {
+                                        showOverflowMenu = false
+                                        onOpenUpdateReleaseInBrowser()
                                     }
                                 )
                             }
@@ -749,12 +1115,22 @@ fun HomeScreen(
             if (uiState.isPrivateVaultUnlocked) {
                 PrivateVaultContent(
                     uiState = uiState,
+                    isSelectionMode = isSelectionMode,
+                    selectedIds = activeSelectedIds,
+                    onToggleSelection = toggleSelection,
+                    onEnsureSelected = ensureSelected,
                     onPrivateFolderClicked = onPrivateFolderClicked,
                     onUnlockFolderFromPrivate = onUnlockFolderFromPrivate,
                     onUnlockVideoFromPrivate = onUnlockVideoFromPrivate,
+                    onUnlockAudioFromPrivate = onUnlockAudioFromPrivate,
                     onPlayMedia = onPlayMedia,
-                    onRename = { renameTarget = it },
-                    onDelete = { entry -> deleteConfirmTarget = entry },
+                    onRename = { entry -> runOrPromptAllFilesAccess { renameTarget = entry } },
+                    onDelete = { entry ->
+                        runOrPromptAllFilesAccess {
+                            pendingBatchDeleteEntries = listOf(entry)
+                            showBatchDeleteDialog = true
+                        }
+                    },
                     onHide = onHideRequested,
                     onShowInfo = { infoTarget = it }
                 )
@@ -780,7 +1156,9 @@ fun HomeScreen(
                         modifier = Modifier.fillMaxSize()
                     )
                 } else {
-                    if (showSearchField || uiState.searchQuery.isNotEmpty()) {
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = showSearchField || uiState.searchQuery.isNotEmpty()
+                    ) {
                         SearchBarField(
                             query = uiState.searchQuery,
                             onQueryChange = onSearchQueryChanged,
@@ -788,31 +1166,32 @@ fun HomeScreen(
                         )
                     }
 
-                    if (uiState.activeFolder == null) {
-                        UnderlineLibraryTabBar(
-                            selectedTab = uiState.selectedTab,
-                            videoCount = uiState.videos.size,
-                            folderCount = uiState.folders.size,
-                            audioCount = uiState.audios.size,
-                            onTabSelected = onTabSelected
-                        )
-                    }
-
                     when {
                         uiState.activeFolder != null -> {
                             FolderDetailList(
                                 folder = uiState.activeFolder,
+                                isSelectionMode = isSelectionMode,
+                                selectedIds = activeSelectedIds,
+                                onToggleSelection = toggleSelection,
+                                onEnsureSelected = ensureSelected,
                                 onMediaClick = { entry ->
                                     PlaybackMedia.fromFolder(uiState.activeFolder, entry.id)
                                         ?.let(onPlayMedia)
                                 },
-                                onRename = { renameTarget = it },
+                                onRename = { entry -> runOrPromptAllFilesAccess { renameTarget = entry } },
                                 onDelete = { entry ->
-                                    handleDeleteTrigger(
-                                        entry = entry,
-                                        onRequireInAppConfirm = { deleteConfirmTarget = it },
-                                        onDirectDelete = onDeleteConfirmed
-                                    )
+                                    runOrPromptAllFilesAccess {
+                                        if (MediaPermissionHelper.hasAllFilesAccess(context)) {
+                                            pendingBatchDeleteEntries = listOf(entry)
+                                            showBatchDeleteDialog = true
+                                        } else {
+                                            handleDeleteTrigger(
+                                                entry = entry,
+                                                onRequireInAppConfirm = { deleteConfirmTarget = it },
+                                                onDirectDelete = onDeleteConfirmed
+                                            )
+                                        }
+                                    }
                                 },
                                 onHide = onHideRequested,
                                 onShowInfo = { infoTarget = it },
@@ -821,7 +1200,47 @@ fun HomeScreen(
                         }
 
                     uiState.selectedTab == HomeTab.VIDEOS -> {
-                        if (uiState.videos.isEmpty()) {
+                        val isSeriesRoot = uiState.videoFilter == VideoFilterPreset.SERIES
+                        val activeSeries = uiState.activeSeries
+                        if (isSeriesRoot && activeSeries != null) {
+                            SeriesDetailView(
+                                series = activeSeries,
+                                watchedVideoUris = uiState.watchedVideoUris,
+                                videoProgressByUri = uiState.videoProgressByUri,
+                                isSelectionMode = isSelectionMode,
+                                selectedIds = activeSelectedIds,
+                                onBack = onBackFromSeries,
+                                onToggleSelection = toggleSelection,
+                                onEnsureSelected = ensureSelected,
+                                onPlayEpisode = { epVideo ->
+                                    PlaybackMedia.fromVideos(activeSeries.episodes.map { it.video }, epVideo.id)
+                                        ?.let(onPlayMedia)
+                                },
+                                onResumeNextEpisode = { nextVideo ->
+                                    PlaybackMedia.fromVideos(activeSeries.episodes.map { it.video }, nextVideo.id)
+                                        ?.let(onPlayMedia)
+                                },
+                                onRename = { entry -> runOrPromptAllFilesAccess { renameTarget = entry } },
+                                onDelete = { entry ->
+                                    runOrPromptAllFilesAccess {
+                                        if (MediaPermissionHelper.hasAllFilesAccess(context)) {
+                                            pendingBatchDeleteEntries = listOf(entry)
+                                            showBatchDeleteDialog = true
+                                        } else {
+                                            handleDeleteTrigger(
+                                                entry = entry,
+                                                onRequireInAppConfirm = { deleteConfirmTarget = it },
+                                                onDirectDelete = onDeleteConfirmed
+                                            )
+                                        }
+                                    }
+                                },
+                                onHide = onHideRequested,
+                                onShowInfo = { infoTarget = it },
+                                onMoveToPrivate = { entry -> requestLockMedia(entry) },
+                                onToggleWatched = onToggleWatchedVideo
+                            )
+                        } else if (uiState.videos.isEmpty() && uiState.videoFilter == VideoFilterPreset.ALL) {
                             EmptyLibraryView(
                                 icon = Icons.Rounded.VideoLibrary,
                                 title = if (uiState.searchQuery.isNotBlank()) "No matching videos" else "No videos found",
@@ -842,24 +1261,89 @@ fun HomeScreen(
                                 }
                             )
                         } else {
+                            val videosListState = rememberLazyListState()
+                            val haptic = LocalHapticFeedback.current
+                            val validVideoIds = remember(uiState.videos) { uiState.videos.mapTo(HashSet()) { it.id } }
                             LazyColumn(
-                                modifier = Modifier.fillMaxSize(),
-                                contentPadding = PaddingValues(16.dp),
-                                verticalArrangement = Arrangement.spacedBy(12.dp)
+                                state = videosListState,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .dragToSelectRows(
+                                        listState = videosListState,
+                                        haptic = haptic,
+                                        keyToSelectionId = { key ->
+                                            val k = key as? String
+                                            k?.takeIf { it in validVideoIds }
+                                        },
+                                        onEnsureSelected = ensureSelected
+                                    ),
+                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                if (uiState.continueWatching.isNotEmpty() && uiState.searchQuery.isBlank()) {
-                                    item(key = "continue_watching_strip") {
-                                        ContinueWatchingStrip(
-                                            items = uiState.continueWatching,
-                                            onItemClick = { cwItem ->
-                                                val media = PlaybackMedia.fromVideos(uiState.videos, cwItem.video.id)
-                                                    ?: PlaybackMedia.fromVideos(listOf(cwItem.video), cwItem.video.id)
-                                                media?.let(onPlayMedia)
+                                item(key = "video_filter_chips") {
+                                    LazyRow(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        items(VideoFilterPreset.entries.size, key = { VideoFilterPreset.entries[it].name }) { idx ->
+                                            val preset = VideoFilterPreset.entries[idx]
+                                            val selected = uiState.videoFilter == preset
+                                            Surface(
+                                                shape = RoundedCornerShape(14.dp),
+                                                color = if (selected) MaterialTheme.colorScheme.primary else Color(0xFF141821),
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(14.dp))
+                                                    .clickable { onVideoFilterSelected(preset) }
+                                            ) {
+                                                Text(
+                                                    text = preset.label,
+                                                    style = MaterialTheme.typography.labelMedium.copy(
+                                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                                    ),
+                                                    color = if (selected) Color.White else Color(0xFF98A1B3),
+                                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
+                                                )
                                             }
-                                        )
+                                        }
                                     }
                                 }
-                                if (uiState.viewMode == HomeViewMode.GRID) {
+                                if (isSeriesRoot) {
+                                    if (uiState.videoSeries.isEmpty()) {
+                                        item(key = "empty_series_list") {
+                                            EmptyLibraryView(
+                                                icon = Icons.Rounded.VideoLibrary,
+                                                title = "No series detected",
+                                                subtitle = "Place 2 or more episodes (e.g. S01E01, Ep 01, [01]) in your library to group them automatically.",
+                                                actionLabel = "Show All",
+                                                onAction = { onVideoFilterSelected(VideoFilterPreset.ALL) }
+                                            )
+                                        }
+                                    } else {
+                                        items(uiState.videoSeries, key = { "series_${it.seriesKey}" }) { series ->
+                                            SeriesGroupCard(
+                                                series = series,
+                                                onClick = { onSeriesClicked(series.seriesKey) }
+                                            )
+                                        }
+                                    }
+                                } else if (uiState.videos.isEmpty()) {
+                                    item(key = "empty_filtered_videos") {
+                                        EmptyLibraryView(
+                                            icon = Icons.Rounded.VideoLibrary,
+                                            title = when (uiState.videoFilter) {
+                                                VideoFilterPreset.CONTINUE -> "No videos in progress"
+                                                else -> "No ${uiState.videoFilter.label} videos"
+                                            },
+                                            subtitle = if (uiState.videoFilter == VideoFilterPreset.CONTINUE) {
+                                                "Videos between 1% and 89% progress appear here."
+                                            } else {
+                                                "Try another filter chip or All videos."
+                                            },
+                                            actionLabel = "Show All",
+                                            onAction = { onVideoFilterSelected(VideoFilterPreset.ALL) }
+                                        )
+                                    }
+                                } else if (uiState.viewMode == HomeViewMode.GRID) {
                                     val chunked = uiState.videos.chunked(2)
                                     items(chunked.size, key = { rowIdx -> "grid_${chunked[rowIdx].first().id}" }) { rowIdx ->
                                         val rowItems = chunked[rowIdx]
@@ -869,23 +1353,57 @@ fun HomeScreen(
                                         ) {
                                             rowItems.forEach { video ->
                                                 val entry = MediaEntry.Video(video)
+                                                val itemSelected = entry.id in activeSelectedIds
+                                                val uri = video.contentUri.toString()
+                                                val isWatched = uri in uiState.watchedVideoUris
+                                                val resumeEntry = uiState.videoProgressByUri[uri]
+                                                val effectiveDur = video.durationMs.takeIf { it > 0L } ?: (resumeEntry?.durationMs ?: 0L)
+                                                val inProgress = !isWatched &&
+                                                    resumeEntry != null &&
+                                                    resumeEntry.positionMs > 0L &&
+                                                    effectiveDur > 0L &&
+                                                    !UserPreferencesRepository.isResumeFinished(resumeEntry.positionMs, effectiveDur)
+                                                val progressFraction = if (inProgress) {
+                                                    (resumeEntry!!.positionMs.toFloat() / effectiveDur.toFloat()).coerceIn(0f, 1f)
+                                                } else 0f
+                                                val remainingLabel = if (inProgress) {
+                                                    "${formatRemainingTime((effectiveDur - resumeEntry!!.positionMs).coerceAtLeast(0L))} left"
+                                                } else null
                                                 VideoGridItemCard(
                                                     video = video,
+                                                    isWatched = isWatched,
+                                                    progressFraction = progressFraction,
+                                                    remainingLabel = remainingLabel,
+                                                    isSelectionMode = isSelectionMode,
+                                                    isSelected = itemSelected,
+                                                    onLongPress = { toggleSelection(entry.id) },
                                                     onClick = {
-                                                        PlaybackMedia.fromVideos(uiState.videos, video.id)
-                                                            ?.let(onPlayMedia)
+                                                        if (isSelectionMode) {
+                                                            toggleSelection(entry.id)
+                                                        } else {
+                                                            PlaybackMedia.fromVideos(uiState.videos, video.id)
+                                                                ?.let(onPlayMedia)
+                                                        }
                                                     },
-                                                    onRename = { renameTarget = entry },
+                                                    onRename = { runOrPromptAllFilesAccess { renameTarget = entry } },
                                                     onDelete = {
-                                                        handleDeleteTrigger(
-                                                            entry = entry,
-                                                            onRequireInAppConfirm = { deleteConfirmTarget = it },
-                                                            onDirectDelete = onDeleteConfirmed
-                                                        )
+                                                        runOrPromptAllFilesAccess {
+                                                            if (MediaPermissionHelper.hasAllFilesAccess(context)) {
+                                                                pendingBatchDeleteEntries = listOf(entry)
+                                                                showBatchDeleteDialog = true
+                                                            } else {
+                                                                handleDeleteTrigger(
+                                                                    entry = entry,
+                                                                    onRequireInAppConfirm = { deleteConfirmTarget = it },
+                                                                    onDirectDelete = onDeleteConfirmed
+                                                                )
+                                                            }
+                                                        }
                                                     },
                                                     onHide = { onHideRequested(entry) },
                                                     onShowInfo = { infoTarget = entry },
                                                     onMoveToPrivate = { requestLockMedia(entry) },
+                                                    onToggleWatched = { watched -> onToggleWatchedVideo(video, watched) },
                                                     modifier = Modifier.weight(1f)
                                                 )
                                             }
@@ -897,23 +1415,57 @@ fun HomeScreen(
                                 } else {
                                     items(uiState.videos, key = { it.id }) { video ->
                                         val entry = MediaEntry.Video(video)
+                                        val itemSelected = entry.id in activeSelectedIds
+                                        val uri = video.contentUri.toString()
+                                        val isWatched = uri in uiState.watchedVideoUris
+                                        val resumeEntry = uiState.videoProgressByUri[uri]
+                                        val effectiveDur = video.durationMs.takeIf { it > 0L } ?: (resumeEntry?.durationMs ?: 0L)
+                                        val inProgress = !isWatched &&
+                                            resumeEntry != null &&
+                                            resumeEntry.positionMs > 0L &&
+                                            effectiveDur > 0L &&
+                                            !UserPreferencesRepository.isResumeFinished(resumeEntry.positionMs, effectiveDur)
+                                        val progressFraction = if (inProgress) {
+                                            (resumeEntry!!.positionMs.toFloat() / effectiveDur.toFloat()).coerceIn(0f, 1f)
+                                        } else 0f
+                                        val remainingLabel = if (inProgress) {
+                                            "${formatRemainingTime((effectiveDur - resumeEntry!!.positionMs).coerceAtLeast(0L))} left"
+                                        } else null
                                         VideoItemCard(
                                             video = video,
+                                            isWatched = isWatched,
+                                            progressFraction = progressFraction,
+                                            remainingLabel = remainingLabel,
+                                            isSelectionMode = isSelectionMode,
+                                            isSelected = itemSelected,
+                                            onLongPress = { toggleSelection(entry.id) },
                                             onClick = {
-                                                PlaybackMedia.fromVideos(uiState.videos, video.id)
-                                                    ?.let(onPlayMedia)
+                                                if (isSelectionMode) {
+                                                    toggleSelection(entry.id)
+                                                } else {
+                                                    PlaybackMedia.fromVideos(uiState.videos, video.id)
+                                                        ?.let(onPlayMedia)
+                                                }
                                             },
-                                            onRename = { renameTarget = entry },
+                                            onRename = { runOrPromptAllFilesAccess { renameTarget = entry } },
                                             onDelete = {
-                                                handleDeleteTrigger(
-                                                    entry = entry,
-                                                    onRequireInAppConfirm = { deleteConfirmTarget = it },
-                                                    onDirectDelete = onDeleteConfirmed
-                                                )
+                                                runOrPromptAllFilesAccess {
+                                                    if (MediaPermissionHelper.hasAllFilesAccess(context)) {
+                                                        pendingBatchDeleteEntries = listOf(entry)
+                                                        showBatchDeleteDialog = true
+                                                    } else {
+                                                        handleDeleteTrigger(
+                                                            entry = entry,
+                                                            onRequireInAppConfirm = { deleteConfirmTarget = it },
+                                                            onDirectDelete = onDeleteConfirmed
+                                                        )
+                                                    }
+                                                }
                                             },
                                             onHide = { onHideRequested(entry) },
                                             onShowInfo = { infoTarget = entry },
-                                            onMoveToPrivate = { requestLockMedia(entry) }
+                                            onMoveToPrivate = { requestLockMedia(entry) },
+                                            onToggleWatched = { watched -> onToggleWatchedVideo(video, watched) }
                                         )
                                     }
                                 }
@@ -931,17 +1483,34 @@ fun HomeScreen(
                                 onAction = onPickSafFolder
                             )
                         } else {
+                            val foldersListState = rememberLazyListState()
+                            val haptic = LocalHapticFeedback.current
                             LazyColumn(
-                                modifier = Modifier.fillMaxSize(),
+                                state = foldersListState,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .dragToSelectRows(
+                                        listState = foldersListState,
+                                        haptic = haptic,
+                                        keyToSelectionId = { key -> (key as? String)?.let { "folder_$it" } },
+                                        onEnsureSelected = ensureSelected
+                                    ),
                                 contentPadding = PaddingValues(16.dp),
                                 verticalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
                                 items(uiState.folders, key = { it.folderKey }) { folder ->
+                                    val selKey = "folder_${folder.folderKey}"
+                                    val itemSelected = selKey in activeSelectedIds
                                     FolderGroupCard(
                                         folder = folder,
                                         isLocked = false,
+                                        isSelectionMode = isSelectionMode,
+                                        isSelected = itemSelected,
+                                        onLongPress = { toggleSelection(selKey) },
                                         onClick = {
-                                            if (!folder.isSafUnavailable) {
+                                            if (isSelectionMode) {
+                                                toggleSelection(selKey)
+                                            } else if (!folder.isSafUnavailable) {
                                                 onFolderClicked(folder.folderKey)
                                             }
                                         },
@@ -958,50 +1527,51 @@ fun HomeScreen(
                     }
 
                     uiState.selectedTab == HomeTab.AUDIO -> {
-                        if (!uiState.permissionStatus.canReadAudio && uiState.audios.isEmpty()) {
-                            EmptyLibraryView(
-                                icon = Icons.Rounded.AudioFile,
-                                title = "Audio access not granted",
-                                subtitle = "Grant audio permission or add a SAF folder to list local audio files.",
-                                actionLabel = "Grant Audio Access",
-                                onAction = onRequestMediaPermissions
-                            )
-                        } else if (uiState.audios.isEmpty()) {
-                            EmptyLibraryView(
-                                icon = Icons.Rounded.AudioFile,
-                                title = if (uiState.searchQuery.isNotBlank()) "No matching audio" else "No audio files found",
-                                subtitle = "Audio files from MediaStore or linked SAF folders will appear here.",
-                                actionLabel = "Add SAF Folder",
-                                onAction = onPickSafFolder
-                            )
-                        } else {
-                            LazyColumn(
-                                modifier = Modifier.fillMaxSize(),
-                                contentPadding = PaddingValues(16.dp),
-                                verticalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                items(uiState.audios, key = { it.id }) { audio ->
-                                    val entry = MediaEntry.Audio(audio)
-                                    AudioItemCard(
-                                        audio = audio,
-                                        onClick = {
-                                            PlaybackMedia.fromAudios(uiState.audios, audio.id)
-                                                ?.let(onPlayMedia)
-                                        },
-                                        onRename = { renameTarget = entry },
-                                        onDelete = {
-                                            handleDeleteTrigger(
-                                                entry = entry,
-                                                onRequireInAppConfirm = { deleteConfirmTarget = it },
-                                                onDirectDelete = onDeleteConfirmed
-                                            )
-                                        },
-                                        onHide = { onHideRequested(entry) },
-                                        onShowInfo = { infoTarget = entry }
-                                    )
+                        AudioLibraryTabContent(
+                            uiState = uiState,
+                            isSelectionMode = isSelectionMode,
+                            selectedIds = activeSelectedIds,
+                            onToggleSelection = toggleSelection,
+                            onEnsureSelected = ensureSelected,
+                            onAudioSubTabSelected = onAudioSubTabSelected,
+                            onAudioFolderClicked = onAudioFolderClicked,
+                            onBackFromAudioFolder = onBackFromAudioFolder,
+                            onPlaylistClicked = onPlaylistClicked,
+                            onBackFromPlaylist = onBackFromPlaylist,
+                            onPlayMedia = onPlayMedia,
+                            onPlayNext = onPlayAudioNext,
+                            onAddToQueue = onAddAudioToQueue,
+                            onAddToPlaylist = { entry ->
+                                pendingPlaylistEntries = listOf(entry)
+                                showAddToPlaylistSheet = true
+                            },
+                            onToggleFavorite = onToggleFavoriteAudio,
+                            onRename = { entry -> runOrPromptAllFilesAccess { renameTarget = entry } },
+                            onDelete = { entry ->
+                                runOrPromptAllFilesAccess {
+                                    if (MediaPermissionHelper.hasAllFilesAccess(context)) {
+                                        pendingBatchDeleteEntries = listOf(entry)
+                                        showBatchDeleteDialog = true
+                                    } else {
+                                        handleDeleteTrigger(
+                                            entry = entry,
+                                            onRequireInAppConfirm = { deleteConfirmTarget = it },
+                                            onDirectDelete = onDeleteConfirmed
+                                        )
+                                    }
                                 }
-                            }
-                        }
+                            },
+                            onHide = onHideRequested,
+                            onShowInfo = { infoTarget = it },
+                            onLockToPrivate = { entry -> requestLockMedia(entry) },
+                            onCreatePlaylist = onCreateEmptyPlaylist,
+                            onRenamePlaylist = onRenamePlaylist,
+                            onDeletePlaylist = onDeletePlaylist,
+                            onRemoveFromPlaylist = onRemoveTrackFromPlaylist,
+                            onMovePlaylistTrack = onMovePlaylistTrack,
+                            onRequestMediaPermissions = onRequestMediaPermissions,
+                            onPickSafFolder = onPickSafFolder
+                        )
                     }
                 }
             }
@@ -1022,27 +1592,29 @@ fun HomeScreen(
     }
 
     deleteConfirmTarget?.let { target ->
+        val sizeText = Formatter.formatFileSize(context, target.sizeBytes.coerceAtLeast(0L))
         AlertDialog(
             onDismissRequest = { deleteConfirmTarget = null },
             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-            title = { Text("Delete file?") },
+            title = { Text("Delete File Permanently?") },
             text = {
                 Text(
-                    "\"${target.displayName}\" will be permanently deleted from storage.",
+                    "\"${target.displayName}\" ($sizeText) will be permanently deleted from storage and cannot be undone.",
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             },
             confirmButton = {
-                TextButton(
+                Button(
                     onClick = {
                         deleteConfirmTarget = null
                         onDeleteConfirmed(target)
                     },
-                    colors = ButtonDefaults.textButtonColors(
-                        contentColor = MaterialTheme.colorScheme.error
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = Color.White
                     )
                 ) {
-                    Text("Delete")
+                    Text("Delete ($sizeText)")
                 }
             },
             dismissButton = {
@@ -1077,6 +1649,104 @@ fun HomeScreen(
         )
     }
 
+    if (showAllFilesPromptDialog) {
+        AllFilesAccessPromptDialog(
+            onGrantAllFilesAccess = {
+                onMarkAllFilesPromptShown()
+                showAllFilesPromptDialog = false
+                pendingAllFilesDeferredAction = null
+                runCatching {
+                    context.startActivity(MediaPermissionHelper.createAllFilesAccessIntent(context))
+                }
+            },
+            onContinueWithout = {
+                onMarkAllFilesPromptShown()
+                val deferred = pendingAllFilesDeferredAction
+                showAllFilesPromptDialog = false
+                pendingAllFilesDeferredAction = null
+                deferred?.invoke()
+            },
+            onDismiss = {
+                showAllFilesPromptDialog = false
+                pendingAllFilesDeferredAction = null
+            }
+        )
+    }
+
+    pendingFolderPickerMode?.let { mode ->
+        val isCopy = mode == "COPY"
+        FolderPickerBottomSheet(
+            title = if (isCopy) "Copy ${pendingFileOpEntries.size} Item(s) To..." else "Move ${pendingFileOpEntries.size} Item(s) To...",
+            deviceFolders = uiState.folders,
+            onDismiss = {
+                pendingFolderPickerMode = null
+                pendingFileOpEntries = emptyList()
+            },
+            onFolderChosen = { destDir ->
+                val targets = pendingFileOpEntries
+                pendingFolderPickerMode = null
+                pendingFileOpEntries = emptyList()
+                selectedIds = emptySet()
+                if (isCopy) {
+                    onBatchCopyEntries(targets, destDir)
+                } else {
+                    onBatchMoveEntries(targets, destDir)
+                }
+            }
+        )
+    }
+
+    if (showAddToPlaylistSheet) {
+        AddToPlaylistBottomSheet(
+            playlists = uiState.userSettings.playlists,
+            selectedCount = pendingPlaylistEntries.size,
+            onDismiss = {
+                showAddToPlaylistSheet = false
+                pendingPlaylistEntries = emptyList()
+            },
+            onCreatePlaylist = { name ->
+                val targets = pendingPlaylistEntries
+                showAddToPlaylistSheet = false
+                pendingPlaylistEntries = emptyList()
+                selectedIds = emptySet()
+                onCreatePlaylistAndAdd(name, targets)
+            },
+            onPickPlaylist = { playlist ->
+                val targets = pendingPlaylistEntries
+                showAddToPlaylistSheet = false
+                pendingPlaylistEntries = emptyList()
+                selectedIds = emptySet()
+                onAddToPlaylist(playlist.id, targets)
+            }
+        )
+    }
+
+    if (showBatchDeleteDialog) {
+        val totalSize = pendingBatchDeleteEntries.sumOf { it.sizeBytes.coerceAtLeast(0L) }
+        BatchDeleteConfirmDialog(
+            itemCount = pendingBatchDeleteEntries.size,
+            totalSizeBytes = totalSize,
+            onDismiss = {
+                showBatchDeleteDialog = false
+                pendingBatchDeleteEntries = emptyList()
+            },
+            onDeletePermanently = {
+                val targets = pendingBatchDeleteEntries
+                showBatchDeleteDialog = false
+                pendingBatchDeleteEntries = emptyList()
+                selectedIds = emptySet()
+                onDeleteEntriesPermanently(targets)
+            }
+        )
+    }
+
+    batchPropertiesEntries?.let { entries ->
+        BatchPropertiesBottomSheet(
+            entries = entries,
+            onDismiss = { batchPropertiesEntries = null }
+        )
+    }
+
     if (showAppSettingsSheet) {
         AppSettingsBottomSheet(
             uiState = uiState,
@@ -1084,6 +1754,7 @@ fun HomeScreen(
             onAutoPipOnExitToggled = onAutoPipOnExitToggled,
             onAutoResumeToggled = onAutoResumeToggled,
             onShowContinueWatchingToggled = onShowContinueWatchingToggled,
+            onShowVaultInBottomBarToggled = onShowVaultInBottomBarToggled,
             onWhereAreVaultFiles = {
                 onLoadVaultStorageSummary()
                 showAppSettingsSheet = false
@@ -1120,7 +1791,7 @@ fun HomeScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = summary?.vaultPath ?: "Android/media/com.ovsplay.app/.vault",
+                        text = summary?.vaultPath ?: "/storage/emulated/0/.OVSPlayVault",
                         style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
                         color = Color.White
                     )
@@ -1130,7 +1801,11 @@ fun HomeScreen(
                         color = MaterialTheme.colorScheme.primary
                     )
                     Text(
-                        text = "Files are stored with random UUID names and a .nomedia marker so Gallery and other apps cannot index them. Choose \"Keep app data\" if uninstalling so your .vault folder stays intact.",
+                        text = if (summary?.isSharedRootVault == true) {
+                            "Shared-root persistent vault (All Files Access ON): files use random UUID names and .nomedia and survive even a full uninstall."
+                        } else {
+                            "Fallback persistent vault: files use random UUID names and .nomedia. Grant All Files Access to relocate them to /storage/emulated/0/.OVSPlayVault/ for zero-wipe full uninstall survival."
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -1239,7 +1914,7 @@ fun HomeScreen(
             title = { Text("Move to Private Vault?") },
             text = {
                 Text(
-                    "Files in Private Vault are stored inside Android/media/com.ovsplay.app/.vault/ with random UUID names and .nomedia so Gallery cannot see them. Keep app data if uninstalling to retain your vault.",
+                    "Files in Private Vault are stored in /storage/emulated/0/.OVSPlayVault/ (or Android/media/com.ovsplay.app/.vault/) with random UUID names and .nomedia so Gallery and other apps cannot see them.",
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             },
@@ -1324,6 +1999,64 @@ fun HomeScreen(
             onPinConfirmed = { newPin, _ ->
                 onSavePrivatePin(newPin, "Private Folder PIN updated.")
                 showVaultChangePin = false
+            }
+        )
+    }
+
+    if (showVaultAutoLockDialog) {
+        val currentDelay = com.ovsplay.app.core.preferences.VaultAutoLockDelay
+            .fromDelayMs(uiState.userSettings.vaultAutoLockDelayMs)
+        AlertDialog(
+            onDismissRequest = { showVaultAutoLockDialog = false },
+            containerColor = Color(0xFF141418),
+            title = { Text("Vault Auto-Lock Delay", color = Color.White) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = "Choose how long Private Vault stays unlocked when leaving OVSPlay.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Color(0xFFA0A0A8)
+                    )
+                    Spacer(modifier = Modifier.height(8.dp))
+                    com.ovsplay.app.core.preferences.VaultAutoLockDelay.entries.forEach { option ->
+                        val selected = option == currentDelay
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(
+                                    if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+                                    else Color.Transparent
+                                )
+                                .clickable {
+                                    onVaultAutoLockDelayChanged(option.delayMs)
+                                    showVaultAutoLockDialog = false
+                                }
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = option.label,
+                                color = if (selected) MaterialTheme.colorScheme.primary else Color.White,
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                            if (selected) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Check,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showVaultAutoLockDialog = false }) {
+                    Text("Close")
+                }
             }
         )
     }
@@ -1446,13 +2179,49 @@ private fun HomeOverflowMenus(
     onOpenHiddenMedia: () -> Unit,
     onOpenPrivateFolder: () -> Unit,
     onOpenAppSettings: () -> Unit,
-    onOpenAbout: () -> Unit
+    onOpenAbout: () -> Unit,
+    onOpenUpdateRelease: () -> Unit
 ) {
+    val latestRelease = uiState.updateState.latestRelease
     DropdownMenu(
         expanded = showOverflowMenu,
         onDismissRequest = onDismissOverflow,
-        containerColor = Color(0xFF16161B)
+        containerColor = Color(0xFF0B0D12)
     ) {
+        if (uiState.isUpdateAvailable && latestRelease != null) {
+            DropdownMenuItem(
+                text = {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = "Update Available (v${latestRelease.versionName})",
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = MaterialTheme.colorScheme.primary
+                        ) {
+                            Text(
+                                text = "NEW",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = Color.Black,
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                },
+                leadingIcon = {
+                    Icon(
+                        imageVector = Icons.Rounded.SystemUpdate,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                },
+                onClick = onOpenUpdateRelease
+            )
+            HorizontalDivider(color = Color(0xFF1A202E))
+        }
         DropdownMenuItem(
             text = { Text("Add Folder") },
             leadingIcon = {
@@ -1623,57 +2392,74 @@ private fun PartialAccessPill(
 }
 
 @Composable
-private fun UnderlineLibraryTabBar(
+private fun HomeBottomNavigationBar(
     selectedTab: HomeTab,
-    videoCount: Int,
-    folderCount: Int,
-    audioCount: Int,
-    onTabSelected: (HomeTab) -> Unit
+    isVaultUnlocked: Boolean,
+    showVaultTab: Boolean,
+    onSelectTab: (HomeTab) -> Unit
 ) {
-    Column(modifier = Modifier.fillMaxWidth()) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            HomeTab.entries.forEach { tab ->
-                val isSelected = selectedTab == tab
-                val count = when (tab) {
-                    HomeTab.VIDEOS -> videoCount
-                    HomeTab.FOLDERS -> folderCount
-                    HomeTab.AUDIO -> audioCount
-                }
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .clickable { onTabSelected(tab) }
-                        .padding(top = 8.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    Text(
-                        text = "${tab.label} ($count)",
-                        style = MaterialTheme.typography.titleSmall.copy(
-                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
-                        ),
-                        color = if (isSelected) Color.White else Color(0xFF888892),
-                        maxLines = 1,
-                        softWrap = false,
-                        modifier = Modifier.padding(bottom = 10.dp)
-                    )
-                    Box(
+    val visibleTabs = remember(showVaultTab) {
+        if (showVaultTab) {
+            HomeTab.entries
+        } else {
+            listOf(HomeTab.VIDEOS, HomeTab.FOLDERS, HomeTab.AUDIO)
+        }
+    }
+    Surface(
+        color = Color(0xFF000000),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.navigationBarsPadding()) {
+            HorizontalDivider(color = Color(0xFF1C2230))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                visibleTabs.forEach { tab ->
+                    val selected = selectedTab == tab || (tab == HomeTab.VAULT && isVaultUnlocked)
+                    val icon = when (tab) {
+                        HomeTab.VIDEOS -> Icons.Rounded.VideoLibrary
+                        HomeTab.FOLDERS -> Icons.Rounded.Folder
+                        HomeTab.AUDIO -> Icons.Rounded.AudioFile
+                        HomeTab.VAULT -> Icons.Rounded.Lock
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f) else Color.Transparent,
                         modifier = Modifier
-                            .fillMaxWidth(0.56f)
-                            .height(2.5.dp)
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(
-                                if (isSelected) MaterialTheme.colorScheme.primary else Color.Transparent
+                            .weight(1f)
+                            .padding(horizontal = 4.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable { onSelectTab(tab) }
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier.padding(vertical = 6.dp)
+                        ) {
+                            Icon(
+                                imageVector = icon,
+                                contentDescription = tab.label,
+                                tint = if (selected) MaterialTheme.colorScheme.primary else Color(0xFF8892A6),
+                                modifier = Modifier.size(21.dp)
                             )
-                    )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = tab.label,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                ),
+                                color = if (selected) MaterialTheme.colorScheme.primary else Color(0xFF8892A6),
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
                 }
             }
         }
-        HorizontalDivider(color = Color(0xFF1A1A1E))
     }
 }
 
@@ -1781,107 +2567,6 @@ private fun SortDropdownMenu(
     }
 }
 
-@Composable
-private fun ContinueWatchingStrip(
-    items: List<ContinueWatchingItem>,
-    onItemClick: (ContinueWatchingItem) -> Unit
-) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(bottom = 4.dp)
-    ) {
-        Text(
-            text = "Continue Watching",
-            style = MaterialTheme.typography.titleMedium,
-            color = MaterialTheme.colorScheme.onBackground,
-            modifier = Modifier.padding(bottom = 10.dp)
-        )
-        LazyRow(
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            items(items, key = { "cw_${it.video.id}" }) { cwItem ->
-                ContinueWatchingCard(
-                    item = cwItem,
-                    onClick = { onItemClick(cwItem) }
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun ContinueWatchingCard(
-    item: ContinueWatchingItem,
-    onClick: () -> Unit
-) {
-    val context = LocalContext.current
-    Surface(
-        modifier = Modifier
-            .width(160.dp)
-            .height(96.dp)
-            .clip(RoundedCornerShape(16.dp))
-            .clickable(onClick = onClick),
-        shape = RoundedCornerShape(16.dp),
-        color = Color(0xFF121212)
-    ) {
-        Box(modifier = Modifier.fillMaxSize()) {
-            AsyncImage(
-                model = ImageRequest.Builder(context)
-                    .data(item.video.contentUri)
-                    .crossfade(true)
-                    .build(),
-                contentDescription = item.video.title,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize()
-            )
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(
-                        Brush.verticalGradient(
-                            colors = listOf(Color.Transparent, Color.Black.copy(alpha = 0.88f))
-                        )
-                    )
-            )
-            Box(
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(6.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(Color.Black.copy(alpha = 0.78f))
-                    .padding(horizontal = 6.dp, vertical = 2.dp)
-            ) {
-                Text(
-                    text = "${formatRemainingTime(item.remainingMs)} left",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = Color.White
-                )
-            }
-            Text(
-                text = item.video.title,
-                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                color = Color.White,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier
-                    .align(Alignment.BottomStart)
-                    .fillMaxWidth()
-                    .padding(start = 8.dp, end = 8.dp, bottom = 7.dp)
-            )
-            LinearProgressIndicator(
-                progress = { item.progressFraction },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(3.dp)
-                    .align(Alignment.BottomCenter),
-                color = MaterialTheme.colorScheme.primary,
-                trackColor = Color.White.copy(alpha = 0.20f)
-            )
-        }
-    }
-}
-
 private fun formatRemainingTime(remainingMs: Long): String {
     val totalMin = (remainingMs / 60_000L).coerceAtLeast(1L)
     val hours = totalMin / 60L
@@ -1895,6 +2580,7 @@ private fun FloatingMiniPlayerDock(
     engineState: PlaybackEngineState,
     onExpand: () -> Unit,
     onTogglePlayPause: () -> Unit,
+    onNext: () -> Unit,
     onClose: () -> Unit
 ) {
     val context = LocalContext.current
@@ -1934,11 +2620,13 @@ private fun FloatingMiniPlayerDock(
                         contentAlignment = Alignment.Center
                     ) {
                         if (media.isAudioOnly) {
-                            Icon(
-                                imageVector = Icons.Rounded.AudioFile,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(24.dp)
+                            AudioArtworkBox(
+                                uri = media.uri,
+                                directFilePath = media.directFilePath,
+                                contentDescription = media.title,
+                                modifier = Modifier.fillMaxSize(),
+                                cornerRadius = 10.dp,
+                                fallbackIconSize = 24.dp
                             )
                         } else {
                             AsyncImage(
@@ -1953,7 +2641,7 @@ private fun FloatingMiniPlayerDock(
                         }
                     }
 
-                    Spacer(modifier = Modifier.width(12.dp))
+                    Spacer(modifier = Modifier.width(10.dp))
 
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
@@ -1964,17 +2652,19 @@ private fun FloatingMiniPlayerDock(
                             modifier = Modifier.basicMarquee()
                         )
                         Spacer(modifier = Modifier.height(2.dp))
+                        val artistPrefix = media.artist?.takeIf { it.isNotBlank() }?.let { "$it • " } ?: ""
                         Text(
-                            text = "${formatDuration(engineState.positionMs)} / ${formatDuration(totalDuration)}",
+                            text = "$artistPrefix${formatDuration(engineState.positionMs)} / ${formatDuration(totalDuration)}",
                             style = MaterialTheme.typography.labelSmall,
                             color = Color(0xFFA0A0A0),
-                            maxLines = 1
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
 
                     IconButton(
                         onClick = onTogglePlayPause,
-                        modifier = Modifier.size(48.dp)
+                        modifier = Modifier.size(40.dp)
                     ) {
                         Icon(
                             imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
@@ -1983,9 +2673,22 @@ private fun FloatingMiniPlayerDock(
                         )
                     }
 
+                    if (media.queueList.size > 1) {
+                        IconButton(
+                            onClick = onNext,
+                            modifier = Modifier.size(40.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.SkipNext,
+                                contentDescription = "Next track",
+                                tint = Color.White
+                            )
+                        }
+                    }
+
                     IconButton(
                         onClick = onClose,
-                        modifier = Modifier.size(48.dp)
+                        modifier = Modifier.size(40.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Close,
@@ -2011,15 +2714,21 @@ private fun FloatingMiniPlayerDock(
 @Composable
 private fun PrivateVaultContent(
     uiState: HomeUiState,
+    isSelectionMode: Boolean = false,
+    selectedIds: Set<String> = emptySet(),
+    onToggleSelection: (String) -> Unit = {},
+    onEnsureSelected: (String) -> Unit = {},
     onPrivateFolderClicked: (String) -> Unit,
     onUnlockFolderFromPrivate: (String, String) -> Unit,
     onUnlockVideoFromPrivate: (VideoItem) -> Unit,
+    onUnlockAudioFromPrivate: (AudioItem) -> Unit = {},
     onPlayMedia: (PlaybackMedia) -> Unit,
     onRename: (MediaEntry) -> Unit,
     onDelete: (MediaEntry) -> Unit,
     onHide: (MediaEntry) -> Unit,
     onShowInfo: (MediaEntry) -> Unit
 ) {
+    val haptic = LocalHapticFeedback.current
     val activeVaultFolder = uiState.privateVaultFolder
     if (activeVaultFolder != null) {
         if (activeVaultFolder.videos.isEmpty() && activeVaultFolder.audios.isEmpty()) {
@@ -2034,8 +2743,20 @@ private fun PrivateVaultContent(
             )
             return
         }
+        val listState = rememberLazyListState()
+        val validIds = remember(activeVaultFolder) {
+            (activeVaultFolder.videos.map { it.id } + activeVaultFolder.audios.map { it.id }).toSet()
+        }
         LazyColumn(
-            modifier = Modifier.fillMaxSize(),
+            state = listState,
+            modifier = Modifier
+                .fillMaxSize()
+                .dragToSelectRows(
+                    listState = listState,
+                    haptic = haptic,
+                    keyToSelectionId = { key -> (key as? String)?.takeIf { it in validIds } },
+                    onEnsureSelected = onEnsureSelected
+                ),
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
@@ -2043,9 +2764,16 @@ private fun PrivateVaultContent(
                 val entry = MediaEntry.Video(video)
                 VideoItemCard(
                     video = video,
+                    isSelectionMode = isSelectionMode,
+                    isSelected = entry.id in selectedIds,
+                    onLongPress = { onToggleSelection(entry.id) },
                     onClick = {
-                        PlaybackMedia.fromFolder(activeVaultFolder, entry.id, isPrivate = true)
-                            ?.let(onPlayMedia)
+                        if (isSelectionMode) {
+                            onToggleSelection(entry.id)
+                        } else {
+                            PlaybackMedia.fromFolder(activeVaultFolder, entry.id, isPrivate = true)
+                                ?.let(onPlayMedia)
+                        }
                     },
                     onRename = { onRename(entry) },
                     onDelete = { onDelete(entry) },
@@ -2058,9 +2786,16 @@ private fun PrivateVaultContent(
                 val entry = MediaEntry.Audio(audio)
                 AudioItemCard(
                     audio = audio,
+                    isSelectionMode = isSelectionMode,
+                    isSelected = entry.id in selectedIds,
+                    onLongPress = { onToggleSelection(entry.id) },
                     onClick = {
-                        PlaybackMedia.fromFolder(activeVaultFolder, entry.id, isPrivate = true)
-                            ?.let(onPlayMedia)
+                        if (isSelectionMode) {
+                            onToggleSelection(entry.id)
+                        } else {
+                            PlaybackMedia.fromFolder(activeVaultFolder, entry.id, isPrivate = true)
+                                ?.let(onPlayMedia)
+                        }
                     },
                     onRename = { onRename(entry) },
                     onDelete = { onDelete(entry) },
@@ -2072,19 +2807,39 @@ private fun PrivateVaultContent(
         return
     }
 
-    if (uiState.lockedFoldersInVault.isEmpty() && uiState.lockedVideosInVault.isEmpty()) {
+    if (uiState.lockedFoldersInVault.isEmpty() &&
+        uiState.lockedVideosInVault.isEmpty() &&
+        uiState.lockedAudiosInVault.isEmpty()
+    ) {
         EmptyLibraryView(
             icon = Icons.Rounded.Lock,
             title = "Private Folder is empty",
-            subtitle = "Use \"Move to Private\" on any folder or video to hide it here.",
+            subtitle = "Use \"Move to Private\" on any folder or media file to hide it here.",
             actionLabel = null,
             onAction = {}
         )
         return
     }
 
+    val rootListState = rememberLazyListState()
     LazyColumn(
-        modifier = Modifier.fillMaxSize(),
+        state = rootListState,
+        modifier = Modifier
+            .fillMaxSize()
+            .dragToSelectRows(
+                listState = rootListState,
+                haptic = haptic,
+                keyToSelectionId = { key ->
+                    val k = key as? String ?: return@dragToSelectRows null
+                    when {
+                        k.startsWith("vault_folder_") -> "folder_${k.removePrefix("vault_folder_")}"
+                        k.startsWith("vault_video_") -> k.removePrefix("vault_video_")
+                        k.startsWith("vault_audio_") -> k.removePrefix("vault_audio_")
+                        else -> null
+                    }
+                },
+                onEnsureSelected = onEnsureSelected
+            ),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
@@ -2097,10 +2852,20 @@ private fun PrivateVaultContent(
                 )
             }
             items(uiState.lockedFoldersInVault, key = { "vault_folder_${it.folderKey}" }) { folder ->
+                val selKey = "folder_${folder.folderKey}"
                 FolderGroupCard(
                     folder = folder,
                     isLocked = false,
-                    onClick = { onPrivateFolderClicked(folder.folderKey) },
+                    isSelectionMode = isSelectionMode,
+                    isSelected = selKey in selectedIds,
+                    onLongPress = { onToggleSelection(selKey) },
+                    onClick = {
+                        if (isSelectionMode) {
+                            onToggleSelection(selKey)
+                        } else {
+                            onPrivateFolderClicked(folder.folderKey)
+                        }
+                    },
                     onRemoveSaf = null,
                     onUnlockFromPrivate = {
                         onUnlockFolderFromPrivate(folder.folderKey, folder.name)
@@ -2124,9 +2889,16 @@ private fun PrivateVaultContent(
                 val entry = MediaEntry.Video(video)
                 VideoItemCard(
                     video = video,
+                    isSelectionMode = isSelectionMode,
+                    isSelected = entry.id in selectedIds,
+                    onLongPress = { onToggleSelection(entry.id) },
                     onClick = {
-                        PlaybackMedia.fromVideos(uiState.lockedVideosInVault, video.id, isPrivate = true)
-                            ?.let(onPlayMedia)
+                        if (isSelectionMode) {
+                            onToggleSelection(entry.id)
+                        } else {
+                            PlaybackMedia.fromVideos(uiState.lockedVideosInVault, video.id, isPrivate = true)
+                                ?.let(onPlayMedia)
+                        }
                     },
                     onRename = { onRename(entry) },
                     onDelete = { onDelete(entry) },
@@ -2136,30 +2908,87 @@ private fun PrivateVaultContent(
                 )
             }
         }
+
+        if (uiState.lockedAudiosInVault.isNotEmpty()) {
+            item(key = "vault_audios_header") {
+                Text(
+                    text = "Locked Audio (${uiState.lockedAudiosInVault.size})",
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(
+                        top = if (uiState.lockedFoldersInVault.isNotEmpty() || uiState.lockedVideosInVault.isNotEmpty()) 8.dp else 0.dp
+                    )
+                )
+            }
+            items(uiState.lockedAudiosInVault, key = { "vault_audio_${it.id}" }) { audio ->
+                val entry = MediaEntry.Audio(audio)
+                AudioLibraryCard(
+                    audio = audio,
+                    isSelectionMode = isSelectionMode,
+                    isSelected = entry.id in selectedIds,
+                    onLongPress = { onToggleSelection(entry.id) },
+                    onClick = {
+                        if (isSelectionMode) {
+                            onToggleSelection(entry.id)
+                        } else {
+                            PlaybackMedia.fromAudios(uiState.lockedAudiosInVault, audio.id, isPrivate = true)
+                                ?.let(onPlayMedia)
+                        }
+                    },
+                    onRename = { onRename(entry) },
+                    onDelete = { onDelete(entry) },
+                    onHide = { onHide(entry) },
+                    onShowInfo = { onShowInfo(entry) },
+                    onUnlockFromPrivate = { onUnlockAudioFromPrivate(audio) }
+                )
+            }
+        }
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun VideoItemCard(
+internal fun VideoItemCard(
     video: VideoItem,
+    displayTitleOverride: String? = null,
+    subtitleOverride: String? = null,
+    isWatched: Boolean = false,
+    progressFraction: Float = 0f,
+    remainingLabel: String? = null,
+    isSelectionMode: Boolean = false,
+    isSelected: Boolean = false,
+    onLongPress: (() -> Unit)? = null,
     onClick: () -> Unit,
     onRename: () -> Unit,
     onDelete: () -> Unit,
     onHide: () -> Unit,
     onShowInfo: () -> Unit,
     onMoveToPrivate: (() -> Unit)? = null,
-    onUnlockFromPrivate: (() -> Unit)? = null
+    onUnlockFromPrivate: (() -> Unit)? = null,
+    onToggleWatched: ((Boolean) -> Unit)? = null
 ) {
     val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
     var menuExpanded by remember { mutableStateOf(false) }
 
     Surface(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
-            .clickable(onClick = onClick),
-        color = Color(0xFF121212),
-        shape = RoundedCornerShape(16.dp)
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = {
+                    if (onLongPress != null) {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        onLongPress()
+                    }
+                }
+            ),
+        color = if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f) else Color(0xFF0B0D12),
+        border = if (isSelected) {
+            androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.7f))
+        } else null,
+        shape = RoundedCornerShape(14.dp)
     ) {
         Row(
             modifier = Modifier
@@ -2169,10 +2998,10 @@ private fun VideoItemCard(
         ) {
             Box(
                 modifier = Modifier
-                    .width(118.dp)
-                    .height(66.dp)
+                    .width(124.dp)
+                    .aspectRatio(16f / 9f)
                     .clip(RoundedCornerShape(12.dp))
-                    .background(Color(0xFF1A1A1E)),
+                    .background(Color(0xFF141821)),
                 contentAlignment = Alignment.Center
             ) {
                 AsyncImage(
@@ -2184,10 +3013,51 @@ private fun VideoItemCard(
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()
                 )
+                val badgeTag = formatVideoBadgePill(video)
+                if (badgeTag != null && !isSelectionMode) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(5.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(Color(0xCC0B0D12))
+                            .padding(horizontal = 5.dp, vertical = 2.dp)
+                    ) {
+                        Text(
+                            text = badgeTag,
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
+                if (isSelectionMode) {
+                    SelectionCheckBadge(
+                        isSelected = isSelected,
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(5.dp)
+                    )
+                } else if (isWatched) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .padding(5.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xCC0B0D12))
+                            .padding(2.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.CheckCircle,
+                            contentDescription = "Watched",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(15.dp)
+                        )
+                    }
+                }
                 Box(
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
-                        .padding(5.dp)
+                        .padding(start = 5.dp, end = 5.dp, bottom = if (progressFraction > 0f && !isWatched) 7.dp else 5.dp)
                         .clip(RoundedCornerShape(6.dp))
                         .background(Color.Black.copy(alpha = 0.80f))
                         .padding(horizontal = 6.dp, vertical = 2.dp)
@@ -2198,29 +3068,45 @@ private fun VideoItemCard(
                         color = Color.White
                     )
                 }
+                if (progressFraction > 0f && !isWatched) {
+                    LinearProgressIndicator(
+                        progress = { progressFraction.coerceIn(0f, 1f) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(3.dp)
+                            .align(Alignment.BottomCenter),
+                        color = MaterialTheme.colorScheme.primary,
+                        trackColor = Color.Black.copy(alpha = 0.60f)
+                    )
+                }
             }
 
             Spacer(modifier = Modifier.width(12.dp))
 
+            val cleanTitle = displayTitleOverride ?: VideoSeriesParser.formatCleanVideoTitle(video.title)
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = video.title,
+                    text = cleanTitle,
                     style = MaterialTheme.typography.titleMedium,
                     color = Color.White,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
-                Spacer(modifier = Modifier.height(6.dp))
+                Spacer(modifier = Modifier.height(5.dp))
 
                 val dateLabel = formatShortDate(video.dateModifiedSec)
                 val resTag = formatResolutionTag(video.width, video.height)
                 val sizeLabel = Formatter.formatShortFileSize(context, video.sizeBytes)
-                val metaText = listOfNotNull(dateLabel, resTag, sizeLabel).joinToString(" • ")
+                val metaText = subtitleOverride ?: listOfNotNull(remainingLabel, dateLabel, resTag, sizeLabel).joinToString(" • ")
 
                 Text(
                     text = metaText,
                     style = MaterialTheme.typography.labelSmall,
-                    color = Color(0xFFA0A0A0),
+                    color = if (remainingLabel != null && subtitleOverride == null) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        Color(0xFFA0A0A0)
+                    },
                     maxLines = 1,
                     softWrap = false,
                     overflow = TextOverflow.Ellipsis
@@ -2232,36 +3118,48 @@ private fun VideoItemCard(
                 }
             }
 
-            Box {
-                IconButton(
-                    onClick = { menuExpanded = true },
-                    modifier = Modifier.size(36.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.MoreVert,
-                        contentDescription = "Actions for ${video.displayName}",
-                        tint = Color(0xFFA0A0A0)
+            if (!isSelectionMode) {
+                Box {
+                    IconButton(
+                        onClick = { menuExpanded = true },
+                        modifier = Modifier.size(36.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.MoreVert,
+                            contentDescription = "Actions for ${video.displayName}",
+                            tint = Color(0xFFA0A0A0)
+                        )
+                    }
+                    ItemActionsMenu(
+                        expanded = menuExpanded,
+                        onDismiss = { menuExpanded = false },
+                        onRename = onRename,
+                        onDelete = onDelete,
+                        onHide = onHide,
+                        onShowInfo = onShowInfo,
+                        onMoveToPrivate = onMoveToPrivate,
+                        onUnlockFromPrivate = onUnlockFromPrivate,
+                        isWatched = isWatched,
+                        onToggleWatched = onToggleWatched
                     )
                 }
-                ItemActionsMenu(
-                    expanded = menuExpanded,
-                    onDismiss = { menuExpanded = false },
-                    onRename = onRename,
-                    onDelete = onDelete,
-                    onHide = onHide,
-                    onShowInfo = onShowInfo,
-                    onMoveToPrivate = onMoveToPrivate,
-                    onUnlockFromPrivate = onUnlockFromPrivate
-                )
             }
         }
     }
 }
 
+private fun formatVideoBadgePill(video: VideoItem): String? {
+    val res = formatResolutionTag(video.width, video.height) ?: return null
+    val nameLower = video.displayName.lowercase(Locale.US)
+    val isHdr = nameLower.contains("hdr") || nameLower.contains("10bit") || nameLower.contains("10-bit") || nameLower.contains("dovi")
+    return if (isHdr) "$res HDR" else res
+}
+
 private fun formatResolutionTag(width: Int, height: Int): String? {
+    if (width <= 0 && height <= 0) return null
+    if (width >= 3840 || height >= 2160) return "4K"
     val shortSide = minOf(width, height).takeIf { it > 0 } ?: return null
     return when {
-        shortSide >= 2160 -> "4K"
         shortSide >= 1440 -> "1440p"
         shortSide >= 1080 -> "1080p"
         shortSide >= 720 -> "720p"
@@ -2274,33 +3172,53 @@ private fun formatShortDate(epochSec: Long): String? {
     return runCatching { DateFormat.format("MMM d", Date(epochSec * 1000L)).toString() }.getOrNull()
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun VideoGridItemCard(
     video: VideoItem,
+    isWatched: Boolean = false,
+    progressFraction: Float = 0f,
+    remainingLabel: String? = null,
+    isSelectionMode: Boolean = false,
+    isSelected: Boolean = false,
+    onLongPress: (() -> Unit)? = null,
     onClick: () -> Unit,
     onRename: () -> Unit,
     onDelete: () -> Unit,
     onHide: () -> Unit,
     onShowInfo: () -> Unit,
     onMoveToPrivate: (() -> Unit)? = null,
+    onToggleWatched: ((Boolean) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
     var menuExpanded by remember { mutableStateOf(false) }
 
     Surface(
         modifier = modifier
             .clip(RoundedCornerShape(16.dp))
-            .clickable(onClick = onClick),
-        shape = RoundedCornerShape(16.dp),
-        color = Color(0xFF121212)
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = {
+                    if (onLongPress != null) {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        onLongPress()
+                    }
+                }
+            ),
+        shape = RoundedCornerShape(14.dp),
+        color = if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f) else Color(0xFF0B0D12),
+        border = if (isSelected) {
+            androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.7f))
+        } else null
     ) {
         Column {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .aspectRatio(16f / 9f)
-                    .background(Color(0xFF1A1A1E))
+                    .background(Color(0xFF141821))
             ) {
                 AsyncImage(
                     model = ImageRequest.Builder(context)
@@ -2311,10 +3229,51 @@ private fun VideoGridItemCard(
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()
                 )
+                val badgeTag = formatVideoBadgePill(video)
+                if (badgeTag != null && !isSelectionMode) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(6.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(Color(0xCC0B0D12))
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                    ) {
+                        Text(
+                            text = badgeTag,
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
+                if (isSelectionMode) {
+                    SelectionCheckBadge(
+                        isSelected = isSelected,
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(6.dp)
+                    )
+                } else if (isWatched) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .padding(6.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xCC0B0D12))
+                            .padding(2.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.CheckCircle,
+                            contentDescription = "Watched",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
                 Box(
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
-                        .padding(6.dp)
+                        .padding(start = 6.dp, end = 6.dp, bottom = if (progressFraction > 0f && !isWatched) 8.dp else 6.dp)
                         .clip(RoundedCornerShape(6.dp))
                         .background(Color.Black.copy(alpha = 0.80f))
                         .padding(horizontal = 6.dp, vertical = 2.dp)
@@ -2323,6 +3282,17 @@ private fun VideoGridItemCard(
                         text = formatDuration(video.durationMs),
                         style = MaterialTheme.typography.labelSmall,
                         color = Color.White
+                    )
+                }
+                if (progressFraction > 0f && !isWatched) {
+                    LinearProgressIndicator(
+                        progress = { progressFraction.coerceIn(0f, 1f) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(3.dp)
+                            .align(Alignment.BottomCenter),
+                        color = MaterialTheme.colorScheme.primary,
+                        trackColor = Color.Black.copy(alpha = 0.60f)
                     )
                 }
             }
@@ -2334,7 +3304,7 @@ private fun VideoGridItemCard(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = video.title,
+                        text = VideoSeriesParser.formatCleanVideoTitle(video.title),
                         style = MaterialTheme.typography.titleSmall,
                         color = Color.White,
                         maxLines = 2,
@@ -2344,35 +3314,39 @@ private fun VideoGridItemCard(
                     val resTag = formatResolutionTag(video.width, video.height)
                     val sizeLabel = Formatter.formatShortFileSize(context, video.sizeBytes)
                     Text(
-                        text = listOfNotNull(resTag, sizeLabel).joinToString(" · "),
+                        text = listOfNotNull(remainingLabel, resTag, sizeLabel).joinToString(" · "),
                         style = MaterialTheme.typography.labelSmall,
-                        color = Color(0xFFA0A0A0),
+                        color = if (remainingLabel != null) MaterialTheme.colorScheme.primary else Color(0xFFA0A0A0),
                         maxLines = 1,
                         softWrap = false,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
-                Box {
-                    IconButton(
-                        onClick = { menuExpanded = true },
-                        modifier = Modifier.size(32.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.MoreVert,
-                            contentDescription = "Actions",
-                            tint = Color(0xFFA0A0A0),
-                            modifier = Modifier.size(18.dp)
+                if (!isSelectionMode) {
+                    Box {
+                        IconButton(
+                            onClick = { menuExpanded = true },
+                            modifier = Modifier.size(32.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.MoreVert,
+                                contentDescription = "Actions",
+                                tint = Color(0xFFA0A0A0),
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        ItemActionsMenu(
+                            expanded = menuExpanded,
+                            onDismiss = { menuExpanded = false },
+                            onRename = onRename,
+                            onDelete = onDelete,
+                            onHide = onHide,
+                            onShowInfo = onShowInfo,
+                            onMoveToPrivate = onMoveToPrivate,
+                            isWatched = isWatched,
+                            onToggleWatched = onToggleWatched
                         )
                     }
-                    ItemActionsMenu(
-                        expanded = menuExpanded,
-                        onDismiss = { menuExpanded = false },
-                        onRename = onRename,
-                        onDelete = onDelete,
-                        onHide = onHide,
-                        onShowInfo = onShowInfo,
-                        onMoveToPrivate = onMoveToPrivate
-                    )
                 }
             }
         }
@@ -2387,6 +3361,7 @@ private fun AppSettingsBottomSheet(
     onAutoPipOnExitToggled: (Boolean) -> Unit,
     onAutoResumeToggled: (Boolean) -> Unit,
     onShowContinueWatchingToggled: (Boolean) -> Unit,
+    onShowVaultInBottomBarToggled: (Boolean) -> Unit,
     onWhereAreVaultFiles: () -> Unit,
     onRebuildVaultIndex: () -> Unit,
     onOpenAbout: () -> Unit,
@@ -2428,14 +3403,6 @@ private fun AppSettingsBottomSheet(
                 Text("Resume playback automatically", color = Color.White, modifier = Modifier.weight(1f))
                 Switch(checked = uiState.resumePlaybackAutomatically, onCheckedChange = onAutoResumeToggled)
             }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text("Show Continue Watching", color = Color.White, modifier = Modifier.weight(1f))
-                Switch(checked = uiState.showContinueWatching, onCheckedChange = onShowContinueWatchingToggled)
-            }
 
             HorizontalDivider(color = Color(0xFF242424))
             Text(
@@ -2443,6 +3410,14 @@ private fun AppSettingsBottomSheet(
                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
                 color = MaterialTheme.colorScheme.primary
             )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Show Vault tab in bottom bar", color = Color.White, modifier = Modifier.weight(1f))
+                Switch(checked = uiState.showVaultInBottomBar, onCheckedChange = onShowVaultInBottomBarToggled)
+            }
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -2486,9 +3461,13 @@ private fun AppSettingsBottomSheet(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun AudioItemCard(
     audio: AudioItem,
+    isSelectionMode: Boolean = false,
+    isSelected: Boolean = false,
+    onLongPress: (() -> Unit)? = null,
     onClick: () -> Unit,
     onRename: () -> Unit,
     onDelete: () -> Unit,
@@ -2496,14 +3475,26 @@ private fun AudioItemCard(
     onShowInfo: () -> Unit
 ) {
     val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
     var menuExpanded by remember { mutableStateOf(false) }
 
     Surface(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
-            .clickable(onClick = onClick),
-        color = Color(0xFF121212),
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = {
+                    if (onLongPress != null) {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        onLongPress()
+                    }
+                }
+            ),
+        color = if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f) else Color(0xFF121212),
+        border = if (isSelected) {
+            androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.7f))
+        } else null,
         shape = RoundedCornerShape(16.dp)
     ) {
         Row(
@@ -2524,6 +3515,14 @@ private fun AudioItemCard(
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.primary
                 )
+                if (isSelectionMode) {
+                    SelectionCheckBadge(
+                        isSelected = isSelected,
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(2.dp)
+                    )
+                }
             }
 
             Spacer(modifier = Modifier.width(12.dp))
@@ -2554,50 +3553,71 @@ private fun AudioItemCard(
                 }
             }
 
-            Box {
-                IconButton(onClick = { menuExpanded = true }) {
-                    Icon(
-                        imageVector = Icons.Rounded.MoreVert,
-                        contentDescription = "Actions for ${audio.displayName}",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+            if (!isSelectionMode) {
+                Box {
+                    IconButton(onClick = { menuExpanded = true }) {
+                        Icon(
+                            imageVector = Icons.Rounded.MoreVert,
+                            contentDescription = "Actions for ${audio.displayName}",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    ItemActionsMenu(
+                        expanded = menuExpanded,
+                        onDismiss = { menuExpanded = false },
+                        onRename = onRename,
+                        onDelete = onDelete,
+                        onHide = onHide,
+                        onShowInfo = onShowInfo
                     )
                 }
-                ItemActionsMenu(
-                    expanded = menuExpanded,
-                    onDismiss = { menuExpanded = false },
-                    onRename = onRename,
-                    onDelete = onDelete,
-                    onHide = onHide,
-                    onShowInfo = onShowInfo
-                )
             }
         }
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun FolderGroupCard(
     folder: FolderGroup,
     isLocked: Boolean = false,
+    isSelectionMode: Boolean = false,
+    isSelected: Boolean = false,
+    onLongPress: (() -> Unit)? = null,
     onClick: () -> Unit,
     onRemoveSaf: (() -> Unit)?,
     onLockToPrivate: (() -> Unit)? = null,
     onUnlockFromPrivate: (() -> Unit)? = null
 ) {
+    val haptic = LocalHapticFeedback.current
     var menuExpanded by remember { mutableStateOf(false) }
     Surface(
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(16.dp))
-            .clickable(enabled = !folder.isSafUnavailable, onClick = onClick),
-        color = Color(0xFF121212),
+            .combinedClickable(
+                enabled = !folder.isSafUnavailable || isSelectionMode,
+                onClick = onClick,
+                onLongClick = {
+                    if (onLongPress != null) {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        onLongPress()
+                    }
+                }
+            ),
+        color = if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f) else Color(0xFF121212),
         shape = RoundedCornerShape(16.dp),
-        border = if (folder.isSafUnavailable) {
-            androidx.compose.foundation.BorderStroke(
+        border = when {
+            isSelected -> androidx.compose.foundation.BorderStroke(
+                1.dp,
+                MaterialTheme.colorScheme.primary.copy(alpha = 0.7f)
+            )
+            folder.isSafUnavailable -> androidx.compose.foundation.BorderStroke(
                 1.dp,
                 MaterialTheme.colorScheme.error.copy(alpha = 0.5f)
             )
-        } else null
+            else -> null
+        }
     ) {
         Row(
             modifier = Modifier
@@ -2633,6 +3653,14 @@ private fun FolderGroupCard(
                         MaterialTheme.colorScheme.primary
                     }
                 )
+                if (isSelectionMode) {
+                    SelectionCheckBadge(
+                        isSelected = isSelected,
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(1.dp)
+                    )
+                }
             }
 
             Spacer(modifier = Modifier.width(12.dp))
@@ -2696,7 +3724,7 @@ private fun FolderGroupCard(
                 }
             }
 
-            if (onLockToPrivate != null || onUnlockFromPrivate != null || onRemoveSaf != null) {
+            if (!isSelectionMode && (onLockToPrivate != null || onUnlockFromPrivate != null || onRemoveSaf != null)) {
                 Box {
                     IconButton(
                         onClick = { menuExpanded = true },
@@ -2776,6 +3804,10 @@ private fun FolderGroupCard(
 @Composable
 private fun FolderDetailList(
     folder: FolderGroup,
+    isSelectionMode: Boolean = false,
+    selectedIds: Set<String> = emptySet(),
+    onToggleSelection: (String) -> Unit = {},
+    onEnsureSelected: (String) -> Unit = {},
     onMediaClick: (MediaEntry) -> Unit,
     onRename: (MediaEntry) -> Unit,
     onDelete: (MediaEntry) -> Unit,
@@ -2794,8 +3826,21 @@ private fun FolderDetailList(
         return
     }
 
+    val listState = rememberLazyListState()
+    val haptic = LocalHapticFeedback.current
+    val validIds = remember(folder) {
+        (folder.videos.map { it.id } + folder.audios.map { it.id }).toSet()
+    }
     LazyColumn(
-        modifier = Modifier.fillMaxSize(),
+        state = listState,
+        modifier = Modifier
+            .fillMaxSize()
+            .dragToSelectRows(
+                listState = listState,
+                haptic = haptic,
+                keyToSelectionId = { key -> (key as? String)?.takeIf { it in validIds } },
+                onEnsureSelected = onEnsureSelected
+            ),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
@@ -2803,7 +3848,12 @@ private fun FolderDetailList(
             val entry = MediaEntry.Video(video)
             VideoItemCard(
                 video = video,
-                onClick = { onMediaClick(entry) },
+                isSelectionMode = isSelectionMode,
+                isSelected = entry.id in selectedIds,
+                onLongPress = { onToggleSelection(entry.id) },
+                onClick = {
+                    if (isSelectionMode) onToggleSelection(entry.id) else onMediaClick(entry)
+                },
                 onRename = { onRename(entry) },
                 onDelete = { onDelete(entry) },
                 onHide = { onHide(entry) },
@@ -2815,7 +3865,12 @@ private fun FolderDetailList(
             val entry = MediaEntry.Audio(audio)
             AudioItemCard(
                 audio = audio,
-                onClick = { onMediaClick(entry) },
+                isSelectionMode = isSelectionMode,
+                isSelected = entry.id in selectedIds,
+                onLongPress = { onToggleSelection(entry.id) },
+                onClick = {
+                    if (isSelectionMode) onToggleSelection(entry.id) else onMediaClick(entry)
+                },
                 onRename = { onRename(entry) },
                 onDelete = { onDelete(entry) },
                 onHide = { onHide(entry) },
@@ -2862,9 +3917,27 @@ private fun ItemActionsMenu(
     onHide: () -> Unit,
     onShowInfo: () -> Unit,
     onMoveToPrivate: (() -> Unit)? = null,
-    onUnlockFromPrivate: (() -> Unit)? = null
+    onUnlockFromPrivate: (() -> Unit)? = null,
+    isWatched: Boolean = false,
+    onToggleWatched: ((Boolean) -> Unit)? = null
 ) {
     DropdownMenu(expanded = expanded, onDismissRequest = onDismiss) {
+        onToggleWatched?.let { toggle ->
+            DropdownMenuItem(
+                text = { Text(if (isWatched) "Mark as unwatched" else "Mark as watched") },
+                leadingIcon = {
+                    Icon(
+                        Icons.Rounded.CheckCircle,
+                        contentDescription = null,
+                        tint = if (isWatched) Color(0xFF98A1B3) else MaterialTheme.colorScheme.primary
+                    )
+                },
+                onClick = {
+                    onDismiss()
+                    toggle(!isWatched)
+                }
+            )
+        }
         onMoveToPrivate?.let { moveAction ->
             DropdownMenuItem(
                 text = { Text("Move to Private") },
@@ -2897,31 +3970,31 @@ private fun ItemActionsMenu(
                 }
             )
         }
+        DropdownMenuItem(
+            text = { Text("Rename") },
+            leadingIcon = {
+                Icon(Icons.Rounded.DriveFileRenameOutline, contentDescription = null)
+            },
+            onClick = {
+                onDismiss()
+                onRename()
+            }
+        )
+        DropdownMenuItem(
+            text = { Text("Delete", color = MaterialTheme.colorScheme.error) },
+            leadingIcon = {
+                Icon(
+                    Icons.Rounded.DeleteOutline,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.error
+                )
+            },
+            onClick = {
+                onDismiss()
+                onDelete()
+            }
+        )
         if (onUnlockFromPrivate == null) {
-            DropdownMenuItem(
-                text = { Text("Rename") },
-                leadingIcon = {
-                    Icon(Icons.Rounded.DriveFileRenameOutline, contentDescription = null)
-                },
-                onClick = {
-                    onDismiss()
-                    onRename()
-                }
-            )
-            DropdownMenuItem(
-                text = { Text("Delete", color = MaterialTheme.colorScheme.error) },
-                leadingIcon = {
-                    Icon(
-                        Icons.Rounded.DeleteOutline,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.error
-                    )
-                },
-                onClick = {
-                    onDismiss()
-                    onDelete()
-                }
-            )
             DropdownMenuItem(
                 text = { Text("Hide from app") },
                 leadingIcon = {
@@ -2932,28 +4005,17 @@ private fun ItemActionsMenu(
                     onHide()
                 }
             )
-            DropdownMenuItem(
-                text = { Text("File Info") },
-                leadingIcon = {
-                    Icon(Icons.Rounded.Info, contentDescription = null)
-                },
-                onClick = {
-                    onDismiss()
-                    onShowInfo()
-                }
-            )
-        } else {
-            DropdownMenuItem(
-                text = { Text("File Info") },
-                leadingIcon = {
-                    Icon(Icons.Rounded.Info, contentDescription = null)
-                },
-                onClick = {
-                    onDismiss()
-                    onShowInfo()
-                }
-            )
         }
+        DropdownMenuItem(
+            text = { Text("File Info") },
+            leadingIcon = {
+                Icon(Icons.Rounded.Info, contentDescription = null)
+            },
+            onClick = {
+                onDismiss()
+                onShowInfo()
+            }
+        )
     }
 }
 
