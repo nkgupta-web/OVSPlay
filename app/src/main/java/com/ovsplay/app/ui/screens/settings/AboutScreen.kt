@@ -509,7 +509,7 @@ fun AboutScreen(
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         listOf(
-                            "LibVLC 3.6",
+                            "Media3 + NextLib",
                             "Jetpack Compose",
                             "Material 3",
                             "Kotlin Flow",
@@ -757,19 +757,6 @@ fun AboutScreen(
                         )
                         Text(
                             text = "FFmpeg native libraries built under GNU LGPL v3.0+ (without --enable-gpl); NextLib Media3 extension wrapper published under GNU GPL v3.0",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = ABOUT_TEXT_MUTED
-                        )
-                    }
-                    HorizontalDivider(color = ABOUT_CARD_BORDER)
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(
-                            text = "LibVLC",
-                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                            color = Color.White
-                        )
-                        Text(
-                            text = "LibVLC — GNU LGPL v2.1+",
                             style = MaterialTheme.typography.bodySmall,
                             color = ABOUT_TEXT_MUTED
                         )

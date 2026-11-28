@@ -93,9 +93,6 @@ dependencies {
     implementation(libs.androidx.media3.extractor)
     implementation(libs.nextlib.media3ext)
 
-    // LibVLC Playback Engine (kept temporarily untouched)
-    implementation(libs.libvlc.all)
-
     testImplementation(libs.junit)
     androidTestImplementation(platform(libs.androidx.compose.bom))
     androidTestImplementation(libs.androidx.compose.ui.test.junit4)

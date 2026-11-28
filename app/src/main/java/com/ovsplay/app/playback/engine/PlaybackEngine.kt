@@ -12,7 +12,6 @@ import com.ovsplay.app.playback.model.AudioTrackInfo
 import com.ovsplay.app.playback.model.SubtitleTrackInfo
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
-import org.videolan.libvlc.util.VLCVideoLayout
 
 enum class PlaybackStatus {
     IDLE,
@@ -133,11 +132,6 @@ interface PlaybackEngine {
     fun captureFrameSnapshot(reason: String, allowThumbnailFallback: Boolean = false)
     fun clearFrozenFrameOverlay(reason: String)
     fun onPipTransition(enteringPip: Boolean)
-    fun registerVideoLayout(videoLayout: VLCVideoLayout) {}
-    fun unregisterVideoLayout(videoLayout: VLCVideoLayout) {}
-    fun onSurfaceAvailable(videoLayout: VLCVideoLayout, width: Int, height: Int) {}
-    fun onSurfaceSizeChanged(videoLayout: VLCVideoLayout, width: Int, height: Int, source: String) {}
-    fun onSurfaceDestroyed(videoLayout: VLCVideoLayout) {}
     fun registerSurfaceView(surfaceView: SurfaceView) {}
     fun unregisterSurfaceView(surfaceView: SurfaceView) {}
     fun onSurfaceViewCreated(surfaceView: SurfaceView, width: Int, height: Int) {}
@@ -145,8 +139,6 @@ interface PlaybackEngine {
     fun onSurfaceViewDestroyed(surfaceView: SurfaceView) {}
     fun onTextureFrameRendered()
     fun syncSurfaceSizeAndAspect(reason: String)
-    fun attachVideoLayout(videoLayout: VLCVideoLayout) {}
-    fun detachVideoLayout(videoLayout: VLCVideoLayout) {}
     fun onBackgrounded(keepAudioInBackground: Boolean = false)
     suspend fun onForegroundResume(isKeyguardLocked: Boolean = false): Boolean
     fun onKeyguardUnlocked()
