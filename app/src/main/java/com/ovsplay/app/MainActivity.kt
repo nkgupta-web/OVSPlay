@@ -421,12 +421,11 @@ class MainActivity : FragmentActivity() {
                                 onHideControls = playerViewModel::onHideControls,
                                 onOpenPanel = playerViewModel::onOpenPanel,
                                 onDismissPanel = playerViewModel::onDismissPanel,
-                                onRegisterVideoLayout = playerViewModel::onRegisterVideoLayout,
-                                onUnregisterVideoLayout = playerViewModel::onUnregisterVideoLayout,
-                                onSurfaceAvailable = playerViewModel::onSurfaceAvailable,
-                                onSurfaceSizeChanged = playerViewModel::onSurfaceSizeChanged,
-                                onSurfaceDestroyed = playerViewModel::onSurfaceDestroyed,
-                                onTextureFrameRendered = playerViewModel::onTextureFrameRendered,
+                                onRegisterSurfaceView = playerViewModel::onRegisterSurfaceView,
+                                onUnregisterSurfaceView = playerViewModel::onUnregisterSurfaceView,
+                                onSurfaceViewCreated = playerViewModel::onSurfaceViewCreated,
+                                onSurfaceViewChanged = playerViewModel::onSurfaceViewChanged,
+                                onSurfaceViewDestroyed = playerViewModel::onSurfaceViewDestroyed,
                                 onSyncSurfaceSizeAndAspect = playerViewModel::syncSurfaceSizeAndAspect,
                                 onMinimize = {
                                     playerViewModel.onMinimizePlayer()

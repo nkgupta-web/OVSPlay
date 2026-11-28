@@ -7,12 +7,13 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.os.Environment
 import android.provider.Settings
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 
 /**
- * Represents the effective local media access level across Android 8–16.
+ * Represents the effective local media access level across Android 8-16.
  */
 enum class MediaPermissionState {
     GRANTED_FULL,
@@ -22,33 +23,43 @@ enum class MediaPermissionState {
 
 /**
  * Granular snapshot of current media permissions so UI and scanner know
- * exactly which MediaStore scopes are readable without guessing.
+ * exactly which MediaStore scopes and file-system fallback paths are readable.
  */
 data class MediaPermissionStatus(
     val state: MediaPermissionState,
     val canReadVideos: Boolean,
     val canReadAudio: Boolean,
-    val isPartialVisualAccess: Boolean
+    val isPartialVisualAccess: Boolean,
+    val hasAllFilesAccess: Boolean = false
 )
 
 /**
  * Handles runtime media permission checks and permission arrays for Android 8 (API 26)
- * through Android 16+, including Android 14+ (API 34+) selected-media access.
+ * through Android 16+, including Android 14+ (API 34+) selected-media access and All files access.
  */
 object MediaPermissionHelper {
 
+    fun hasAllFilesAccess(context: Context): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            Environment.isExternalStorageManager()
+        } else {
+            isGranted(context, Manifest.permission.READ_EXTERNAL_STORAGE)
+        }
+    }
+
     fun getPermissionStatus(context: Context): MediaPermissionStatus {
+        val allFiles = hasAllFilesAccess(context)
         return when {
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE -> {
-                val hasFullVideo = isGranted(context, Manifest.permission.READ_MEDIA_VIDEO)
+                val hasFullVideo = isGranted(context, Manifest.permission.READ_MEDIA_VIDEO) || allFiles
                 val hasPartialVisual = isGranted(context, Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED)
-                val hasAudio = isGranted(context, Manifest.permission.READ_MEDIA_AUDIO)
+                val hasAudio = isGranted(context, Manifest.permission.READ_MEDIA_AUDIO) || allFiles
 
                 val canReadVideos = hasFullVideo || hasPartialVisual
                 val isPartialVisualOnly = !hasFullVideo && hasPartialVisual
 
                 val state = when {
-                    hasFullVideo && hasAudio -> MediaPermissionState.GRANTED_FULL
+                    allFiles || (hasFullVideo && hasAudio) -> MediaPermissionState.GRANTED_FULL
                     canReadVideos || hasAudio -> MediaPermissionState.GRANTED_PARTIAL
                     else -> MediaPermissionState.DENIED
                 }
@@ -57,16 +68,17 @@ object MediaPermissionHelper {
                     state = state,
                     canReadVideos = canReadVideos,
                     canReadAudio = hasAudio,
-                    isPartialVisualAccess = isPartialVisualOnly
+                    isPartialVisualAccess = isPartialVisualOnly,
+                    hasAllFilesAccess = allFiles
                 )
             }
 
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU -> {
-                val hasVideo = isGranted(context, Manifest.permission.READ_MEDIA_VIDEO)
-                val hasAudio = isGranted(context, Manifest.permission.READ_MEDIA_AUDIO)
+                val hasVideo = isGranted(context, Manifest.permission.READ_MEDIA_VIDEO) || allFiles
+                val hasAudio = isGranted(context, Manifest.permission.READ_MEDIA_AUDIO) || allFiles
 
                 val state = when {
-                    hasVideo && hasAudio -> MediaPermissionState.GRANTED_FULL
+                    allFiles || (hasVideo && hasAudio) -> MediaPermissionState.GRANTED_FULL
                     hasVideo || hasAudio -> MediaPermissionState.GRANTED_PARTIAL
                     else -> MediaPermissionState.DENIED
                 }
@@ -75,7 +87,19 @@ object MediaPermissionHelper {
                     state = state,
                     canReadVideos = hasVideo,
                     canReadAudio = hasAudio,
-                    isPartialVisualAccess = false
+                    isPartialVisualAccess = false,
+                    hasAllFilesAccess = allFiles
+                )
+            }
+
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.R -> {
+                val hasStorage = isGranted(context, Manifest.permission.READ_EXTERNAL_STORAGE) || allFiles
+                MediaPermissionStatus(
+                    state = if (hasStorage) MediaPermissionState.GRANTED_FULL else MediaPermissionState.DENIED,
+                    canReadVideos = hasStorage,
+                    canReadAudio = hasStorage,
+                    isPartialVisualAccess = false,
+                    hasAllFilesAccess = allFiles
                 )
             }
 
@@ -85,7 +109,8 @@ object MediaPermissionHelper {
                     state = if (hasStorage) MediaPermissionState.GRANTED_FULL else MediaPermissionState.DENIED,
                     canReadVideos = hasStorage,
                     canReadAudio = hasStorage,
-                    isPartialVisualAccess = false
+                    isPartialVisualAccess = false,
+                    hasAllFilesAccess = hasStorage
                 )
             }
         }
@@ -135,6 +160,17 @@ object MediaPermissionHelper {
         return Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
             data = Uri.fromParts("package", context.packageName, null)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+    }
+
+    fun createAllFilesAccessIntent(context: Context): Intent {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION).apply {
+                data = Uri.fromParts("package", context.packageName, null)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+        } else {
+            createAppSettingsIntent(context)
         }
     }
 

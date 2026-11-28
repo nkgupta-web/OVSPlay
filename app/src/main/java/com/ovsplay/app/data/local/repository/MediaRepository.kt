@@ -3,6 +3,7 @@ package com.ovsplay.app.data.local.repository
 import android.content.Context
 import android.database.ContentObserver
 import android.net.Uri
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.provider.MediaStore
@@ -57,7 +58,8 @@ data class MediaLibraryState(
 
 /**
  * Lifecycle-aware singleton repository coordinating incremental media scanning,
- * foreground-scoped ContentObservers (debounced at 400ms), and file operations.
+ * repository-scoped ContentObservers (notifyForDescendants=true, 800ms debounce),
+ * MediaStore.getGeneration() checks, and All-files fallback scanning.
  */
 class MediaRepository(
     private val context: Context,
@@ -78,6 +80,15 @@ class MediaRepository(
     @Volatile
     private var lastObservedPermissionStatus: MediaPermissionStatus? = null
 
+    @Volatile
+    private var lastScannedGeneration: Long? = null
+
+    @Volatile
+    private var lastScannedFolderSignature: Long = 0L
+
+    @Volatile
+    private var observerDirtyWhileAway: Boolean = false
+
     private var debounceJob: Job? = null
     private var latestRawScan: MediaScanResult? = null
     private var latestHiddenUris: Set<String> = emptySet()
@@ -96,11 +107,13 @@ class MediaRepository(
         }
 
         override fun onChange(selfChange: Boolean, uri: Uri?) {
+            observerDirtyWhileAway = true
             scheduleDebouncedRefresh()
         }
     }
 
     init {
+        registerMediaObservers()
         scope.launch(Dispatchers.IO) {
             loadCachedLibrarySnapshot()
         }
@@ -129,13 +142,45 @@ class MediaRepository(
         val currentPermission = MediaPermissionHelper.getPermissionStatus(context)
         val permissionChanged = lastObservedPermissionStatus != currentPermission
         lastObservedPermissionStatus = currentPermission
-        if (latestRawScan == null || permissionChanged) {
+
+        val currentGeneration = readExternalMediaStoreGeneration()
+        val generationChanged = currentGeneration != null && currentGeneration != lastScannedGeneration
+        val currentFolderSig = if (currentPermission.hasAllFilesAccess) {
+            scanner.computeQuickFolderSignature()
+        } else {
+            0L
+        }
+        val folderChanged = currentPermission.hasAllFilesAccess &&
+            currentFolderSig != lastScannedFolderSignature
+
+        val legacyRescanNeeded = Build.VERSION.SDK_INT < Build.VERSION_CODES.R &&
+            (System.currentTimeMillis() - (latestRawScan?.scannedAtMs ?: 0L)) > 5_000L
+
+        if (latestRawScan == null ||
+            permissionChanged ||
+            generationChanged ||
+            folderChanged ||
+            observerDirtyWhileAway ||
+            legacyRescanNeeded
+        ) {
             refreshLibrary()
         }
     }
 
     override fun onStop(owner: LifecycleOwner) {
+        // Keep repository-scoped ContentObservers alive across backgrounding so Chrome/downloads
+        // trigger the debounced rescan without missing events. Call release() on teardown.
+    }
+
+    fun release() {
         unregisterMediaObservers()
+    }
+
+    private fun readExternalMediaStoreGeneration(): Long? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
+        return runCatching {
+            MediaStore.getGeneration(context, MediaStore.VOLUME_EXTERNAL)
+        }.getOrNull()
     }
 
     private fun registerMediaObservers() {
@@ -203,6 +248,13 @@ class MediaRepository(
                     )
                 }
 
+                val scanGeneration = readExternalMediaStoreGeneration()
+                val scanFolderSig = if (permissionStatus.hasAllFilesAccess) {
+                    scanner.computeQuickFolderSignature()
+                } else {
+                    0L
+                }
+
                 val result = runCatching {
                     scanner.scan(
                         permissionStatus = permissionStatus,
@@ -212,6 +264,10 @@ class MediaRepository(
 
                 result.onSuccess { scanResult ->
                     latestRawScan = scanResult
+                    lastScannedGeneration = scanGeneration
+                    lastScannedFolderSignature = scanFolderSig
+                    lastObservedPermissionStatus = permissionStatus
+                    observerDirtyWhileAway = false
                     val built = buildLibraryState(
                         permissionStatus = permissionStatus,
                         scanResult = scanResult,
@@ -629,7 +685,7 @@ class MediaRepository(
     }
 
     companion object {
-        private const val OBSERVER_DEBOUNCE_MS = 400L
+        private const val OBSERVER_DEBOUNCE_MS = 800L
         private const val LIBRARY_CACHE_FILE_NAME = "media_library_cache.json"
         private const val MAX_CACHED_ITEMS = 600
     }

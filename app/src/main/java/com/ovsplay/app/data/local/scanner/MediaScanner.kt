@@ -7,6 +7,7 @@ import android.database.Cursor
 import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
+import android.os.Environment
 import android.provider.DocumentsContract
 import android.provider.MediaStore
 import com.ovsplay.app.core.permissions.MediaPermissionStatus
@@ -94,6 +95,23 @@ class MediaScanner(private val context: Context) {
 
         if (permissionStatus.canReadAudio) {
             scanMediaStoreAudios(resolver, seenAudioIds, scannedAudios)
+        }
+
+        val directPathsBeforeFallback = HashSet<String>(scannedVideos.size + scannedAudios.size).apply {
+            scannedVideos.forEach { it.directFilePath?.let { p -> add(normalizeCanonicalPath(p)) } }
+            scannedAudios.forEach { it.directFilePath?.let { p -> add(normalizeCanonicalPath(p)) } }
+        }
+        val mediaStoreOnlyDedupKeys = buildMediaStoreDedupKeys(scannedVideos, scannedAudios)
+
+        if (permissionStatus.hasAllFilesAccess) {
+            scanFallbackFolders(
+                mediaStoreDirectPaths = directPathsBeforeFallback,
+                mediaStoreDedupKeys = mediaStoreOnlyDedupKeys,
+                seenVideoIds = seenVideoIds,
+                seenAudioIds = seenAudioIds,
+                outVideos = scannedVideos,
+                outAudios = scannedAudios
+            )
         }
 
         val mediaStoreDedupKeys = buildMediaStoreDedupKeys(scannedVideos, scannedAudios)
@@ -550,9 +568,15 @@ class MediaScanner(private val context: Context) {
                             continue
                         }
 
-                        val isVideo = mimeType.startsWith("video/")
-                        val isAudio = mimeType.startsWith("audio/")
+                        val ext = displayName.substringAfterLast('.', "").lowercase()
+                        val isVideo = mimeType.startsWith("video/") || ext in VIDEO_EXTENSIONS
+                        val isAudio = !isVideo && (mimeType.startsWith("audio/") || ext in AUDIO_EXTENSIONS)
                         if (!isVideo && !isAudio) continue
+                        val resolvedMimeType = if (mimeType.startsWith("video/") || mimeType.startsWith("audio/")) {
+                            mimeType
+                        } else {
+                            guessMimeTypeFromExtension(ext) ?: mimeType
+                        }
 
                         val sizeBytes = cursor.getLongOrDefault(sizeCol, 0L).coerceAtLeast(0L)
                         if (isAlreadyIndexedInMediaStore(
@@ -611,7 +635,7 @@ class MediaScanner(private val context: Context) {
                                     fallbackTitle = meta.title
                                 ),
                                 displayName = displayName,
-                                mimeType = mimeType,
+                                mimeType = resolvedMimeType,
                                 durationMs = meta.durationMs,
                                 sizeBytes = sizeBytes,
                                 dateAddedSec = dateModifiedSec,
@@ -675,7 +699,7 @@ class MediaScanner(private val context: Context) {
                                 displayName = displayName,
                                 artist = meta.artist,
                                 album = meta.album,
-                                mimeType = mimeType,
+                                mimeType = resolvedMimeType,
                                 durationMs = meta.durationMs,
                                 sizeBytes = sizeBytes,
                                 dateAddedSec = dateModifiedSec,
@@ -1111,8 +1135,280 @@ class MediaScanner(private val context: Context) {
         return getInt(colIndex)
     }
 
+    fun computeQuickFolderSignature(): Long {
+        var sig = 17L
+        val dirs = standardFallbackDirectories()
+        for (dir in dirs) {
+            if (!dir.exists() || !dir.isDirectory) continue
+            sig = sig * 31L + dir.lastModified()
+            val count = runCatching { dir.listFiles()?.size ?: 0 }.getOrDefault(0)
+            sig = sig * 31L + count.toLong()
+        }
+        return sig
+    }
+
+    private fun standardFallbackDirectories(): List<File> {
+        val dirs = LinkedHashSet<File>()
+        val publicTypes = listOf(
+            Environment.DIRECTORY_DOWNLOADS,
+            Environment.DIRECTORY_MOVIES,
+            Environment.DIRECTORY_DCIM,
+            Environment.DIRECTORY_MUSIC,
+            Environment.DIRECTORY_PICTURES,
+            Environment.DIRECTORY_DOCUMENTS,
+            Environment.DIRECTORY_PODCASTS
+        )
+        for (type in publicTypes) {
+            @Suppress("DEPRECATION")
+            val dir = Environment.getExternalStoragePublicDirectory(type)
+            if (dir != null && dir.exists() && dir.isDirectory) {
+                dirs.add(runCatching { dir.canonicalFile }.getOrDefault(dir))
+            }
+        }
+        @Suppress("DEPRECATION")
+        val rootExt = Environment.getExternalStorageDirectory()
+        if (rootExt != null && rootExt.exists() && rootExt.isDirectory) {
+            rootExt.listFiles()?.forEach { child ->
+                val name = child.name
+                if (child.isDirectory &&
+                    !name.startsWith(".") &&
+                    !name.equals("Android", ignoreCase = true) &&
+                    !name.equals("LOST.DIR", ignoreCase = true)
+                ) {
+                    dirs.add(runCatching { child.canonicalFile }.getOrDefault(child))
+                }
+            }
+        }
+        return dirs.toList()
+    }
+
+    private suspend fun scanFallbackFolders(
+        mediaStoreDirectPaths: Set<String>,
+        mediaStoreDedupKeys: Set<CanonicalMediaKey>,
+        seenVideoIds: MutableSet<String>,
+        seenAudioIds: MutableSet<String>,
+        outVideos: MutableList<VideoItem>,
+        outAudios: MutableList<AudioItem>
+    ) {
+        val visitedDirs = HashSet<String>()
+        val queue = ArrayDeque<Pair<File, Int>>()
+        for (root in standardFallbackDirectories()) {
+            queue.add(root to 0)
+        }
+
+        while (queue.isNotEmpty()) {
+            val (dir, depth) = queue.removeFirst()
+            val canonicalDir = runCatching { dir.canonicalPath }.getOrElse { dir.absolutePath }
+            if (!visitedDirs.add(canonicalDir)) continue
+            val children = runCatching { dir.listFiles() }.getOrNull() ?: continue
+
+            for (file in children) {
+                val name = file.name
+                if (name.startsWith(".")) continue
+                if (file.isDirectory) {
+                    if (depth < MAX_FALLBACK_DEPTH &&
+                        !name.equals("Android", ignoreCase = true) &&
+                        !name.equals("LOST.DIR", ignoreCase = true)
+                    ) {
+                        queue.add(file to (depth + 1))
+                    }
+                    continue
+                }
+                if (!file.isFile || !file.canRead()) continue
+                val sizeBytes = file.length()
+                if (sizeBytes <= 0L) continue
+
+                val ext = name.substringAfterLast('.', "").lowercase()
+                val isVideo = ext in VIDEO_EXTENSIONS
+                val isAudio = !isVideo && ext in AUDIO_EXTENSIONS
+                if (!isVideo && !isAudio) continue
+
+                val canonicalPath = runCatching { file.canonicalPath }.getOrElse { file.absolutePath }
+                if (normalizeCanonicalPath(canonicalPath) in mediaStoreDirectPaths) continue
+
+                val dedupKey = CanonicalMediaKey(
+                    normalizedRelativePath = normalizeRelativePath(file.parent),
+                    normalizedDisplayName = name.trim().lowercase(),
+                    sizeBytes = sizeBytes
+                )
+                if (dedupKey in mediaStoreDedupKeys) continue
+
+                val fileUri = Uri.fromFile(file)
+                val modSec = (file.lastModified() / 1000L).coerceAtLeast(0L)
+                val folderName = file.parentFile?.name?.takeIf { it.isNotBlank() } ?: "Storage"
+                val relPath = normalizeRelativePath(file.parent)
+                val mimeType = guessMimeTypeFromExtension(ext)
+                val sourceInfo = MediaSourceInfo(
+                    origin = MediaOrigin.MEDIA_STORE,
+                    uriString = fileUri.toString(),
+                    authority = null,
+                    volumeName = "external_primary",
+                    relativePath = relPath.ifBlank { null },
+                    bucketDisplayName = folderName,
+                    safTreeUri = null,
+                    displayLocation = folderName
+                )
+
+                if (isVideo) {
+                    val id = "fs_video_$canonicalPath"
+                    seenVideoIds.add(id)
+                    val stamp = CacheStamp(id, modSec, sizeBytes)
+                    val cached = cacheMutex.withLock { videoCache[id] }
+                    if (cached != null && cached.stamp == stamp && cached.item.displayName == name) {
+                        outVideos.add(cached.item)
+                        continue
+                    }
+
+                    val meta = if (cached != null && cached.stamp == stamp) {
+                        SafMediaMetadata(cached.item.durationMs, cached.item.width, cached.item.height, cached.item.bitrate, cached.item.title, null, null)
+                    } else {
+                        extractFileMetadata(file)
+                    }
+
+                    val item = VideoItem(
+                        id = id,
+                        mediaStoreId = null,
+                        contentUri = fileUri,
+                        title = deriveTitleFromDisplayName(name, meta.title),
+                        displayName = name,
+                        mimeType = mimeType,
+                        durationMs = meta.durationMs,
+                        sizeBytes = sizeBytes,
+                        dateAddedSec = modSec,
+                        dateModifiedSec = modSec,
+                        width = meta.width,
+                        height = meta.height,
+                        bitrate = meta.bitrate,
+                        folderName = folderName,
+                        folderKey = "fs_folder_${relPath.ifBlank { folderName }}",
+                        directFilePath = canonicalPath,
+                        sourceInfo = sourceInfo,
+                        partialSha256 = if (cached?.stamp == stamp) cached.partialSha256 else null
+                    )
+                    cacheMutex.withLock {
+                        videoCache[id] = CachedVideoEntry(stamp, item, item.partialSha256)
+                    }
+                    outVideos.add(item)
+                } else {
+                    val id = "fs_audio_$canonicalPath"
+                    seenAudioIds.add(id)
+                    val stamp = CacheStamp(id, modSec, sizeBytes)
+                    val cached = cacheMutex.withLock { audioCache[id] }
+                    if (cached != null && cached.stamp == stamp && cached.item.displayName == name) {
+                        outAudios.add(cached.item)
+                        continue
+                    }
+
+                    val meta = if (cached != null && cached.stamp == stamp) {
+                        SafMediaMetadata(cached.item.durationMs, 0, 0, null, cached.item.title, cached.item.artist, cached.item.album)
+                    } else {
+                        extractFileMetadata(file)
+                    }
+
+                    val item = AudioItem(
+                        id = id,
+                        mediaStoreId = null,
+                        contentUri = fileUri,
+                        title = deriveTitleFromDisplayName(name, meta.title),
+                        displayName = name,
+                        artist = meta.artist,
+                        album = meta.album,
+                        mimeType = mimeType,
+                        durationMs = meta.durationMs,
+                        sizeBytes = sizeBytes,
+                        dateAddedSec = modSec,
+                        dateModifiedSec = modSec,
+                        folderName = folderName,
+                        folderKey = "fs_folder_${relPath.ifBlank { folderName }}",
+                        directFilePath = canonicalPath,
+                        sourceInfo = sourceInfo,
+                        partialSha256 = if (cached?.stamp == stamp) cached.partialSha256 else null
+                    )
+                    cacheMutex.withLock {
+                        audioCache[id] = CachedAudioEntry(stamp, item, item.partialSha256)
+                    }
+                    outAudios.add(item)
+                }
+            }
+        }
+    }
+
+    private fun extractFileMetadata(file: File): SafMediaMetadata {
+        val retriever = MediaMetadataRetriever()
+        return try {
+            retriever.setDataSource(file.absolutePath)
+            val durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                ?.toLongOrNull()?.coerceAtLeast(0L) ?: 0L
+            val width = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)
+                ?.toIntOrNull() ?: 0
+            val height = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)
+                ?.toIntOrNull() ?: 0
+            val bitrate = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_BITRATE)
+                ?.toLongOrNull()?.takeIf { it > 0L }
+            val title = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_TITLE)
+            val artist = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ARTIST)
+            val album = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_ALBUM)
+            SafMediaMetadata(durationMs, width, height, bitrate, title, artist, album)
+        } catch (_: Exception) {
+            SafMediaMetadata(0L, 0, 0, null, null, null, null)
+        } finally {
+            runCatching { retriever.release() }
+        }
+    }
+
+    private fun normalizeCanonicalPath(path: String): String {
+        return path.trim().replace('\\', '/').lowercase()
+    }
+
     companion object {
         private const val CHUNK_SIZE_BYTES = 64 * 1024
         private const val DURATION_TOLERANCE_MS = 500L
+        private const val MAX_FALLBACK_DEPTH = 5
+
+        val VIDEO_EXTENSIONS = setOf(
+            "mkv", "mp4", "avi", "webm", "mov", "flv", "wmv",
+            "ts", "m2ts", "mts", "vob", "mpg", "mpeg", "3gp", "3g2", "ogv", "m4v"
+        )
+
+        val AUDIO_EXTENSIONS = setOf(
+            "mp3", "m4a", "aac", "flac", "wav", "ogg", "opus",
+            "wma", "ac3", "eac3", "dts", "amr", "mka", "alac", "aiff", "aif", "m4b", "oga"
+        )
+
+        fun isSupportedVideoExtension(ext: String): Boolean = ext.lowercase() in VIDEO_EXTENSIONS
+
+        fun isSupportedAudioExtension(ext: String): Boolean = ext.lowercase() in AUDIO_EXTENSIONS
+
+        fun guessMimeTypeFromExtension(ext: String): String? {
+            return when (ext.lowercase()) {
+                "mkv" -> "video/x-matroska"
+                "mp4", "m4v" -> "video/mp4"
+                "avi" -> "video/x-msvideo"
+                "webm" -> "video/webm"
+                "mov" -> "video/quicktime"
+                "flv" -> "video/x-flv"
+                "wmv" -> "video/x-ms-wmv"
+                "ts", "m2ts", "mts" -> "video/mp2t"
+                "vob", "mpg", "mpeg" -> "video/mpeg"
+                "3gp", "3g2" -> "video/3gpp"
+                "ogv" -> "video/ogg"
+                "mp3" -> "audio/mpeg"
+                "m4a", "m4b" -> "audio/mp4"
+                "aac" -> "audio/aac"
+                "flac" -> "audio/flac"
+                "wav" -> "audio/wav"
+                "ogg", "oga" -> "audio/ogg"
+                "opus" -> "audio/opus"
+                "wma" -> "audio/x-ms-wma"
+                "ac3" -> "audio/ac3"
+                "eac3" -> "audio/eac3"
+                "dts" -> "audio/vnd.dts"
+                "amr" -> "audio/amr"
+                "mka" -> "audio/x-matroska"
+                "alac" -> "audio/alac"
+                "aiff", "aif" -> "audio/aiff"
+                else -> null
+            }
+        }
     }
 }

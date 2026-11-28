@@ -12,6 +12,7 @@ import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import android.view.SurfaceView
 import androidx.core.content.ContextCompat
 import com.ovsplay.app.core.preferences.ActivePlaybackSnapshot
 import com.ovsplay.app.core.preferences.AudioChannelMode
@@ -46,7 +47,6 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import org.videolan.libvlc.util.VLCVideoLayout
 
 enum class SleepTimerOption(val label: String, val durationMs: Long?) {
     OFF("Off", null),
@@ -588,18 +588,15 @@ class PlaybackRepository(
 
     fun onPipTransition(enteringPip: Boolean) = engine.onPipTransition(enteringPip)
 
-    fun registerVideoLayout(videoLayout: VLCVideoLayout) = engine.registerVideoLayout(videoLayout)
-    fun unregisterVideoLayout(videoLayout: VLCVideoLayout) = engine.unregisterVideoLayout(videoLayout)
-    fun onSurfaceAvailable(videoLayout: VLCVideoLayout, width: Int, height: Int) =
-        engine.onSurfaceAvailable(videoLayout, width, height)
-    fun onSurfaceSizeChanged(videoLayout: VLCVideoLayout, width: Int, height: Int, source: String) =
-        engine.onSurfaceSizeChanged(videoLayout, width, height, source)
-    fun onSurfaceDestroyed(videoLayout: VLCVideoLayout) = engine.onSurfaceDestroyed(videoLayout)
+    fun registerSurfaceView(surfaceView: SurfaceView) = engine.registerSurfaceView(surfaceView)
+    fun unregisterSurfaceView(surfaceView: SurfaceView) = engine.unregisterSurfaceView(surfaceView)
+    fun onSurfaceViewCreated(surfaceView: SurfaceView, width: Int, height: Int) =
+        engine.onSurfaceViewCreated(surfaceView, width, height)
+    fun onSurfaceViewChanged(surfaceView: SurfaceView, width: Int, height: Int, source: String) =
+        engine.onSurfaceViewChanged(surfaceView, width, height, source)
+    fun onSurfaceViewDestroyed(surfaceView: SurfaceView) = engine.onSurfaceViewDestroyed(surfaceView)
     fun onTextureFrameRendered() = engine.onTextureFrameRendered()
     fun syncSurfaceSizeAndAspect(reason: String) = engine.syncSurfaceSizeAndAspect(reason)
-
-    fun attachVideoLayout(videoLayout: VLCVideoLayout) = engine.attachVideoLayout(videoLayout)
-    fun detachVideoLayout(videoLayout: VLCVideoLayout) = engine.detachVideoLayout(videoLayout)
 
     fun onForegroundResume(isKeyguardLocked: Boolean = false) {
         scope.launch {

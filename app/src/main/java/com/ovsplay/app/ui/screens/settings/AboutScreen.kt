@@ -738,6 +738,32 @@ fun AboutScreen(
                     HorizontalDivider(color = ABOUT_CARD_BORDER)
                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(
+                            text = "AndroidX Media3",
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = Color.White
+                        )
+                        Text(
+                            text = "AndroidX Media3 (ExoPlayer & Extractors) — Apache License 2.0",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = ABOUT_TEXT_MUTED
+                        )
+                    }
+                    HorizontalDivider(color = ABOUT_CARD_BORDER)
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = "NextLib & FFmpeg",
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = Color.White
+                        )
+                        Text(
+                            text = "FFmpeg native libraries built under GNU LGPL v3.0+ (without --enable-gpl); NextLib Media3 extension wrapper published under GNU GPL v3.0",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = ABOUT_TEXT_MUTED
+                        )
+                    }
+                    HorizontalDivider(color = ABOUT_CARD_BORDER)
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
                             text = "LibVLC",
                             style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                             color = Color.White

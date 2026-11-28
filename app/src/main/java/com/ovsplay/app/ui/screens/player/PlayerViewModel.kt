@@ -3,6 +3,7 @@ package com.ovsplay.app.ui.screens.player
 import android.content.pm.ActivityInfo
 import android.graphics.Bitmap
 import android.net.Uri
+import android.view.SurfaceView
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -31,7 +32,6 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import org.videolan.libvlc.util.VLCVideoLayout
 
 sealed interface PlayerEvent {
     data class ShowMessage(val message: String) : PlayerEvent
@@ -237,24 +237,24 @@ class PlayerViewModel(
         }
     }
 
-    fun onRegisterVideoLayout(layout: VLCVideoLayout) {
-        playbackRepository.registerVideoLayout(layout)
+    fun onRegisterSurfaceView(surfaceView: SurfaceView) {
+        playbackRepository.registerSurfaceView(surfaceView)
     }
 
-    fun onUnregisterVideoLayout(layout: VLCVideoLayout) {
-        playbackRepository.unregisterVideoLayout(layout)
+    fun onUnregisterSurfaceView(surfaceView: SurfaceView) {
+        playbackRepository.unregisterSurfaceView(surfaceView)
     }
 
-    fun onSurfaceAvailable(layout: VLCVideoLayout, width: Int, height: Int) {
-        playbackRepository.onSurfaceAvailable(layout, width, height)
+    fun onSurfaceViewCreated(surfaceView: SurfaceView, width: Int, height: Int) {
+        playbackRepository.onSurfaceViewCreated(surfaceView, width, height)
     }
 
-    fun onSurfaceSizeChanged(layout: VLCVideoLayout, width: Int, height: Int, source: String) {
-        playbackRepository.onSurfaceSizeChanged(layout, width, height, source)
+    fun onSurfaceViewChanged(surfaceView: SurfaceView, width: Int, height: Int, source: String) {
+        playbackRepository.onSurfaceViewChanged(surfaceView, width, height, source)
     }
 
-    fun onSurfaceDestroyed(layout: VLCVideoLayout) {
-        playbackRepository.onSurfaceDestroyed(layout)
+    fun onSurfaceViewDestroyed(surfaceView: SurfaceView) {
+        playbackRepository.onSurfaceViewDestroyed(surfaceView)
     }
 
     fun onTextureFrameRendered() {
@@ -647,14 +647,6 @@ class PlayerViewModel(
 
     fun onDismissPanel() {
         viewControls.update { it.copy(activePanel = PlayerPanel.NONE) }
-    }
-
-    fun attachVideoLayout(layout: VLCVideoLayout) {
-        playbackRepository.attachVideoLayout(layout)
-    }
-
-    fun detachVideoLayout(layout: VLCVideoLayout) {
-        playbackRepository.detachVideoLayout(layout)
     }
 
     fun desiredAndroidScreenOrientation(): Int {

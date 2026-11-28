@@ -11,7 +11,7 @@ import com.ovsplay.app.core.security.AppLockManager
 import com.ovsplay.app.core.updater.GitHubUpdateManager
 import com.ovsplay.app.data.local.repository.MediaRepository
 import com.ovsplay.app.data.local.vault.PrivateVaultStorage
-import com.ovsplay.app.playback.engine.VlcPlaybackEngine
+import com.ovsplay.app.playback.engine.Media3PlaybackEngine
 import com.ovsplay.app.playback.repository.PlaybackRepository
 
 class OVSPlayApplication : Application(), ImageLoaderFactory {
@@ -66,11 +66,16 @@ class OVSPlayApplication : Application(), ImageLoaderFactory {
         )
         playbackRepository = PlaybackRepository(
             context = this,
-            engine = VlcPlaybackEngine(this),
+            engine = Media3PlaybackEngine(this),
             preferencesRepository = preferencesRepository
         )
         appLockManager = AppLockManager()
         updateManager = GitHubUpdateManager(this)
+    }
+
+    override fun onTerminate() {
+        mediaRepository.release()
+        super.onTerminate()
     }
 
     override fun newImageLoader(): ImageLoader {

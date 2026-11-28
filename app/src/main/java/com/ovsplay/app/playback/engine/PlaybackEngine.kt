@@ -2,6 +2,7 @@ package com.ovsplay.app.playback.engine
 
 import android.graphics.Bitmap
 import android.net.Uri
+import android.view.SurfaceView
 import com.ovsplay.app.core.preferences.PictureSettings
 import com.ovsplay.app.core.preferences.SoundSettings
 import com.ovsplay.app.core.preferences.SubtitleColorPreset
@@ -65,6 +66,8 @@ data class PlaybackEngineState(
     val isAudioOnlyMode: Boolean = false,
     val videoWidth: Int = 0,
     val videoHeight: Int = 0,
+    val videoPixelAspectRatio: Float = 1.0f,
+    val subtitleCues: List<String> = emptyList(),
     val containerFormat: String? = null,
     val videoCodec: String? = null,
     val videoProfile: String? = null,
@@ -130,15 +133,20 @@ interface PlaybackEngine {
     fun captureFrameSnapshot(reason: String, allowThumbnailFallback: Boolean = false)
     fun clearFrozenFrameOverlay(reason: String)
     fun onPipTransition(enteringPip: Boolean)
-    fun registerVideoLayout(videoLayout: VLCVideoLayout)
-    fun unregisterVideoLayout(videoLayout: VLCVideoLayout)
-    fun onSurfaceAvailable(videoLayout: VLCVideoLayout, width: Int, height: Int)
-    fun onSurfaceSizeChanged(videoLayout: VLCVideoLayout, width: Int, height: Int, source: String)
-    fun onSurfaceDestroyed(videoLayout: VLCVideoLayout)
+    fun registerVideoLayout(videoLayout: VLCVideoLayout) {}
+    fun unregisterVideoLayout(videoLayout: VLCVideoLayout) {}
+    fun onSurfaceAvailable(videoLayout: VLCVideoLayout, width: Int, height: Int) {}
+    fun onSurfaceSizeChanged(videoLayout: VLCVideoLayout, width: Int, height: Int, source: String) {}
+    fun onSurfaceDestroyed(videoLayout: VLCVideoLayout) {}
+    fun registerSurfaceView(surfaceView: SurfaceView) {}
+    fun unregisterSurfaceView(surfaceView: SurfaceView) {}
+    fun onSurfaceViewCreated(surfaceView: SurfaceView, width: Int, height: Int) {}
+    fun onSurfaceViewChanged(surfaceView: SurfaceView, width: Int, height: Int, source: String) {}
+    fun onSurfaceViewDestroyed(surfaceView: SurfaceView) {}
     fun onTextureFrameRendered()
     fun syncSurfaceSizeAndAspect(reason: String)
-    fun attachVideoLayout(videoLayout: VLCVideoLayout)
-    fun detachVideoLayout(videoLayout: VLCVideoLayout)
+    fun attachVideoLayout(videoLayout: VLCVideoLayout) {}
+    fun detachVideoLayout(videoLayout: VLCVideoLayout) {}
     fun onBackgrounded(keepAudioInBackground: Boolean = false)
     suspend fun onForegroundResume(isKeyguardLocked: Boolean = false): Boolean
     fun onKeyguardUnlocked()

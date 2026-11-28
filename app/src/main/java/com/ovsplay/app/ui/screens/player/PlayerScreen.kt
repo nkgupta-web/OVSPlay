@@ -10,11 +10,11 @@ import android.graphics.SurfaceTexture
 import android.media.AudioManager
 import android.provider.Settings
 import android.text.format.Formatter
+import android.view.Gravity
 import android.view.SurfaceHolder
 import android.view.SurfaceView
-import android.view.TextureView
-import android.view.ViewStub
 import android.view.WindowManager
+import android.widget.FrameLayout
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
@@ -127,8 +127,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
@@ -142,7 +144,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -165,7 +169,6 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.launch
-import org.videolan.libvlc.util.VLCVideoLayout
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -273,12 +276,11 @@ fun PlayerScreen(
     onHideControls: () -> Unit,
     onOpenPanel: (PlayerPanel) -> Unit,
     onDismissPanel: () -> Unit,
-    onRegisterVideoLayout: (VLCVideoLayout) -> Unit,
-    onUnregisterVideoLayout: (VLCVideoLayout) -> Unit,
-    onSurfaceAvailable: (VLCVideoLayout, Int, Int) -> Unit,
-    onSurfaceSizeChanged: (VLCVideoLayout, Int, Int, String) -> Unit,
-    onSurfaceDestroyed: (VLCVideoLayout) -> Unit,
-    onTextureFrameRendered: () -> Unit,
+    onRegisterSurfaceView: (SurfaceView) -> Unit,
+    onUnregisterSurfaceView: (SurfaceView) -> Unit,
+    onSurfaceViewCreated: (SurfaceView, Int, Int) -> Unit,
+    onSurfaceViewChanged: (SurfaceView, Int, Int, String) -> Unit,
+    onSurfaceViewDestroyed: (SurfaceView) -> Unit,
     onSyncSurfaceSizeAndAspect: (String) -> Unit,
     onMinimize: () -> Unit,
     onCloseSession: () -> Unit
@@ -418,11 +420,10 @@ fun PlayerScreen(
     val latestOnToggleControls by rememberUpdatedState(onToggleControls)
     val latestOnToggleLockOverlay by rememberUpdatedState(onToggleLockOverlay)
     val latestOnVolumeBoost by rememberUpdatedState(onSoftwareVolumeBoostChanged)
-    val latestOnRegisterVideoLayout by rememberUpdatedState(onRegisterVideoLayout)
-    val latestOnSurfaceAvailable by rememberUpdatedState(onSurfaceAvailable)
-    val latestOnSurfaceSizeChanged by rememberUpdatedState(onSurfaceSizeChanged)
-    val latestOnSurfaceDestroyed by rememberUpdatedState(onSurfaceDestroyed)
-    val latestOnTextureFrameRendered by rememberUpdatedState(onTextureFrameRendered)
+    val latestOnRegisterSurfaceView by rememberUpdatedState(onRegisterSurfaceView)
+    val latestOnSurfaceViewCreated by rememberUpdatedState(onSurfaceViewCreated)
+    val latestOnSurfaceViewChanged by rememberUpdatedState(onSurfaceViewChanged)
+    val latestOnSurfaceViewDestroyed by rememberUpdatedState(onSurfaceViewDestroyed)
     val latestOnSyncSurfaceSizeAndAspect by rememberUpdatedState(onSyncSurfaceSizeAndAspect)
 
     LaunchedEffect(isLandscape, isTheaterFullscreen, isInPip) {
@@ -457,120 +458,121 @@ fun PlayerScreen(
         }
 
         Box(
-            modifier = videoCanvasModifier.background(Color.Black)
+            modifier = videoCanvasModifier
+                .background(Color.Black)
+                .clipToBounds()
         ) {
             val shouldKeepScreenOn = engineState.status == PlaybackStatus.PLAYING && !isInPip
-            key(engineState.surfaceLayoutNonce, uiState.useTextureViewDebug) {
+            key(engineState.surfaceLayoutNonce) {
                 AndroidView(
                     modifier = Modifier.fillMaxSize(),
                     factory = { ctx ->
-                        val layout = VLCVideoLayout(ctx).apply {
+                        val container = FrameLayout(ctx).apply {
+                            clipChildren = true
+                            clipToPadding = true
                             keepScreenOn = shouldKeepScreenOn
                         }
-                        val res = ctx.resources
-                        val pkg = ctx.packageName
-                        val releaseActions = mutableListOf<() -> Unit>()
-
-                        if (uiState.useTextureViewDebug) {
-                            val stubId = res.getIdentifier("texture_stub", "id", pkg)
-                            val inflatedId = res.getIdentifier("texture_video", "id", pkg)
-                            val tv: TextureView? = (stubId.takeIf { it != 0 }?.let { layout.findViewById<ViewStub>(it)?.inflate() }
-                                ?: inflatedId.takeIf { it != 0 }?.let { layout.findViewById(it) }) as? TextureView
-                            tv?.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
-                                override fun onSurfaceTextureAvailable(
-                                    surface: SurfaceTexture,
-                                    width: Int,
-                                    height: Int
-                                ) {
-                                    latestOnSurfaceAvailable(
-                                        layout,
-                                        layout.width.takeIf { it > 0 } ?: width,
-                                        layout.height.takeIf { it > 0 } ?: height
-                                    )
-                                }
-
-                                override fun onSurfaceTextureSizeChanged(
-                                    surface: SurfaceTexture,
-                                    width: Int,
-                                    height: Int
-                                ) {
-                                    latestOnSurfaceSizeChanged(
-                                        layout,
-                                        layout.width.takeIf { it > 0 } ?: width,
-                                        layout.height.takeIf { it > 0 } ?: height,
-                                        "textureSize"
-                                    )
-                                }
-
-                                override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {
-                                    latestOnSurfaceDestroyed(layout)
-                                    return true
-                                }
-
-                                override fun onSurfaceTextureUpdated(surface: SurfaceTexture) {
-                                    latestOnTextureFrameRendered()
-                                }
+                        val sv = SurfaceView(ctx).apply {
+                            layoutParams = FrameLayout.LayoutParams(
+                                FrameLayout.LayoutParams.MATCH_PARENT,
+                                FrameLayout.LayoutParams.MATCH_PARENT,
+                                Gravity.CENTER
+                            )
+                        }
+                        val holderCallback = object : SurfaceHolder.Callback {
+                            override fun surfaceCreated(holder: SurfaceHolder) {
+                                latestOnSurfaceViewCreated(
+                                    sv,
+                                    sv.width.takeIf { it > 0 } ?: container.width,
+                                    sv.height.takeIf { it > 0 } ?: container.height
+                                )
                             }
-                        } else {
-                            val stubId = res.getIdentifier("surface_stub", "id", pkg)
-                            val inflatedId = res.getIdentifier("surface_video", "id", pkg)
-                            val sv: SurfaceView? = (stubId.takeIf { it != 0 }?.let { layout.findViewById<ViewStub>(it)?.inflate() }
-                                ?: inflatedId.takeIf { it != 0 }?.let { layout.findViewById(it) }) as? SurfaceView
-                            if (sv != null) {
-                                val holderCallback = object : SurfaceHolder.Callback {
-                                    override fun surfaceCreated(holder: SurfaceHolder) {
-                                        latestOnSurfaceAvailable(
-                                            layout,
-                                            layout.width.takeIf { it > 0 } ?: sv.width,
-                                            layout.height.takeIf { it > 0 } ?: sv.height
-                                        )
-                                    }
 
-                                    override fun surfaceChanged(
-                                        holder: SurfaceHolder,
-                                        format: Int,
-                                        width: Int,
-                                        height: Int
-                                    ) {
-                                        latestOnSurfaceSizeChanged(
-                                            layout,
-                                            layout.width.takeIf { it > 0 } ?: width,
-                                            layout.height.takeIf { it > 0 } ?: height,
-                                            "surfaceHolder"
-                                        )
-                                    }
+                            override fun surfaceChanged(
+                                holder: SurfaceHolder,
+                                format: Int,
+                                width: Int,
+                                height: Int
+                            ) {
+                                latestOnSurfaceViewChanged(sv, width, height, "surfaceHolder")
+                            }
 
-                                    override fun surfaceDestroyed(holder: SurfaceHolder) {
-                                        latestOnSurfaceDestroyed(layout)
-                                    }
-                                }
-                                sv.holder.addCallback(holderCallback)
-                                releaseActions += { sv.holder.removeCallback(holderCallback) }
+                            override fun surfaceDestroyed(holder: SurfaceHolder) {
+                                latestOnSurfaceViewDestroyed(sv)
                             }
                         }
+                        sv.holder.addCallback(holderCallback)
+                        container.addView(sv)
 
-                        layout.addOnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
+                        var currentVideoW = engineState.videoWidth
+                        var currentVideoH = engineState.videoHeight
+                        var currentPixelAspect = engineState.videoPixelAspectRatio
+                        var currentAspectMode = engineState.aspectRatioMode
+
+                        fun relayoutSurface(reason: String) {
+                            val cw = container.width
+                            val ch = container.height
+                            if (cw <= 0 || ch <= 0) return
+                            val (targetW, targetH) = computeSurfaceLayoutSize(
+                                containerW = cw,
+                                containerH = ch,
+                                videoW = currentVideoW,
+                                videoH = currentVideoH,
+                                pixelAspect = currentPixelAspect,
+                                aspectRatioMode = currentAspectMode
+                            )
+                            val lp = sv.layoutParams as? FrameLayout.LayoutParams
+                            if (lp == null || lp.width != targetW || lp.height != targetH || lp.gravity != Gravity.CENTER) {
+                                sv.layoutParams = FrameLayout.LayoutParams(targetW, targetH, Gravity.CENTER)
+                            }
+                            latestOnSurfaceViewChanged(sv, targetW, targetH, reason)
+                        }
+
+                        container.addOnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
                             val newW = right - left
                             val newH = bottom - top
                             if (newW > 0 && newH > 0 && (newW != oldRight - oldLeft || newH != oldBottom - oldTop)) {
-                                latestOnSurfaceSizeChanged(layout, newW, newH, "layoutChange")
+                                relayoutSurface("layoutChange")
                             }
                         }
-                        layout.tag = releaseActions
-                        latestOnRegisterVideoLayout(layout)
-                        layout
+                        container.tag = SurfaceContainerTag(
+                            surfaceView = sv,
+                            holderCallback = holderCallback,
+                            updateLayout = { vW, vH, sar, mode ->
+                                val changed = currentVideoW != vW || currentVideoH != vH ||
+                                    currentPixelAspect != sar || currentAspectMode != mode
+                                currentVideoW = vW
+                                currentVideoH = vH
+                                currentPixelAspect = sar
+                                currentAspectMode = mode
+                                if (changed) {
+                                    relayoutSurface("aspectOrVideoSize")
+                                }
+                            }
+                        )
+                        latestOnRegisterSurfaceView(sv)
+                        container
                     },
-                    update = { layout ->
-                        if (layout.keepScreenOn != shouldKeepScreenOn) {
-                            layout.keepScreenOn = shouldKeepScreenOn
+                    update = { container ->
+                        if (container.keepScreenOn != shouldKeepScreenOn) {
+                            container.keepScreenOn = shouldKeepScreenOn
                         }
+                        val tagged = container.tag as? SurfaceContainerTag
+                        tagged?.updateLayout?.invoke(
+                            engineState.videoWidth,
+                            engineState.videoHeight,
+                            engineState.videoPixelAspectRatio,
+                            engineState.aspectRatioMode
+                        )
                     },
-                    onRelease = { layout ->
-                        layout.keepScreenOn = false
-                        @Suppress("UNCHECKED_CAST")
-                        (layout.tag as? List<() -> Unit>)?.forEach { action -> runCatching { action() } }
-                        layout.tag = null
-                        onUnregisterVideoLayout(layout)
+                    onRelease = { container ->
+                        container.keepScreenOn = false
+                        val tagged = container.tag as? SurfaceContainerTag
+                        if (tagged != null) {
+                            runCatching { tagged.surfaceView.holder.removeCallback(tagged.holderCallback) }
+                            onUnregisterSurfaceView(tagged.surfaceView)
+                        }
+                        container.tag = null
                     }
                 )
             }
@@ -596,6 +598,26 @@ fun PlayerScreen(
                     contentDescription = null,
                     contentScale = ContentScale.Fit,
                     alpha = freezeAlpha,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+
+            if (uiState.subtitlesEnabled &&
+                engineState.selectedSubtitleTrackId != null &&
+                engineState.subtitleCues.isNotEmpty() &&
+                !uiState.isEffectiveAudioOnly
+            ) {
+                PlayerSubtitleOverlay(
+                    cues = engineState.subtitleCues,
+                    sizePreset = uiState.subtitleSize,
+                    colorPreset = uiState.subtitleColor,
+                    isInPip = isInPip,
+                    bottomPadding = when {
+                        isInPip -> 6.dp
+                        !isTheaterFullscreen -> 12.dp
+                        uiState.controlsVisible -> 86.dp
+                        else -> 20.dp
+                    },
                     modifier = Modifier.fillMaxSize()
                 )
             }
@@ -3074,6 +3096,103 @@ private fun formatSpeedLabel(speed: Float): String {
         String.format(Locale.US, "%.1fx", speed)
     } else {
         String.format(Locale.US, "%.2fx", speed)
+    }
+}
+
+private class SurfaceContainerTag(
+    val surfaceView: SurfaceView,
+    val holderCallback: SurfaceHolder.Callback,
+    val updateLayout: (Int, Int, Float, AspectRatioMode) -> Unit
+)
+
+private fun computeSurfaceLayoutSize(
+    containerW: Int,
+    containerH: Int,
+    videoW: Int,
+    videoH: Int,
+    pixelAspect: Float,
+    aspectRatioMode: AspectRatioMode
+): Pair<Int, Int> {
+    if (containerW <= 0 || containerH <= 0) return containerW to containerH
+    if (videoW <= 0 || videoH <= 0) return containerW to containerH
+    val sar = if (pixelAspect > 0.01f) pixelAspect else 1f
+    val displayAspect = (videoW.toFloat() * sar) / videoH.toFloat()
+    val containerAspect = containerW.toFloat() / containerH.toFloat()
+    return when (aspectRatioMode) {
+        AspectRatioMode.FIT -> {
+            if (displayAspect > containerAspect) {
+                containerW to (containerW / displayAspect).roundToInt().coerceAtLeast(1)
+            } else {
+                (containerH * displayAspect).roundToInt().coerceAtLeast(1) to containerH
+            }
+        }
+        AspectRatioMode.FILL -> {
+            if (displayAspect > containerAspect) {
+                (containerH * displayAspect).roundToInt().coerceAtLeast(1) to containerH
+            } else {
+                containerW to (containerW / displayAspect).roundToInt().coerceAtLeast(1)
+            }
+        }
+        AspectRatioMode.CROP -> {
+            val targetAspect = 16f / 9f
+            if (targetAspect > containerAspect) {
+                containerW to (containerW / targetAspect).roundToInt().coerceAtLeast(1)
+            } else {
+                (containerH * targetAspect).roundToInt().coerceAtLeast(1) to containerH
+            }
+        }
+        AspectRatioMode.STRETCH -> containerW to containerH
+        AspectRatioMode.ORIGINAL -> {
+            (videoW.toFloat() * sar).roundToInt().coerceAtLeast(1) to videoH
+        }
+    }
+}
+
+@Composable
+private fun PlayerSubtitleOverlay(
+    cues: List<String>,
+    sizePreset: SubtitleSizePreset,
+    colorPreset: SubtitleColorPreset,
+    isInPip: Boolean,
+    bottomPadding: Dp,
+    modifier: Modifier = Modifier
+) {
+    val fontSize = when (sizePreset) {
+        SubtitleSizePreset.SMALL -> if (isInPip) 10.sp else 14.sp
+        SubtitleSizePreset.NORMAL -> if (isInPip) 12.sp else 17.sp
+        SubtitleSizePreset.LARGE -> if (isInPip) 14.sp else 21.sp
+    }
+    val textColor = when (colorPreset) {
+        SubtitleColorPreset.WHITE -> Color.White
+        SubtitleColorPreset.YELLOW -> Color(0xFFFFEB3B)
+    }
+    Box(
+        modifier = modifier.padding(
+            start = if (isInPip) 8.dp else 24.dp,
+            end = if (isInPip) 8.dp else 24.dp,
+            bottom = bottomPadding
+        ),
+        contentAlignment = Alignment.BottomCenter
+    ) {
+        Surface(
+            color = Color.Black.copy(alpha = 0.62f),
+            shape = RoundedCornerShape(6.dp)
+        ) {
+            Text(
+                text = cues.joinToString("\n"),
+                color = textColor,
+                fontSize = fontSize,
+                fontWeight = FontWeight.Medium,
+                textAlign = TextAlign.Center,
+                style = MaterialTheme.typography.bodyLarge.copy(
+                    shadow = Shadow(
+                        color = Color.Black,
+                        blurRadius = 4f
+                    )
+                ),
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+            )
+        }
     }
 }
 

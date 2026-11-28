@@ -84,7 +84,16 @@ dependencies {
     implementation(libs.coil.video)
     implementation(libs.kotlinx.coroutines.android)
 
-    // LibVLC Playback Engine
+    // AndroidX Media3 + NextLib FFmpeg Renderers
+    implementation(libs.androidx.media3.exoplayer)
+    implementation(libs.androidx.media3.exoplayer.dash)
+    implementation(libs.androidx.media3.exoplayer.hls)
+    implementation(libs.androidx.media3.session)
+    implementation(libs.androidx.media3.common)
+    implementation(libs.androidx.media3.extractor)
+    implementation(libs.nextlib.media3ext)
+
+    // LibVLC Playback Engine (kept temporarily untouched)
     implementation(libs.libvlc.all)
 
     testImplementation(libs.junit)
