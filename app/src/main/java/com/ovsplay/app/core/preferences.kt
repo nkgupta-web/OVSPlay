@@ -177,7 +177,8 @@ data class UserSettings(
     val showRecentlyPlayed: Boolean = true,
     val showFoldersSection: Boolean = true,
     val safTreeUris: Set<String> = emptySet(),
-    val hiddenMediaUris: Set<String> = emptySet()
+    val hiddenMediaUris: Set<String> = emptySet(),
+    val forcedSoftwareDecoderUris: Set<String> = emptySet()
 )
 
 class UserPreferencesRepository(private val context: Context) {
@@ -225,6 +226,7 @@ class UserPreferencesRepository(private val context: Context) {
         val SHOW_FOLDERS = booleanPreferencesKey("show_folders")
         val SAF_TREE_URIS = stringSetPreferencesKey("saf_tree_uris")
         val HIDDEN_MEDIA_URIS = stringSetPreferencesKey("hidden_media_uris")
+        val FORCED_SW_DECODER_URIS = stringSetPreferencesKey("forced_sw_decoder_uris")
         val RESUME_POSITIONS_JSON = stringPreferencesKey("playback_resume_positions_json")
         val ACTIVE_PLAYBACK_SNAPSHOT_JSON = stringPreferencesKey("active_playback_snapshot_json")
     }
@@ -299,7 +301,8 @@ class UserPreferencesRepository(private val context: Context) {
             showRecentlyPlayed = prefs[Keys.SHOW_RECENTLY_PLAYED] ?: true,
             showFoldersSection = prefs[Keys.SHOW_FOLDERS] ?: true,
             safTreeUris = prefs[Keys.SAF_TREE_URIS]?.toSet() ?: emptySet(),
-            hiddenMediaUris = prefs[Keys.HIDDEN_MEDIA_URIS]?.toSet() ?: emptySet()
+            hiddenMediaUris = prefs[Keys.HIDDEN_MEDIA_URIS]?.toSet() ?: emptySet(),
+            forcedSoftwareDecoderUris = prefs[Keys.FORCED_SW_DECODER_URIS]?.toSet() ?: emptySet()
         )
     }
 
@@ -419,6 +422,17 @@ class UserPreferencesRepository(private val context: Context) {
 
     suspend fun unlockPlayerDebugOptions() {
         context.dataStore.edit { it[Keys.PLAYER_DEBUG_UNLOCKED] = true }
+    }
+
+    suspend fun setForceSoftwareDecoderForUri(uriString: String, enabled: Boolean) {
+        context.dataStore.edit { prefs ->
+            val current = prefs[Keys.FORCED_SW_DECODER_URIS].orEmpty()
+            prefs[Keys.FORCED_SW_DECODER_URIS] = if (enabled) {
+                current + uriString
+            } else {
+                current - uriString
+            }
+        }
     }
 
     suspend fun saveActivePlaybackSnapshot(snapshot: ActivePlaybackSnapshot?) {
@@ -585,10 +599,14 @@ class UserPreferencesRepository(private val context: Context) {
     suspend fun getResumePositionMs(uriString: String): Long {
         val prefs = context.dataStore.data.first()
         val raw = prefs[Keys.RESUME_POSITIONS_JSON] ?: return 0L
-        return parseResumeEntries(raw)
+        val entry = parseResumeEntries(raw)
             .firstOrNull { it.uriString == uriString }
-            ?.positionMs
-            ?: 0L
+            ?: return 0L
+        val dur = entry.durationMs
+        if (dur > 0L && (entry.positionMs >= dur - COMPLETION_THRESHOLD_MS || entry.positionMs * 100L >= dur * 95L)) {
+            return 0L
+        }
+        return entry.positionMs
     }
 
     suspend fun saveResumePosition(uriString: String, positionMs: Long, durationMs: Long) {
@@ -599,7 +617,7 @@ class UserPreferencesRepository(private val context: Context) {
 
             val isFinished = durationMs > 0L && (
                 positionMs >= durationMs - COMPLETION_THRESHOLD_MS ||
-                    (durationMs > 30_000L && positionMs.toFloat() / durationMs.toFloat() >= 0.98f)
+                    positionMs * 100L >= durationMs * 95L
                 )
 
             if (!isFinished && positionMs >= MIN_RESUME_SAVE_MS) {

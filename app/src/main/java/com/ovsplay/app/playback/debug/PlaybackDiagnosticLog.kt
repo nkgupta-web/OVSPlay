@@ -37,7 +37,16 @@ object PlaybackDiagnosticLog {
     fun dumpFormatted(
         surfaceMode: String,
         decoderMode: String,
-        activeMediaTitle: String?
+        perFileDecoderOverride: Boolean = false,
+        containerFormat: String? = null,
+        videoCodec: String? = null,
+        videoProfile: String? = null,
+        videoBitDepth: String? = null,
+        videoResolution: String? = null,
+        frameRateFps: Float? = null,
+        bitrateBps: Long? = null,
+        audioCodec: String? = null,
+        activeMediaTitle: String? = null
     ): String {
         val lines = snapshotLines()
         return buildString {
@@ -46,7 +55,23 @@ object PlaybackDiagnosticLog {
             appendLine("Device: ${Build.MANUFACTURER} ${Build.MODEL}")
             appendLine("Android: ${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})")
             appendLine("Video Output Mode: $surfaceMode")
-            appendLine("Decoder Mode: $decoderMode")
+            appendLine("Decoder Mode: $decoderMode (perFileOverride=$perFileDecoderOverride)")
+            if (!containerFormat.isNullOrBlank()) {
+                appendLine("Container: $containerFormat")
+            }
+            if (!videoCodec.isNullOrBlank() || !videoProfile.isNullOrBlank() || !videoBitDepth.isNullOrBlank()) {
+                appendLine(
+                    "Video Stream: codec=${videoCodec ?: "?"} profile=${videoProfile ?: "?"} bitDepth=${videoBitDepth ?: "?"}"
+                )
+            }
+            if (!videoResolution.isNullOrBlank() || frameRateFps != null || bitrateBps != null) {
+                val fpsStr = frameRateFps?.let { String.format(Locale.US, "%.2f", it) } ?: "?"
+                val kbpsStr = bitrateBps?.let { "${it / 1_000L}kbps" } ?: "?"
+                appendLine("Resolution/FPS/Bitrate: ${videoResolution ?: "?"} @ ${fpsStr}fps ($kbpsStr)")
+            }
+            if (!audioCodec.isNullOrBlank()) {
+                appendLine("Audio Stream: $audioCodec")
+            }
             if (!activeMediaTitle.isNullOrBlank()) {
                 appendLine("Active Media: $activeMediaTitle")
             }

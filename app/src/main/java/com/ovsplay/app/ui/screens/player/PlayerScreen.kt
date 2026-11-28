@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.content.pm.ActivityInfo
 import android.content.res.Configuration
+import android.graphics.Bitmap
 import android.graphics.SurfaceTexture
 import android.media.AudioManager
 import android.provider.Settings
@@ -16,10 +17,12 @@ import android.view.ViewStub
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -126,9 +129,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -196,6 +201,7 @@ private val SPEED_OPTIONS = listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
 @Composable
 fun PlayerScreen(
     uiState: PlayerUiState,
+    frozenFrameOverlay: Bitmap? = null,
     events: SharedFlow<PlayerEvent>,
     onPlayPauseClicked: () -> Unit,
     onSeekTo: (Long) -> Unit,
@@ -209,6 +215,7 @@ fun PlayerScreen(
     onPlayQueueIndex: (Int) -> Unit,
     onRetryClicked: () -> Unit,
     onRetryWithSoftwareDecoder: () -> Unit = {},
+    onSwitchDecoderForFile: (Boolean) -> Unit = {},
     onSpeedSelected: (Float) -> Unit,
     onToggleMute: () -> Unit,
     onSoftwareVolumeBoostChanged: (Int) -> Unit,
@@ -304,11 +311,13 @@ fun PlayerScreen(
         }
     }
 
-    // Restore system brightness when leaving the player screen
+    // Restore system brightness & clear orientation override ONLY when actually leaving PlayerScreen
     DisposableEffect(Unit) {
         onDispose {
             onStopHold2x()
-            context.findActivity()?.window?.let { win ->
+            context.findActivity()?.let { act ->
+                act.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                val win = act.window
                 val lp = win.attributes
                 if (lp.screenBrightness != WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE) {
                     lp.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
@@ -328,9 +337,7 @@ fun PlayerScreen(
                 PlayerOrientationPreference.PORTRAIT -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
             }
         }
-        onDispose {
-            activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-        }
+        onDispose { }
     }
 
     // Immersive system bars in Fullscreen/Landscape theater mode; normal bars in Portrait Half-Screen & PiP
@@ -565,6 +572,31 @@ fun PlayerScreen(
                 )
             }
 
+            var cachedFreezeBitmap by remember { mutableStateOf<Bitmap?>(null) }
+            if (frozenFrameOverlay != null) {
+                cachedFreezeBitmap = frozenFrameOverlay
+            }
+            val freezeAlpha by animateFloatAsState(
+                targetValue = if (frozenFrameOverlay != null && !uiState.isEffectiveAudioOnly) 1f else 0f,
+                animationSpec = tween(durationMillis = 160),
+                finishedListener = { finalAlpha ->
+                    if (finalAlpha == 0f && frozenFrameOverlay == null) {
+                        cachedFreezeBitmap = null
+                    }
+                },
+                label = "frozenFrameAlpha"
+            )
+            val freezeToRender = cachedFreezeBitmap
+            if (freezeToRender != null && freezeAlpha > 0.01f && !uiState.isEffectiveAudioOnly) {
+                Image(
+                    bitmap = freezeToRender.asImageBitmap(),
+                    contentDescription = null,
+                    contentScale = ContentScale.Fit,
+                    alpha = freezeAlpha,
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
+
             if (media != null && uiState.isEffectiveAudioOnly) {
                 AudioOnlyModeOverlay(
                     title = media.title,
@@ -727,7 +759,8 @@ fun PlayerScreen(
                                             change.consume()
                                             markInteraction()
                                             val seekSpanMs = minOf(durationMs, 180_000L).coerceAtLeast(30_000L)
-                                            val shiftMs = ((totalDx / size.width.coerceAtLeast(1)) * seekSpanMs).toLong()
+                                            val widthPx = size.width.coerceAtLeast(1).toLong()
+                                            val shiftMs = (totalDx.roundToInt().toLong() * seekSpanMs) / widthPx
                                             val maxTargetMs = if (durationMs > 1_000L) durationMs - 1_000L else durationMs
                                             seekTargetMs = (startPosMs + shiftMs).coerceIn(0L, maxTargetMs)
                                             val actualDeltaMs = seekTargetMs - startPosMs
@@ -795,7 +828,8 @@ fun PlayerScreen(
             )
 
             if (engineState.status == PlaybackStatus.OPENING ||
-                engineState.status == PlaybackStatus.BUFFERING
+                engineState.status == PlaybackStatus.BUFFERING ||
+                engineState.isSeeking
             ) {
                 CircularProgressIndicator(
                     modifier = Modifier.align(Alignment.Center),
@@ -1220,6 +1254,7 @@ fun PlayerScreen(
                     onBrightnessGestureToggled = onBrightnessGestureToggled,
                     onVolumeGestureToggled = onVolumeGestureToggled,
                     onHorizontalSeekGestureToggled = onHorizontalSeekGestureToggled,
+                    onSwitchDecoderForFile = onSwitchDecoderForFile,
                     onCaptureScreenshot = onCaptureScreenshot
                 )
             }
@@ -1254,10 +1289,11 @@ private fun PortraitHalfScreenBoxOverlay(
 ) {
     var isScrubbing by remember { mutableStateOf(false) }
     var scrubValue by remember { mutableFloatStateOf(0f) }
+    var scrubTargetMs by remember { mutableStateOf(0L) }
 
     val safeDuration = durationMs.coerceAtLeast(1L)
-    val sliderFraction = if (isScrubbing) scrubValue else (positionMs.toFloat() / safeDuration.toFloat()).coerceIn(0f, 1f)
-    val displayedPositionMs = if (isScrubbing) (scrubValue * safeDuration).toLong() else positionMs
+    val sliderFraction = if (isScrubbing) scrubValue else (positionMs.toDouble() / safeDuration.toDouble()).toFloat().coerceIn(0f, 1f)
+    val displayedPositionMs = if (isScrubbing) scrubTargetMs else positionMs
 
     Box(modifier = Modifier.fillMaxSize()) {
         // Top scrim + Back, PiP, Lock, More
@@ -1352,13 +1388,16 @@ private fun PortraitHalfScreenBoxOverlay(
                             onScrubbingChanged(true)
                         }
                         scrubValue = fraction
+                        val maxTarget = if (durationMs > 1_000L) durationMs - 1_000L else durationMs
+                        val nextMs = (fraction.toDouble() * safeDuration.toDouble()).toLong().coerceIn(0L, maxTarget)
+                        scrubTargetMs = nextMs
                         if (liveScrubEnabled) {
-                            onScrubTo((fraction * safeDuration).toLong())
+                            onScrubTo(nextMs)
                         }
                     },
                     onValueChangeFinished = {
                         val maxTarget = if (durationMs > 1_000L) durationMs - 1_000L else durationMs
-                        val target = (scrubValue * safeDuration).toLong().coerceIn(0L, maxTarget)
+                        val target = scrubTargetMs.coerceIn(0L, maxTarget)
                         isScrubbing = false
                         onScrubbingChanged(false)
                         onSeekTo(target)
@@ -1741,10 +1780,11 @@ private fun ColorOsTheaterHudOverlay(
 ) {
     var isScrubbing by remember { mutableStateOf(false) }
     var scrubValue by remember { mutableFloatStateOf(0f) }
+    var scrubTargetMs by remember { mutableStateOf(0L) }
 
     val safeDuration = durationMs.coerceAtLeast(1L)
-    val sliderFraction = if (isScrubbing) scrubValue else (positionMs.toFloat() / safeDuration.toFloat()).coerceIn(0f, 1f)
-    val displayedPositionMs = if (isScrubbing) (scrubValue * safeDuration).toLong() else positionMs
+    val sliderFraction = if (isScrubbing) scrubValue else (positionMs.toDouble() / safeDuration.toDouble()).toFloat().coerceIn(0f, 1f)
+    val displayedPositionMs = if (isScrubbing) scrubTargetMs else positionMs
 
     Box(modifier = Modifier.fillMaxSize()) {
         Row(
@@ -1900,13 +1940,16 @@ private fun ColorOsTheaterHudOverlay(
                             onScrubbingChanged(true)
                         }
                         scrubValue = fraction
+                        val maxTarget = if (durationMs > 1_000L) durationMs - 1_000L else durationMs
+                        val nextMs = (fraction.toDouble() * safeDuration.toDouble()).toLong().coerceIn(0L, maxTarget)
+                        scrubTargetMs = nextMs
                         if (liveScrubEnabled) {
-                            onScrubTo((fraction * safeDuration).toLong())
+                            onScrubTo(nextMs)
                         }
                     },
                     onValueChangeFinished = {
                         val maxTarget = if (durationMs > 1_000L) durationMs - 1_000L else durationMs
-                        val target = (scrubValue * safeDuration).toLong().coerceIn(0L, maxTarget)
+                        val target = scrubTargetMs.coerceIn(0L, maxTarget)
                         isScrubbing = false
                         onScrubbingChanged(false)
                         onSeekTo(target)
@@ -2274,6 +2317,7 @@ private fun PlaybackSettingsDrawerSheet(
     onBrightnessGestureToggled: (Boolean) -> Unit,
     onVolumeGestureToggled: (Boolean) -> Unit,
     onHorizontalSeekGestureToggled: (Boolean) -> Unit,
+    onSwitchDecoderForFile: (Boolean) -> Unit,
     onCaptureScreenshot: () -> Unit
 ) {
     val context = LocalContext.current
@@ -2509,6 +2553,55 @@ private fun PlaybackSettingsDrawerSheet(
                     DrawerSwitchRow("Brightness swipe", uiState.enableBrightnessGesture, onBrightnessGestureToggled)
                     DrawerSwitchRow("Volume swipe", uiState.enableVolumeGesture, onVolumeGestureToggled)
                     DrawerSwitchRow("Seek swipe", uiState.enableHorizontalSeekGesture, onHorizontalSeekGestureToggled)
+
+                    if (!media.isAudioOnly) {
+                        HorizontalDivider(color = COLOROS_DIVIDER)
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = COLOROS_TILE_SURFACE,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = "Having a playback problem?",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = Color.White
+                                )
+                                Text(
+                                    text = if (engineState.isSoftwareDecoder) {
+                                        "Using Software Decoder (remembered for this video)."
+                                    } else {
+                                        "Switch this file to Software Decoder & reopen at current time (saved per file)."
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = TEXT_SECONDARY
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            onSwitchDecoderForFile(true)
+                                            onDismiss()
+                                        }
+                                    ) {
+                                        Text(if (engineState.isSoftwareDecoder) "Reopen SW" else "Use Software Decoder")
+                                    }
+                                    if (engineState.perFileDecoderOverride) {
+                                        TextButton(
+                                            onClick = {
+                                                onSwitchDecoderForFile(false)
+                                                onDismiss()
+                                            }
+                                        ) {
+                                            Text("Reset to HW")
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
 
                 SettingsDrawerPage.SUBTITLES -> {
@@ -2604,13 +2697,34 @@ private fun PlaybackSettingsDrawerSheet(
                     val totalDuration = engineState.durationMs.takeIf { it > 0L } ?: media.durationMs
                     val width = engineState.videoWidth.takeIf { it > 0 } ?: media.width
                     val height = engineState.videoHeight.takeIf { it > 0 } ?: media.height
+                    val effectiveBitrate = engineState.streamBitrateBps ?: media.bitrate
+                    val profileAndBits = listOfNotNull(
+                        engineState.videoProfile,
+                        engineState.videoBitDepth
+                    ).joinToString(" • ").ifBlank { "Unknown" }
+                    val decoderText = buildString {
+                        append(engineState.decoderModeLabel)
+                        if (engineState.perFileDecoderOverride) {
+                            append(" (Per-file override)")
+                        }
+                    }
                     CompactInfoPair("File", media.displayName)
+                    CompactInfoPair("Container", engineState.containerFormat ?: "Unknown")
                     CompactInfoPair("Size", Formatter.formatFileSize(context, media.sizeBytes))
                     CompactInfoPair("Duration", formatPlaybackTime(totalDuration))
                     if (!media.isAudioOnly) {
                         CompactInfoPair("Resolution", if (width > 0 && height > 0) "${width}×${height}" else "Unknown")
                         CompactInfoPair("Video Codec", engineState.videoCodec ?: "Unknown")
-                        CompactInfoPair("Decoder", engineState.decoderModeLabel)
+                        CompactInfoPair("Profile / Depth", profileAndBits)
+                        CompactInfoPair(
+                            "Frame Rate",
+                            engineState.frameRateFps?.let { String.format(Locale.US, "%.2f fps", it) } ?: "Unknown"
+                        )
+                        CompactInfoPair(
+                            "Bitrate",
+                            effectiveBitrate?.takeIf { it > 0L }?.let { "${it / 1_000L} kbps" } ?: "Unknown"
+                        )
+                        CompactInfoPair("Decoder", decoderText)
                     }
                     CompactInfoPair("Audio Codec", engineState.audioCodec ?: "Unknown")
                     CompactInfoPair("Storage Path", media.sourceInfo.displayLocation)

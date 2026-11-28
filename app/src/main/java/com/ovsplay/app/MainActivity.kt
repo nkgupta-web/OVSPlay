@@ -131,6 +131,7 @@ class MainActivity : FragmentActivity() {
 
             val homeUiState by homeViewModel.uiState.collectAsState()
             val playerUiState by playerViewModel.uiState.collectAsState()
+            val frozenFrameOverlay by playerViewModel.frozenFrameOverlay.collectAsState()
             val updateState by app.updateManager.state.collectAsState()
 
             val navController = rememberNavController()
@@ -300,6 +301,7 @@ class MainActivity : FragmentActivity() {
                         composable(AppRoutes.PLAYER) {
                             PlayerScreen(
                                 uiState = playerUiState,
+                                frozenFrameOverlay = frozenFrameOverlay,
                                 events = playerViewModel.events,
                                 onPlayPauseClicked = playerViewModel::onPlayPauseClicked,
                                 onSeekTo = playerViewModel::onSeekTo,
@@ -313,6 +315,7 @@ class MainActivity : FragmentActivity() {
                                 onPlayQueueIndex = playerViewModel::onPlayQueueIndex,
                                 onRetryClicked = playerViewModel::onRetryClicked,
                                 onRetryWithSoftwareDecoder = playerViewModel::onRetryWithSoftwareDecoder,
+                                onSwitchDecoderForFile = playerViewModel::onSwitchDecoderForFile,
                                 onSpeedSelected = playerViewModel::onSpeedSelected,
                                 onToggleMute = playerViewModel::onToggleMute,
                                 onSoftwareVolumeBoostChanged = playerViewModel::onSoftwareVolumeBoostChanged,
@@ -435,10 +438,23 @@ class MainActivity : FragmentActivity() {
                                     }
                                 },
                                 onCopyDebugLog = {
+                                    val eng = playerUiState.engineState
+                                    val med = playerUiState.media
+                                    val w = eng.videoWidth.takeIf { it > 0 } ?: med?.width ?: 0
+                                    val h = eng.videoHeight.takeIf { it > 0 } ?: med?.height ?: 0
                                     PlaybackDiagnosticLog.dumpFormatted(
                                         surfaceMode = if (settings.useTextureViewDebug) "TextureView" else "SurfaceView",
-                                        decoderMode = playerUiState.engineState.decoderModeLabel,
-                                        activeMediaTitle = playerUiState.media?.title
+                                        decoderMode = eng.decoderModeLabel,
+                                        perFileDecoderOverride = eng.perFileDecoderOverride,
+                                        containerFormat = eng.containerFormat,
+                                        videoCodec = eng.videoCodec,
+                                        videoProfile = eng.videoProfile,
+                                        videoBitDepth = eng.videoBitDepth,
+                                        videoResolution = if (w > 0 && h > 0) "${w}x${h}" else null,
+                                        frameRateFps = eng.frameRateFps,
+                                        bitrateBps = eng.streamBitrateBps ?: med?.bitrate,
+                                        audioCodec = eng.audioCodec,
+                                        activeMediaTitle = med?.title
                                     )
                                 },
                                 onCheckForUpdates = app.updateManager::checkManually,
@@ -564,6 +580,17 @@ class MainActivity : FragmentActivity() {
         return km?.isKeyguardLocked == true
     }
 
+    private fun applyDesiredOrientationBeforeLayout() {
+        val st = playerViewModel.uiState.value
+        val activeMedia = app.playbackRepository.currentMedia.value ?: st.media
+        if (isPlayerRouteVisible && !isInPictureInPictureMode && activeMedia != null && !activeMedia.isAudioOnly) {
+            val targetOrientation = playerViewModel.desiredAndroidScreenOrientation()
+            if (requestedOrientation != targetOrientation) {
+                requestedOrientation = targetOrientation
+            }
+        }
+    }
+
     override fun onStart() {
         super.onStart()
         val activeMedia = app.playbackRepository.currentMedia.value
@@ -571,12 +598,24 @@ class MainActivity : FragmentActivity() {
             homeViewModel.isMediaUriInPrivateVault(activeMedia?.uri?.toString())
         val locked = isKeyguardCurrentlyLocked()
         if (activeMedia != null && !isPrivatePlayback) {
+            applyDesiredOrientationBeforeLayout()
             PlaybackDiagnosticLog.record(
                 "LIFECYCLE",
                 "Activity.onStart (keyguardLocked=$locked, pip=$isInPictureInPictureMode)"
             )
             app.playbackRepository.onForegroundResume(isKeyguardLocked = locked)
         }
+    }
+
+    override fun onPause() {
+        val activeMedia = app.playbackRepository.currentMedia.value
+        val isPrivatePlayback = activeMedia?.isPrivate == true ||
+            homeViewModel.isMediaUriInPrivateVault(activeMedia?.uri?.toString())
+        if (activeMedia != null && !isPrivatePlayback && !isInPictureInPictureMode && !isChangingConfigurations) {
+            // Capture the last rendered video frame BEFORE SurfaceView/TextureView tears down on onStop.
+            app.playbackRepository.captureFrameSnapshot("Activity.onPause", allowThumbnailFallback = false)
+        }
+        super.onPause()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -586,6 +625,7 @@ class MainActivity : FragmentActivity() {
         val isPrivatePlayback = activeMedia.isPrivate ||
             homeViewModel.isMediaUriInPrivateVault(activeMedia.uri.toString())
         if (!isPrivatePlayback && !isKeyguardCurrentlyLocked()) {
+            applyDesiredOrientationBeforeLayout()
             app.playbackRepository.onKeyguardUnlocked()
         }
     }
@@ -603,6 +643,16 @@ class MainActivity : FragmentActivity() {
         isInPictureInPictureMode: Boolean,
         newConfig: Configuration
     ) {
+        if (!isInPictureInPictureMode &&
+            lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED) &&
+            isPlayerRouteVisible
+        ) {
+            // Apply target orientation synchronously before the first post-PiP layout pass to avoid 1s portrait flash.
+            val targetOrientation = playerViewModel.desiredAndroidScreenOrientation()
+            if (requestedOrientation != targetOrientation) {
+                requestedOrientation = targetOrientation
+            }
+        }
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
         playerViewModel.onPictureInPictureChanged(isInPictureInPictureMode)
         PlaybackDiagnosticLog.record("PIP", "onPictureInPictureModeChanged active=$isInPictureInPictureMode state=${lifecycle.currentState}")

@@ -4,6 +4,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.graphics.Bitmap
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
@@ -125,6 +126,7 @@ class PlaybackRepository(
     val messages: SharedFlow<String> = _messages.asSharedFlow()
 
     val engineState: StateFlow<PlaybackEngineState> = engine.state
+    val frozenFrameOverlay: StateFlow<Bitmap?> = engine.frozenFrameOverlay
 
     private var lastHandledEndUri: String? = null
     private var sleepTimerJob: Job? = null
@@ -170,12 +172,25 @@ class PlaybackRepository(
             preferencesRepository.settingsFlow.collectLatest { settings ->
                 engine.setUseTextureView(settings.useTextureViewDebug)
                 engine.setResumeAfterReturnEnabled(settings.resumePlaybackAfterReturn)
+                engine.setForcedSoftwareDecoderUris(settings.forcedSoftwareDecoderUris)
                 applyEffectiveAudioDelayForRoute(
                     btConnected = _isBluetoothConnected.value,
                     btAutoSyncEnabled = settings.bluetoothAutoSyncEnabled,
                     btDelayMs = settings.bluetoothAudioDelayMs,
                     emitBanner = false
                 )
+            }
+        }
+
+        scope.launch {
+            engine.notices.collect { notice ->
+                _messages.emit(notice)
+            }
+        }
+
+        scope.launch {
+            engine.perFileSwOverrideEvents.collect { (uriStr, enabled) ->
+                preferencesRepository.setForceSoftwareDecoderForUri(uriStr, enabled)
             }
         }
 
@@ -226,7 +241,7 @@ class PlaybackRepository(
                     } else if (_repeatMode.value == RepeatMode.ONE) {
                         lastHandledEndUri = null
                         engine.seekTo(0L, exact = false)
-                        engine.play()
+                        engine.play("RepeatOne")
                     } else if (_shuffleEnabled.value && active.queueList.size > 1) {
                         val candidates = active.queueList.indices.filter { it != active.queueIndex }
                         openMedia(active.withSelectedIndex(candidates.random()))
@@ -440,7 +455,14 @@ class PlaybackRepository(
         _pendingResumePromptMs.value = null
 
         val settings = preferencesRepository.settingsFlow.first()
-        val savedPosition = preferencesRepository.getResumePositionMs(media.uri.toString())
+        val uriString = media.uri.toString()
+        val rawSavedPosition = preferencesRepository.getResumePositionMs(uriString)
+        val knownDur = media.durationMs
+        val isWatchedPastThreshold = knownDur > 0L && (
+            rawSavedPosition >= knownDur - 3_000L ||
+                rawSavedPosition * 100L >= knownDur * 95L
+            )
+        val savedPosition = if (isWatchedPastThreshold) 0L else rawSavedPosition
         val startPos = if (settings.resumePlaybackAutomatically && savedPosition >= 2_000L) {
             savedPosition
         } else {
@@ -464,7 +486,10 @@ class PlaybackRepository(
             initialSoundSettings = settings.soundSettings,
             subtitlesEnabled = settings.subtitlesEnabled,
             subtitleSize = settings.subtitleSize,
-            subtitleColor = settings.subtitleColor
+            subtitleColor = settings.subtitleColor,
+            forceSoftwareDecoder = uriString in settings.forcedSoftwareDecoderUris,
+            autoPlay = true,
+            caller = "OpenMedia"
         )
 
         val btConnected = checkBluetoothConnected()
@@ -502,12 +527,17 @@ class PlaybackRepository(
             initialAudioTrackId = st.selectedAudioTrackId,
             initialSubtitleTrackId = st.selectedSubtitleTrackId,
             forceSoftwareDecoder = st.isSoftwareDecoder,
-            autoPlay = true
+            autoPlay = true,
+            caller = "UserRetry"
         )
     }
 
     suspend fun retryWithSoftwareDecoder() {
         engine.retryWithSoftwareDecoder()
+    }
+
+    suspend fun switchDecoderAndReopen(forceSoftwareDecoder: Boolean, caller: String = "UserPlaybackProblem") {
+        engine.switchDecoderAndReopen(forceSoftwareDecoder = forceSoftwareDecoder, caller = caller)
     }
 
     fun seekTo(positionMs: Long, exact: Boolean = false) {
@@ -524,6 +554,11 @@ class PlaybackRepository(
         _pendingResumePromptMs.value = null
         return engine.accumulateDoubleTapSeek(stepDeltaMs)
     }
+
+    fun captureFrameSnapshot(reason: String, allowThumbnailFallback: Boolean = false) =
+        engine.captureFrameSnapshot(reason, allowThumbnailFallback)
+
+    fun onPipTransition(enteringPip: Boolean) = engine.onPipTransition(enteringPip)
 
     fun registerVideoLayout(videoLayout: VLCVideoLayout) = engine.registerVideoLayout(videoLayout)
     fun unregisterVideoLayout(videoLayout: VLCVideoLayout) = engine.unregisterVideoLayout(videoLayout)
@@ -562,7 +597,7 @@ class PlaybackRepository(
         _pendingResumePromptMs.value = null
         _resumedPastOneMinute.value = false
         engine.seekTo(0L)
-        engine.play()
+        engine.play("ResumeFromBeginning")
     }
 
     suspend fun playNext() {
@@ -593,16 +628,21 @@ class PlaybackRepository(
         }
     }
 
-    fun play() = engine.play()
+    fun play() = engine.play("RepositoryPlay")
 
     fun pause() {
-        engine.pause()
+        engine.captureFrameSnapshot("UserPause", allowThumbnailFallback = false)
+        engine.pause("RepositoryPause")
         scope.launch { saveActiveProgress() }
     }
 
     fun togglePlayPause() {
-        val wasPlaying = engine.state.value.status == PlaybackStatus.PLAYING
-        engine.togglePlayPause()
+        val wasPlaying = engine.state.value.userWantsPlaying ||
+            engine.state.value.status == PlaybackStatus.PLAYING
+        if (wasPlaying) {
+            engine.captureFrameSnapshot("UserTogglePause", allowThumbnailFallback = false)
+        }
+        engine.togglePlayPause("UserPlayPauseToggle")
         if (wasPlaying) {
             scope.launch { saveActiveProgress() }
         }
@@ -878,7 +918,7 @@ class PlaybackRepository(
         _currentMedia.value = null
         lastHandledEndUri = null
         manualAudioDelayMs = 0L
-        engine.stop()
+        engine.stop("StopSession")
     }
 
     fun openMediaAsync(media: PlaybackMedia) {
@@ -903,10 +943,10 @@ class PlaybackRepository(
         _currentMedia.value = null
         lastHandledEndUri = null
         manualAudioDelayMs = 0L
-        engine.pause()
+        engine.pause("PrivateStealthExit")
         scope.launch {
             preferencesRepository.saveActivePlaybackSnapshot(null)
-            engine.stop()
+            engine.stop("PrivateStealthExit")
         }
     }
 

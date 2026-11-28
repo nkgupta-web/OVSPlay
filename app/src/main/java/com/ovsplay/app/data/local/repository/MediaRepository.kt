@@ -70,6 +70,9 @@ class MediaRepository(
     @Volatile
     private var isObserverRegistered = false
 
+    @Volatile
+    private var lastObservedPermissionStatus: MediaPermissionStatus? = null
+
     private var debounceJob: Job? = null
     private var latestRawScan: MediaScanResult? = null
     private var latestHiddenUris: Set<String> = emptySet()
@@ -115,7 +118,12 @@ class MediaRepository(
     }
 
     override fun onResume(owner: LifecycleOwner) {
-        refreshLibrary()
+        val currentPermission = MediaPermissionHelper.getPermissionStatus(context)
+        val permissionChanged = lastObservedPermissionStatus != currentPermission
+        lastObservedPermissionStatus = currentPermission
+        if (latestRawScan == null || permissionChanged) {
+            refreshLibrary()
+        }
     }
 
     override fun onStop(owner: LifecycleOwner) {

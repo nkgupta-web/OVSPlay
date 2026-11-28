@@ -1,5 +1,6 @@
 package com.ovsplay.app.playback.engine
 
+import android.graphics.Bitmap
 import android.net.Uri
 import com.ovsplay.app.core.preferences.PictureSettings
 import com.ovsplay.app.core.preferences.SoundSettings
@@ -8,6 +9,7 @@ import com.ovsplay.app.core.preferences.SubtitleSizePreset
 import com.ovsplay.app.playback.model.AspectRatioMode
 import com.ovsplay.app.playback.model.AudioTrackInfo
 import com.ovsplay.app.playback.model.SubtitleTrackInfo
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import org.videolan.libvlc.util.VLCVideoLayout
 
@@ -57,18 +59,27 @@ data class PlaybackEngineState(
     val isAudioOnlyMode: Boolean = false,
     val videoWidth: Int = 0,
     val videoHeight: Int = 0,
+    val containerFormat: String? = null,
     val videoCodec: String? = null,
+    val videoProfile: String? = null,
+    val videoBitDepth: String? = null,
     val audioCodec: String? = null,
     val frameRateFps: Float? = null,
     val streamBitrateBps: Long? = null,
     val isSoftwareDecoder: Boolean = false,
     val decoderModeLabel: String = "HW",
+    val perFileDecoderOverride: Boolean = false,
+    val isSeeking: Boolean = false,
+    val userWantsPlaying: Boolean = false,
     val surfaceLayoutNonce: Int = 0,
     val error: PlaybackError? = null
 )
 
 interface PlaybackEngine {
     val state: StateFlow<PlaybackEngineState>
+    val frozenFrameOverlay: StateFlow<Bitmap?>
+    val notices: SharedFlow<String>
+    val perFileSwOverrideEvents: SharedFlow<Pair<String, Boolean>>
 
     suspend fun open(
         uri: Uri,
@@ -89,18 +100,23 @@ interface PlaybackEngine {
         initialAudioTrackId: Int? = null,
         initialSubtitleTrackId: Int? = null,
         forceSoftwareDecoder: Boolean = false,
-        autoPlay: Boolean = true
+        autoPlay: Boolean = true,
+        caller: String = "OpenMedia"
     )
 
-    fun play()
-    fun pause()
-    fun togglePlayPause()
+    fun play(caller: String = "External")
+    fun pause(caller: String = "External")
+    fun togglePlayPause(caller: String = "UserToggle")
     fun seekTo(positionMs: Long, exact: Boolean = false)
     fun scrubTo(positionMs: Long)
     fun accumulateDoubleTapSeek(stepDeltaMs: Long): Pair<Long, Long>
     suspend fun retryWithSoftwareDecoder()
+    suspend fun switchDecoderAndReopen(forceSoftwareDecoder: Boolean, caller: String = "UserDecoderSwitch")
+    fun setForcedSoftwareDecoderUris(uris: Set<String>)
     fun setUseTextureView(useTextureView: Boolean)
     fun setResumeAfterReturnEnabled(enabled: Boolean)
+    fun captureFrameSnapshot(reason: String, allowThumbnailFallback: Boolean = false)
+    fun onPipTransition(enteringPip: Boolean)
     fun registerVideoLayout(videoLayout: VLCVideoLayout)
     fun unregisterVideoLayout(videoLayout: VLCVideoLayout)
     fun onSurfaceAvailable(videoLayout: VLCVideoLayout, width: Int, height: Int)
@@ -132,7 +148,7 @@ interface PlaybackEngine {
     fun setAudioOnlyMode(enabled: Boolean)
     suspend fun captureScreenshot(): Result<String>
 
-    suspend fun stop()
+    suspend fun stop(caller: String = "External")
     suspend fun release()
 
     companion object {

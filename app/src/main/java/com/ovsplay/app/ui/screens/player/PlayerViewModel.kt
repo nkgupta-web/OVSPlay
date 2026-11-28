@@ -1,5 +1,7 @@
 package com.ovsplay.app.ui.screens.player
 
+import android.content.pm.ActivityInfo
+import android.graphics.Bitmap
 import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
@@ -66,6 +68,8 @@ class PlayerViewModel(
     private val viewControls = MutableStateFlow(PlayerViewControls())
     private val _events = MutableSharedFlow<PlayerEvent>(extraBufferCapacity = 8)
     val events: SharedFlow<PlayerEvent> = _events.asSharedFlow()
+
+    val frozenFrameOverlay: StateFlow<Bitmap?> = playbackRepository.frozenFrameOverlay
 
     private var preHoldSpeed: Float? = null
 
@@ -204,6 +208,15 @@ class PlayerViewModel(
     fun onRetryWithSoftwareDecoder() {
         viewModelScope.launch {
             playbackRepository.retryWithSoftwareDecoder()
+        }
+    }
+
+    fun onSwitchDecoderForFile(forceSoftwareDecoder: Boolean) {
+        viewModelScope.launch {
+            playbackRepository.switchDecoderAndReopen(
+                forceSoftwareDecoder = forceSoftwareDecoder,
+                caller = "HavingPlaybackProblemAction"
+            )
         }
     }
 
@@ -639,10 +652,20 @@ class PlayerViewModel(
         playbackRepository.detachVideoLayout(layout)
     }
 
+    fun desiredAndroidScreenOrientation(): Int {
+        return when (uiState.value.effectiveOrientation) {
+            PlayerOrientationPreference.LOCKED_CURRENT -> ActivityInfo.SCREEN_ORIENTATION_LOCKED
+            PlayerOrientationPreference.AUTO -> ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR
+            PlayerOrientationPreference.LANDSCAPE -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            PlayerOrientationPreference.PORTRAIT -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        }
+    }
+
     fun onPictureInPictureChanged(inPip: Boolean) {
         if (inPip) {
             preHoldSpeed = null
         }
+        playbackRepository.onPipTransition(inPip)
         viewControls.update {
             it.copy(
                 isInPictureInPictureMode = inPip,
