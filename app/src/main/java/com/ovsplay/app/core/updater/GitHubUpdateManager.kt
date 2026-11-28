@@ -39,6 +39,8 @@ data class UpdateCheckState(
     val isUpdateAvailable: Boolean = false,
     val latestRelease: GitHubReleaseInfo? = null,
     val statusMessage: String? = null,
+    val lastCheckSucceeded: Boolean = false,
+    val lastCheckFailed: Boolean = false,
     val isDownloading: Boolean = false,
     val downloadProgressPercent: Int? = null,
     val downloadError: String? = null,
@@ -138,7 +140,13 @@ class GitHubUpdateManager(private val context: Context) {
                         isChecking = false,
                         isUpdateAvailable = false,
                         latestRelease = null,
-                        statusMessage = "Up to date • v${BuildConfig.VERSION_NAME}"
+                        lastCheckSucceeded = false,
+                        lastCheckFailed = userInitiated,
+                        statusMessage = if (userInitiated) {
+                            "Unable to reach update manifest — Tap to retry"
+                        } else {
+                            null
+                        }
                     )
                 }
             } else {
@@ -150,6 +158,8 @@ class GitHubUpdateManager(private val context: Context) {
                         isChecking = false,
                         isUpdateAvailable = updateAvailable,
                         latestRelease = release,
+                        lastCheckSucceeded = true,
+                        lastCheckFailed = false,
                         isLaunchPromptDismissed = if (userInitiated && updateAvailable) false else it.isLaunchPromptDismissed,
                         statusMessage = if (updateAvailable) {
                             "v${release.versionName} is available"
@@ -159,25 +169,35 @@ class GitHubUpdateManager(private val context: Context) {
                     )
                 }
             }
-        }.onFailure { err ->
+        }.onFailure {
             _state.update {
                 it.copy(
                     isChecking = false,
+                    lastCheckSucceeded = false,
+                    lastCheckFailed = userInitiated,
                     statusMessage = if (userInitiated) {
-                        err.message ?: "Unable to check for updates (offline?)"
+                        "Offline or unable to check — Tap to retry"
                     } else {
-                        it.statusMessage
+                        null
                     }
                 )
             }
         }
     }
 
+    fun openUpdateInBrowser() {
+        val release = _state.value.latestRelease
+        val target = release?.apkDownloadUrl?.takeIf { it.isNotBlank() }
+            ?: release?.htmlUrl?.takeIf { it.isNotBlank() }
+            ?: RELEASES_PAGE_URL
+        openReleasePageInBrowser(target)
+    }
+
     fun downloadAndInstallLatestApk() {
-        val release = _state.value.latestRelease ?: return
-        val apkUrl = release.apkDownloadUrl
+        val release = _state.value.latestRelease
+        val apkUrl = release?.apkDownloadUrl
         if (apkUrl.isNullOrBlank()) {
-            openReleasePageInBrowser(release.htmlUrl)
+            openUpdateInBrowser()
             return
         }
         if (_state.value.isDownloading) return

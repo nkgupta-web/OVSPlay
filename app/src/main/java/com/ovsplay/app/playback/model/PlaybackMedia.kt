@@ -161,7 +161,7 @@ data class PlaybackMedia(
             )
         }
 
-        private fun VideoItem.toQueueItem(isPrivate: Boolean = false) = PlaybackQueueItem(
+        fun VideoItem.toQueueItem(isPrivate: Boolean = false) = PlaybackQueueItem(
             id = id,
             contentUri = contentUri,
             title = title,
@@ -178,22 +178,41 @@ data class PlaybackMedia(
             isPrivate = isPrivate
         )
 
-        private fun AudioItem.toQueueItem(isPrivate: Boolean = false) = PlaybackQueueItem(
-            id = id,
-            contentUri = contentUri,
-            title = title,
-            displayName = displayName,
-            mimeType = mimeType,
-            durationMs = durationMs,
-            sizeBytes = sizeBytes,
-            width = 0,
-            height = 0,
-            isAudioOnly = true,
-            artist = artist,
-            album = album,
-            directFilePath = directFilePath,
-            sourceInfo = sourceInfo,
-            isPrivate = isPrivate
-        )
+        private fun AudioItem.toQueueItem(isPrivate: Boolean = false) = toPlaybackQueueItem(isPrivate)
     }
 }
+
+fun VideoItem.toPlaybackQueueItem(isPrivate: Boolean = false) = PlaybackQueueItem(
+    id = id,
+    contentUri = contentUri,
+    title = title,
+    displayName = displayName,
+    mimeType = mimeType,
+    durationMs = durationMs,
+    sizeBytes = sizeBytes,
+    width = width,
+    height = height,
+    bitrate = bitrate,
+    isAudioOnly = false,
+    directFilePath = directFilePath,
+    sourceInfo = sourceInfo,
+    isPrivate = isPrivate
+)
+
+fun AudioItem.toPlaybackQueueItem(isPrivate: Boolean = false) = PlaybackQueueItem(
+    id = id,
+    contentUri = contentUri,
+    title = title,
+    displayName = displayName,
+    mimeType = mimeType,
+    durationMs = durationMs,
+    sizeBytes = sizeBytes,
+    width = 0,
+    height = 0,
+    isAudioOnly = true,
+    artist = artist,
+    album = album,
+    directFilePath = directFilePath,
+    sourceInfo = sourceInfo,
+    isPrivate = isPrivate
+)

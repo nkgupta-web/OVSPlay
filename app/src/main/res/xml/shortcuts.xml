@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="lock_vault_now"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_lock_vault"
+        android:shortcutShortLabel="@string/shortcut_lock_vault_short"
+        android:shortcutLongLabel="@string/shortcut_lock_vault_long">
+        <intent
+            android:action="com.ovsplay.app.ACTION_LOCK_VAULT_NOW"
+            android:targetPackage="com.ovsplay.app"
+            android:targetClass="com.ovsplay.app.MainActivity" />
+    </shortcut>
+</shortcuts>

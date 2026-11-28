@@ -1,7 +1,9 @@
 {
-  "versionCode": 2,
-  "versionName": "1.1.0",
-  "apkUrl": "https://github.com/nkgupta-web/OVSPlay/releases/download/v1.1.0/OVSPlay-v1.1.0.apk",
-  "releaseNotes": "• True internal-storage Private Vault (videos hidden from Gallery & external players)\n• Forgot PIN recovery via device lock screen\n• 30-second lockout after 5 wrong PIN attempts\n• Safer APK sharing guard",
+  "versionCode": 3,
+  "versionName": "1.2.0",
+  "apkUrl": "https://github.com/nkgupta-web/OVSPlay/releases/download/v1.2.0/OVSPlay-v1.2.0-universal.apk",
+  "releaseNotes": "OVSPlay v1.2.0: Media3 + NextLib 4K HEVC/MKV/AVI playback engine, persistent Zero-Wipe Private Vault (/storage/emulated/0/.OVSPlayVault/) with MX-style multi-select & 1-second atomic move, full offline Music & Audio Player (Playlists, Favorites, 5-Band EQ, Sleep Timer, Queue, Ringtone), automatic TV/Web Series episode grouping & Continue/Recent/Unwatched/4K filters, and clean AMOLED navigation.",
+  "sha256": "e3c68a8bd7d241ebdad2cac0a7264a45dc9acfb7695d5efb2c53da2e1fec8c9c",
+  "sha256Arm64": "def1b91eaacb2bfd03c47960fa7af3550aa7dff9bf0778fe500574cda1e997a",
   "forceUpdate": false
 }

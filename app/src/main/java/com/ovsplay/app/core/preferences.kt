@@ -31,29 +31,17 @@ enum class PlayerOrientationPreference(val label: String) {
     PORTRAIT("Portrait")
 }
 
-enum class PicturePreset(
-    val label: String,
-    val contrast: Float,
-    val brightness: Float,
-    val saturation: Float,
-    val gamma: Float
-) {
-    ORIGINAL("Original", 1.0f, 0.0f, 1.0f, 1.0f),
-    VIBRANT("Vibrant", 1.15f, 0.03f, 1.35f, 1.05f),
-    CINEMA("Cinema", 1.12f, -0.04f, 0.92f, 0.95f),
-    NIGHT("AMOLED Night", 0.90f, -0.14f, 0.82f, 0.85f),
-    CUSTOM("Custom", 1.0f, 0.0f, 1.0f, 1.0f)
-}
+enum class VaultAutoLockDelay(val delayMs: Long, val label: String) {
+    IMMEDIATE(0L, "Immediate"),
+    SEC_30(30_000L, "30 seconds"),
+    MIN_1(60_000L, "1 minute"),
+    MIN_5(300_000L, "5 minutes"),
+    NEVER(-1L, "While app stays open");
 
-enum class SubtitleSizePreset(val label: String, val vlcRelFontSize: Int) {
-    SMALL("Small", 20),
-    NORMAL("Normal", 16),
-    LARGE("Large", 12)
-}
-
-enum class SubtitleColorPreset(val label: String, val vlcColorInt: Int) {
-    WHITE("White", 0xFFFFFF),
-    YELLOW("Yellow", 0xFFFF00)
+    companion object {
+        fun fromDelayMs(delayMs: Long): VaultAutoLockDelay =
+            entries.firstOrNull { it.delayMs == delayMs } ?: IMMEDIATE
+    }
 }
 
 enum class AudioChannelMode(val label: String, val vlcStereoMode: Int) {
@@ -68,9 +56,12 @@ enum class SoundProfilePreset(
     val preampDb: Float,
     val bandsDb: List<Float>
 ) {
-    ORIGINAL("Original", 0f, listOf(0f, 0f, 0f, 0f, 0f)),
-    CLEAR_VOICE("Clear Voice", 2f, listOf(-3f, 0f, 5f, 4f, 1f)),
+    ORIGINAL("Normal", 0f, listOf(0f, 0f, 0f, 0f, 0f)),
     BASS_BOOST("Bass Boost", 1f, listOf(7f, 5f, 0f, 1f, 2f)),
+    POP("Pop", 1f, listOf(-1f, 3f, 4f, 2f, -1f)),
+    ROCK("Rock", 1f, listOf(5f, 2f, -1f, 3f, 5f)),
+    CLEAR_VOICE("Vocal", 2f, listOf(-3f, 0f, 5f, 4f, 1f)),
+    CLASSICAL("Classical", 0f, listOf(3f, 1f, 0f, 2f, 4f)),
     CINEMA("Cinema", 2f, listOf(4f, 2f, 0f, 3f, 4f)),
     CUSTOM("Custom", 0f, listOf(0f, 0f, 0f, 0f, 0f))
 }
@@ -92,20 +83,15 @@ data class SoundSettings(
     }
 }
 
-data class PictureSettings(
-    val preset: PicturePreset = PicturePreset.ORIGINAL,
-    val contrast: Float = 1.0f,
-    val brightness: Float = 0.0f,
-    val saturation: Float = 1.0f,
-    val gamma: Float = 1.0f
-) {
-    val isDefault: Boolean
-        get() = preset == PicturePreset.ORIGINAL &&
-            kotlin.math.abs(contrast - 1.0f) < 0.01f &&
-            kotlin.math.abs(brightness) < 0.01f &&
-            kotlin.math.abs(saturation - 1.0f) < 0.01f &&
-            kotlin.math.abs(gamma - 1.0f) < 0.01f
-}
+data class PerFilePlaybackPrefs(
+    val uriString: String,
+    val speed: Float? = null,
+    val audioTrackId: Int? = null,
+    val subtitleTrackId: Int? = null,
+    val subtitleDelayMs: Long? = null,
+    val decoderModeName: String? = null,
+    val updatedAtMs: Long = 0L
+)
 
 data class ResumePositionEntry(
     val uriString: String,
@@ -114,8 +100,35 @@ data class ResumePositionEntry(
     val updatedAtMs: Long
 )
 
+data class ActivePlaybackSnapshot(
+    val uriString: String,
+    val title: String,
+    val mimeType: String?,
+    val durationMs: Long,
+    val directFilePath: String?,
+    val isAudioOnly: Boolean,
+    val positionMs: Long,
+    val speed: Float,
+    val aspectRatioName: String,
+    val softwareVolumePercent: Int,
+    val audioTrackId: Int?,
+    val subtitleTrackId: Int?,
+    val subtitleDelayMs: Long,
+    val useSoftwareDecoder: Boolean,
+    val wasPlaying: Boolean,
+    val isMinimized: Boolean,
+    val savedAtMs: Long
+)
+
+data class UserPlaylist(
+    val id: String,
+    val name: String,
+    val itemUris: List<String>,
+    val createdAtMs: Long
+)
+
 enum class AccentPreset(val label: String, val colorHex: Long) {
-    ELECTRIC_BLUE("Electric Blue", 0xFF2979FF),
+    ELECTRIC_BLUE("Electric Blue", 0xFF2F80FF),
     CYBER_CYAN("Cyan", 0xFF00E5FF),
     VIOLET_PULSE("Violet", 0xFF7C4DFF),
     SOLAR_AMBER("Warm Amber", 0xFFFF9100),
@@ -126,23 +139,27 @@ data class UserSettings(
     val themeMode: AppThemeMode = AppThemeMode.AMOLED,
     val accentColorHex: Long = AccentPreset.ELECTRIC_BLUE.colorHex,
     val doubleTapSeekSeconds: Int = 10,
+    val liveScrubEnabled: Boolean = false,
+    val resumePlaybackAfterReturn: Boolean = false,
+    val useTextureViewDebug: Boolean = false,
+    val playerDebugOptionsUnlocked: Boolean = false,
     val enableBrightnessGesture: Boolean = true,
     val enableVolumeGesture: Boolean = true,
     val enableHorizontalSeekGesture: Boolean = true,
     val defaultPlaybackSpeed: Float = 1.0f,
     val lastAspectRatio: AspectRatioMode = AspectRatioMode.FIT,
     val subtitlesEnabled: Boolean = true,
-    val subtitleSize: SubtitleSizePreset = SubtitleSizePreset.NORMAL,
-    val subtitleColor: SubtitleColorPreset = SubtitleColorPreset.WHITE,
     val autoRotateEnabled: Boolean = false,
     val autoPipOnExit: Boolean = true,
+    val backgroundPlayEnabled: Boolean = false,
     val defaultOrientation: PlayerOrientationPreference = PlayerOrientationPreference.LOCKED_CURRENT,
-    val pictureSettings: PictureSettings = PictureSettings(),
     val soundSettings: SoundSettings = SoundSettings(),
     val bluetoothAutoSyncEnabled: Boolean = true,
     val bluetoothAudioDelayMs: Long = -150L,
     val appLockBiometricEnabled: Boolean = false,
+    val vaultAutoLockDelayMs: Long = 0L,
     val hasAcknowledgedVaultWarning: Boolean = false,
+    val hasShownAllFilesPrompt: Boolean = false,
     val vaultFailedPinAttempts: Int = 0,
     val vaultLockoutUntilEpochMs: Long = 0L,
     val lockedFolderKeys: Set<String> = emptySet(),
@@ -152,8 +169,15 @@ data class UserSettings(
     val showContinueWatching: Boolean = true,
     val showRecentlyPlayed: Boolean = true,
     val showFoldersSection: Boolean = true,
+    val showVaultInBottomBar: Boolean = false,
     val safTreeUris: Set<String> = emptySet(),
-    val hiddenMediaUris: Set<String> = emptySet()
+    val hiddenMediaUris: Set<String> = emptySet(),
+    val favoriteAudioUris: Set<String> = emptySet(),
+    val watchedVideoUris: Set<String> = emptySet(),
+    val recentAudioUris: List<String> = emptyList(),
+    val forcedSoftwareDecoderUris: Set<String> = emptySet(),
+    val forcedHwCompatDecoderUris: Set<String> = emptySet(),
+    val playlists: List<UserPlaylist> = emptyList()
 )
 
 class UserPreferencesRepository(private val context: Context) {
@@ -162,22 +186,20 @@ class UserPreferencesRepository(private val context: Context) {
         val THEME_MODE = stringPreferencesKey("theme_mode")
         val ACCENT_COLOR = longPreferencesKey("accent_color")
         val DOUBLE_TAP_SEEK = intPreferencesKey("double_tap_seek")
+        val LIVE_SCRUB_ENABLED = booleanPreferencesKey("live_scrub_enabled")
+        val RESUME_AFTER_RETURN = booleanPreferencesKey("resume_playback_after_return")
+        val USE_TEXTURE_VIEW_DEBUG = booleanPreferencesKey("use_texture_view_debug")
+        val PLAYER_DEBUG_UNLOCKED = booleanPreferencesKey("player_debug_options_unlocked")
         val GESTURE_BRIGHTNESS = booleanPreferencesKey("gesture_brightness")
         val GESTURE_VOLUME = booleanPreferencesKey("gesture_volume")
         val GESTURE_SEEK = booleanPreferencesKey("gesture_seek")
         val DEFAULT_SPEED = floatPreferencesKey("default_speed")
         val LAST_ASPECT_RATIO = stringPreferencesKey("last_aspect_ratio")
         val SUBTITLES_ENABLED = booleanPreferencesKey("subtitles_enabled")
-        val SUBTITLE_SIZE = stringPreferencesKey("subtitle_size")
-        val SUBTITLE_COLOR = stringPreferencesKey("subtitle_color")
         val AUTO_ROTATE_ENABLED = booleanPreferencesKey("auto_rotate_enabled")
         val AUTO_PIP_ON_EXIT = booleanPreferencesKey("auto_pip_on_exit")
+        val BACKGROUND_PLAY_ENABLED = booleanPreferencesKey("background_play_enabled")
         val DEFAULT_ORIENTATION = stringPreferencesKey("default_orientation")
-        val PICTURE_PRESET = stringPreferencesKey("picture_preset")
-        val PICTURE_CONTRAST = floatPreferencesKey("picture_contrast")
-        val PICTURE_BRIGHTNESS = floatPreferencesKey("picture_brightness")
-        val PICTURE_SATURATION = floatPreferencesKey("picture_saturation")
-        val PICTURE_GAMMA = floatPreferencesKey("picture_gamma")
         val SOUND_PROFILE = stringPreferencesKey("sound_profile")
         val AUDIO_CHANNEL_MODE = stringPreferencesKey("audio_channel_mode")
         val SOUND_PREAMP_DB = floatPreferencesKey("sound_preamp_db")
@@ -185,7 +207,9 @@ class UserPreferencesRepository(private val context: Context) {
         val BT_AUTO_SYNC_ENABLED = booleanPreferencesKey("bt_auto_sync_enabled")
         val BT_AUDIO_DELAY_MS = longPreferencesKey("bt_audio_delay_ms")
         val APP_LOCK_BIOMETRIC = booleanPreferencesKey("app_lock_biometric")
+        val VAULT_AUTO_LOCK_DELAY_MS = longPreferencesKey("vault_auto_lock_delay_ms")
         val HAS_ACKNOWLEDGED_VAULT_WARNING = booleanPreferencesKey("has_acknowledged_vault_warning")
+        val HAS_SHOWN_ALL_FILES_PROMPT = booleanPreferencesKey("has_shown_all_files_prompt")
         val VAULT_FAILED_PIN_ATTEMPTS = intPreferencesKey("vault_failed_pin_attempts")
         val VAULT_LOCKOUT_UNTIL_EPOCH_MS = longPreferencesKey("vault_lockout_until_epoch_ms")
         val LOCKED_FOLDER_KEYS = stringSetPreferencesKey("locked_folder_keys")
@@ -195,9 +219,18 @@ class UserPreferencesRepository(private val context: Context) {
         val SHOW_CONTINUE_WATCHING = booleanPreferencesKey("show_continue_watching")
         val SHOW_RECENTLY_PLAYED = booleanPreferencesKey("show_recently_played")
         val SHOW_FOLDERS = booleanPreferencesKey("show_folders")
+        val SHOW_VAULT_IN_BOTTOM_BAR = booleanPreferencesKey("show_vault_in_bottom_bar")
         val SAF_TREE_URIS = stringSetPreferencesKey("saf_tree_uris")
         val HIDDEN_MEDIA_URIS = stringSetPreferencesKey("hidden_media_uris")
+        val FAVORITE_AUDIO_URIS = stringSetPreferencesKey("favorite_audio_uris")
+        val WATCHED_VIDEO_URIS = stringSetPreferencesKey("watched_video_uris")
+        val RECENT_AUDIO_URIS_JSON = stringPreferencesKey("recent_audio_uris_json")
+        val FORCED_SW_DECODER_URIS = stringSetPreferencesKey("forced_sw_decoder_uris")
+        val FORCED_HW_COMPAT_DECODER_URIS = stringSetPreferencesKey("forced_hw_compat_decoder_uris")
+        val PLAYLISTS_JSON = stringPreferencesKey("user_playlists_json")
         val RESUME_POSITIONS_JSON = stringPreferencesKey("playback_resume_positions_json")
+        val PER_FILE_PLAYBACK_PREFS_JSON = stringPreferencesKey("per_file_playback_prefs_json")
+        val ACTIVE_PLAYBACK_SNAPSHOT_JSON = stringPreferencesKey("active_playback_snapshot_json")
     }
 
     val settingsFlow: Flow<UserSettings> = context.dataStore.data.map { prefs ->
@@ -213,6 +246,10 @@ class UserPreferencesRepository(private val context: Context) {
             } ?: AppThemeMode.AMOLED,
             accentColorHex = prefs[Keys.ACCENT_COLOR] ?: AccentPreset.ELECTRIC_BLUE.colorHex,
             doubleTapSeekSeconds = prefs[Keys.DOUBLE_TAP_SEEK] ?: 10,
+            liveScrubEnabled = prefs[Keys.LIVE_SCRUB_ENABLED] ?: false,
+            resumePlaybackAfterReturn = prefs[Keys.RESUME_AFTER_RETURN] ?: false,
+            useTextureViewDebug = prefs[Keys.USE_TEXTURE_VIEW_DEBUG] ?: false,
+            playerDebugOptionsUnlocked = prefs[Keys.PLAYER_DEBUG_UNLOCKED] ?: false,
             enableBrightnessGesture = prefs[Keys.GESTURE_BRIGHTNESS] ?: true,
             enableVolumeGesture = prefs[Keys.GESTURE_VOLUME] ?: true,
             enableHorizontalSeekGesture = prefs[Keys.GESTURE_SEEK] ?: true,
@@ -221,27 +258,13 @@ class UserPreferencesRepository(private val context: Context) {
                 runCatching { AspectRatioMode.valueOf(it) }.getOrDefault(AspectRatioMode.FIT)
             } ?: AspectRatioMode.FIT,
             subtitlesEnabled = prefs[Keys.SUBTITLES_ENABLED] ?: true,
-            subtitleSize = prefs[Keys.SUBTITLE_SIZE]?.let {
-                runCatching { SubtitleSizePreset.valueOf(it) }.getOrDefault(SubtitleSizePreset.NORMAL)
-            } ?: SubtitleSizePreset.NORMAL,
-            subtitleColor = prefs[Keys.SUBTITLE_COLOR]?.let {
-                runCatching { SubtitleColorPreset.valueOf(it) }.getOrDefault(SubtitleColorPreset.WHITE)
-            } ?: SubtitleColorPreset.WHITE,
             autoRotateEnabled = prefs[Keys.AUTO_ROTATE_ENABLED] ?: false,
             autoPipOnExit = prefs[Keys.AUTO_PIP_ON_EXIT] ?: true,
+            backgroundPlayEnabled = prefs[Keys.BACKGROUND_PLAY_ENABLED] ?: false,
             defaultOrientation = prefs[Keys.DEFAULT_ORIENTATION]?.let {
                 runCatching { PlayerOrientationPreference.valueOf(it) }
                     .getOrDefault(PlayerOrientationPreference.LOCKED_CURRENT)
             } ?: PlayerOrientationPreference.LOCKED_CURRENT,
-            pictureSettings = PictureSettings(
-                preset = prefs[Keys.PICTURE_PRESET]?.let {
-                    runCatching { PicturePreset.valueOf(it) }.getOrDefault(PicturePreset.ORIGINAL)
-                } ?: PicturePreset.ORIGINAL,
-                contrast = prefs[Keys.PICTURE_CONTRAST] ?: 1.0f,
-                brightness = prefs[Keys.PICTURE_BRIGHTNESS] ?: 0.0f,
-                saturation = prefs[Keys.PICTURE_SATURATION] ?: 1.0f,
-                gamma = prefs[Keys.PICTURE_GAMMA] ?: 1.0f
-            ),
             soundSettings = SoundSettings(
                 profile = prefs[Keys.SOUND_PROFILE]?.let {
                     runCatching { SoundProfilePreset.valueOf(it) }.getOrDefault(SoundProfilePreset.ORIGINAL)
@@ -255,7 +278,9 @@ class UserPreferencesRepository(private val context: Context) {
             bluetoothAutoSyncEnabled = prefs[Keys.BT_AUTO_SYNC_ENABLED] ?: true,
             bluetoothAudioDelayMs = (prefs[Keys.BT_AUDIO_DELAY_MS] ?: -150L).coerceIn(-500L, 500L),
             appLockBiometricEnabled = prefs[Keys.APP_LOCK_BIOMETRIC] ?: false,
+            vaultAutoLockDelayMs = prefs[Keys.VAULT_AUTO_LOCK_DELAY_MS] ?: 0L,
             hasAcknowledgedVaultWarning = prefs[Keys.HAS_ACKNOWLEDGED_VAULT_WARNING] ?: false,
+            hasShownAllFilesPrompt = prefs[Keys.HAS_SHOWN_ALL_FILES_PROMPT] ?: false,
             vaultFailedPinAttempts = prefs[Keys.VAULT_FAILED_PIN_ATTEMPTS] ?: 0,
             vaultLockoutUntilEpochMs = prefs[Keys.VAULT_LOCKOUT_UNTIL_EPOCH_MS] ?: 0L,
             lockedFolderKeys = prefs[Keys.LOCKED_FOLDER_KEYS]?.toSet() ?: emptySet(),
@@ -265,8 +290,15 @@ class UserPreferencesRepository(private val context: Context) {
             showContinueWatching = prefs[Keys.SHOW_CONTINUE_WATCHING] ?: true,
             showRecentlyPlayed = prefs[Keys.SHOW_RECENTLY_PLAYED] ?: true,
             showFoldersSection = prefs[Keys.SHOW_FOLDERS] ?: true,
+            showVaultInBottomBar = prefs[Keys.SHOW_VAULT_IN_BOTTOM_BAR] ?: false,
             safTreeUris = prefs[Keys.SAF_TREE_URIS]?.toSet() ?: emptySet(),
-            hiddenMediaUris = prefs[Keys.HIDDEN_MEDIA_URIS]?.toSet() ?: emptySet()
+            hiddenMediaUris = prefs[Keys.HIDDEN_MEDIA_URIS]?.toSet() ?: emptySet(),
+            favoriteAudioUris = prefs[Keys.FAVORITE_AUDIO_URIS]?.toSet() ?: emptySet(),
+            watchedVideoUris = prefs[Keys.WATCHED_VIDEO_URIS]?.toSet() ?: emptySet(),
+            recentAudioUris = parseStringList(prefs[Keys.RECENT_AUDIO_URIS_JSON]),
+            forcedSoftwareDecoderUris = prefs[Keys.FORCED_SW_DECODER_URIS]?.toSet() ?: emptySet(),
+            forcedHwCompatDecoderUris = prefs[Keys.FORCED_HW_COMPAT_DECODER_URIS]?.toSet() ?: emptySet(),
+            playlists = parsePlaylists(prefs[Keys.PLAYLISTS_JSON])
         )
     }
 
@@ -344,14 +376,6 @@ class UserPreferencesRepository(private val context: Context) {
         context.dataStore.edit { it[Keys.SUBTITLES_ENABLED] = enabled }
     }
 
-    suspend fun updateSubtitleSize(size: SubtitleSizePreset) {
-        context.dataStore.edit { it[Keys.SUBTITLE_SIZE] = size.name }
-    }
-
-    suspend fun updateSubtitleColor(color: SubtitleColorPreset) {
-        context.dataStore.edit { it[Keys.SUBTITLE_COLOR] = color.name }
-    }
-
     suspend fun updateDefaultOrientation(orientation: PlayerOrientationPreference) {
         context.dataStore.edit { it[Keys.DEFAULT_ORIENTATION] = orientation.name }
     }
@@ -368,8 +392,147 @@ class UserPreferencesRepository(private val context: Context) {
         context.dataStore.edit { it[Keys.SHOW_CONTINUE_WATCHING] = enabled }
     }
 
+    suspend fun updateShowVaultInBottomBar(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.SHOW_VAULT_IN_BOTTOM_BAR] = enabled }
+    }
+
+    suspend fun toggleFavoriteAudioUri(uriString: String): Boolean {
+        var isNowFavorite = false
+        context.dataStore.edit { prefs ->
+            val current = prefs[Keys.FAVORITE_AUDIO_URIS].orEmpty()
+            isNowFavorite = uriString !in current
+            prefs[Keys.FAVORITE_AUDIO_URIS] = if (isNowFavorite) current + uriString else current - uriString
+        }
+        return isNowFavorite
+    }
+
+    suspend fun setVideoWatched(uriString: String, watched: Boolean) {
+        context.dataStore.edit { prefs ->
+            val currentWatched = prefs[Keys.WATCHED_VIDEO_URIS].orEmpty()
+            prefs[Keys.WATCHED_VIDEO_URIS] = if (watched) {
+                currentWatched + uriString
+            } else {
+                currentWatched - uriString
+            }
+            if (!watched) {
+                // Also clear finished/near-finished resume entry so Unwatched stays consistent
+                val currentResumes = parseResumeEntries(prefs[Keys.RESUME_POSITIONS_JSON])
+                val updatedResumes = currentResumes.filterNot { it.uriString == uriString }
+                if (updatedResumes.size != currentResumes.size) {
+                    prefs[Keys.RESUME_POSITIONS_JSON] = serializeResumeEntries(updatedResumes)
+                }
+            }
+        }
+    }
+
+    suspend fun recordRecentAudioUri(uriString: String) {
+        if (uriString.isBlank()) return
+        context.dataStore.edit { prefs ->
+            val current = parseStringList(prefs[Keys.RECENT_AUDIO_URIS_JSON])
+            val next = (listOf(uriString) + current.filterNot { it == uriString }).take(MAX_RECENT_AUDIO_ENTRIES)
+            prefs[Keys.RECENT_AUDIO_URIS_JSON] = serializeStringList(next)
+        }
+    }
+
     suspend fun updateDoubleTapSeekSeconds(seconds: Int) {
         context.dataStore.edit { it[Keys.DOUBLE_TAP_SEEK] = seconds }
+    }
+
+    suspend fun updateLiveScrubEnabled(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.LIVE_SCRUB_ENABLED] = enabled }
+    }
+
+    suspend fun updateResumePlaybackAfterReturn(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.RESUME_AFTER_RETURN] = enabled }
+    }
+
+    suspend fun updateUseTextureViewDebug(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.USE_TEXTURE_VIEW_DEBUG] = enabled }
+    }
+
+    suspend fun unlockPlayerDebugOptions() {
+        context.dataStore.edit { it[Keys.PLAYER_DEBUG_UNLOCKED] = true }
+    }
+
+    suspend fun setForceSoftwareDecoderForUri(uriString: String, enabled: Boolean) {
+        context.dataStore.edit { prefs ->
+            val current = prefs[Keys.FORCED_SW_DECODER_URIS].orEmpty()
+            prefs[Keys.FORCED_SW_DECODER_URIS] = if (enabled) {
+                current + uriString
+            } else {
+                current - uriString
+            }
+            if (enabled) {
+                prefs[Keys.FORCED_HW_COMPAT_DECODER_URIS] = prefs[Keys.FORCED_HW_COMPAT_DECODER_URIS].orEmpty() - uriString
+            }
+        }
+    }
+
+    suspend fun setPerFileDecoderMode(uriString: String, modeName: String?) {
+        context.dataStore.edit { prefs ->
+            val sw = prefs[Keys.FORCED_SW_DECODER_URIS].orEmpty() - uriString
+            val hwCompat = prefs[Keys.FORCED_HW_COMPAT_DECODER_URIS].orEmpty() - uriString
+            prefs[Keys.FORCED_SW_DECODER_URIS] = if (modeName == "SW") sw + uriString else sw
+            prefs[Keys.FORCED_HW_COMPAT_DECODER_URIS] = if (modeName == "HW_COMPAT") hwCompat + uriString else hwCompat
+        }
+    }
+
+    suspend fun saveActivePlaybackSnapshot(snapshot: ActivePlaybackSnapshot?) {
+        context.dataStore.edit { prefs ->
+            if (snapshot == null) {
+                prefs.remove(Keys.ACTIVE_PLAYBACK_SNAPSHOT_JSON)
+            } else {
+                val obj = JSONObject().apply {
+                    put("uri", snapshot.uriString)
+                    put("title", snapshot.title)
+                    put("mimeType", snapshot.mimeType ?: "")
+                    put("durationMs", snapshot.durationMs)
+                    put("directPath", snapshot.directFilePath ?: "")
+                    put("isAudioOnly", snapshot.isAudioOnly)
+                    put("positionMs", snapshot.positionMs)
+                    put("speed", snapshot.speed.toDouble())
+                    put("aspectRatio", snapshot.aspectRatioName)
+                    put("volumePct", snapshot.softwareVolumePercent)
+                    put("audioTrackId", snapshot.audioTrackId ?: Int.MIN_VALUE)
+                    put("subtitleTrackId", snapshot.subtitleTrackId ?: Int.MIN_VALUE)
+                    put("subtitleDelayMs", snapshot.subtitleDelayMs)
+                    put("useSwDecoder", snapshot.useSoftwareDecoder)
+                    put("wasPlaying", snapshot.wasPlaying)
+                    put("isMinimized", snapshot.isMinimized)
+                    put("savedAtMs", snapshot.savedAtMs)
+                }
+                prefs[Keys.ACTIVE_PLAYBACK_SNAPSHOT_JSON] = obj.toString()
+            }
+        }
+    }
+
+    suspend fun loadActivePlaybackSnapshot(): ActivePlaybackSnapshot? {
+        val prefs = context.dataStore.data.first()
+        val raw = prefs[Keys.ACTIVE_PLAYBACK_SNAPSHOT_JSON] ?: return null
+        return runCatching {
+            val obj = JSONObject(raw)
+            val uri = obj.optString("uri", "")
+            if (uri.isBlank()) return@runCatching null
+            ActivePlaybackSnapshot(
+                uriString = uri,
+                title = obj.optString("title", "Video"),
+                mimeType = obj.optString("mimeType", "").takeIf { it.isNotBlank() },
+                durationMs = obj.optLong("durationMs", 0L).coerceAtLeast(0L),
+                directFilePath = obj.optString("directPath", "").takeIf { it.isNotBlank() },
+                isAudioOnly = obj.optBoolean("isAudioOnly", false),
+                positionMs = obj.optLong("positionMs", 0L).coerceAtLeast(0L),
+                speed = obj.optDouble("speed", 1.0).toFloat(),
+                aspectRatioName = obj.optString("aspectRatio", AspectRatioMode.FIT.name),
+                softwareVolumePercent = obj.optInt("volumePct", 100).coerceIn(100, 200),
+                audioTrackId = obj.optInt("audioTrackId", Int.MIN_VALUE).takeIf { it != Int.MIN_VALUE },
+                subtitleTrackId = obj.optInt("subtitleTrackId", Int.MIN_VALUE).takeIf { it != Int.MIN_VALUE },
+                subtitleDelayMs = obj.optLong("subtitleDelayMs", 0L),
+                useSoftwareDecoder = obj.optBoolean("useSwDecoder", false),
+                wasPlaying = obj.optBoolean("wasPlaying", false),
+                isMinimized = obj.optBoolean("isMinimized", false),
+                savedAtMs = obj.optLong("savedAtMs", 0L)
+            )
+        }.getOrNull()
     }
 
     suspend fun updateBrightnessGesture(enabled: Boolean) {
@@ -388,14 +551,12 @@ class UserPreferencesRepository(private val context: Context) {
         context.dataStore.edit { it[Keys.AUTO_RESUME] = enabled }
     }
 
-    suspend fun updatePictureSettings(settings: PictureSettings) {
-        context.dataStore.edit { prefs ->
-            prefs[Keys.PICTURE_PRESET] = settings.preset.name
-            prefs[Keys.PICTURE_CONTRAST] = settings.contrast
-            prefs[Keys.PICTURE_BRIGHTNESS] = settings.brightness
-            prefs[Keys.PICTURE_SATURATION] = settings.saturation
-            prefs[Keys.PICTURE_GAMMA] = settings.gamma
-        }
+    suspend fun updateBackgroundPlayEnabled(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.BACKGROUND_PLAY_ENABLED] = enabled }
+    }
+
+    suspend fun updateVaultAutoLockDelayMs(delayMs: Long) {
+        context.dataStore.edit { it[Keys.VAULT_AUTO_LOCK_DELAY_MS] = delayMs }
     }
 
     suspend fun updateSoundSettings(settings: SoundSettings) {
@@ -426,6 +587,169 @@ class UserPreferencesRepository(private val context: Context) {
         context.dataStore.edit { prefs ->
             prefs[Keys.HAS_ACKNOWLEDGED_VAULT_WARNING] = true
         }
+    }
+
+    suspend fun markAllFilesPromptShown() {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.HAS_SHOWN_ALL_FILES_PROMPT] = true
+        }
+    }
+
+    suspend fun createPlaylistAndAdd(name: String, uriStrings: List<String>): UserPlaylist {
+        val cleanName = name.trim().ifBlank { "My Playlist" }
+        val distinctUris = uriStrings.distinct()
+        val created = UserPlaylist(
+            id = java.util.UUID.randomUUID().toString(),
+            name = cleanName,
+            itemUris = distinctUris,
+            createdAtMs = System.currentTimeMillis()
+        )
+        context.dataStore.edit { prefs ->
+            val current = parsePlaylists(prefs[Keys.PLAYLISTS_JSON]).toMutableList()
+            current.add(0, created)
+            prefs[Keys.PLAYLISTS_JSON] = serializePlaylists(current)
+        }
+        return created
+    }
+
+    suspend fun addUrisToPlaylist(playlistId: String, uriStrings: List<String>): UserPlaylist? {
+        if (uriStrings.isEmpty()) return null
+        var updatedTarget: UserPlaylist? = null
+        context.dataStore.edit { prefs ->
+            val current = parsePlaylists(prefs[Keys.PLAYLISTS_JSON])
+            val next = current.map { playlist ->
+                if (playlist.id == playlistId) {
+                    val merged = (playlist.itemUris + uriStrings).distinct()
+                    playlist.copy(itemUris = merged).also { updatedTarget = it }
+                } else {
+                    playlist
+                }
+            }
+            prefs[Keys.PLAYLISTS_JSON] = serializePlaylists(next)
+        }
+        return updatedTarget
+    }
+
+    suspend fun renamePlaylist(playlistId: String, newName: String): UserPlaylist? {
+        val cleanName = newName.trim().ifBlank { return null }
+        var updatedTarget: UserPlaylist? = null
+        context.dataStore.edit { prefs ->
+            val current = parsePlaylists(prefs[Keys.PLAYLISTS_JSON])
+            val next = current.map { playlist ->
+                if (playlist.id == playlistId) {
+                    playlist.copy(name = cleanName).also { updatedTarget = it }
+                } else {
+                    playlist
+                }
+            }
+            prefs[Keys.PLAYLISTS_JSON] = serializePlaylists(next)
+        }
+        return updatedTarget
+    }
+
+    suspend fun deletePlaylist(playlistId: String) {
+        context.dataStore.edit { prefs ->
+            val current = parsePlaylists(prefs[Keys.PLAYLISTS_JSON])
+            prefs[Keys.PLAYLISTS_JSON] = serializePlaylists(current.filterNot { it.id == playlistId })
+        }
+    }
+
+    suspend fun removeUriFromPlaylist(playlistId: String, uriString: String) {
+        context.dataStore.edit { prefs ->
+            val current = parsePlaylists(prefs[Keys.PLAYLISTS_JSON])
+            val next = current.map { playlist ->
+                if (playlist.id == playlistId) {
+                    playlist.copy(itemUris = playlist.itemUris.filterNot { it == uriString })
+                } else {
+                    playlist
+                }
+            }
+            prefs[Keys.PLAYLISTS_JSON] = serializePlaylists(next)
+        }
+    }
+
+    suspend fun movePlaylistItem(playlistId: String, fromIndex: Int, toIndex: Int) {
+        context.dataStore.edit { prefs ->
+            val current = parsePlaylists(prefs[Keys.PLAYLISTS_JSON])
+            val next = current.map { playlist ->
+                if (playlist.id == playlistId &&
+                    fromIndex in playlist.itemUris.indices &&
+                    toIndex in playlist.itemUris.indices &&
+                    fromIndex != toIndex
+                ) {
+                    val mutable = playlist.itemUris.toMutableList()
+                    val moved = mutable.removeAt(fromIndex)
+                    mutable.add(toIndex, moved)
+                    playlist.copy(itemUris = mutable)
+                } else {
+                    playlist
+                }
+            }
+            prefs[Keys.PLAYLISTS_JSON] = serializePlaylists(next)
+        }
+    }
+
+    private fun parseStringList(raw: String?): List<String> {
+        if (raw.isNullOrBlank()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            buildList(arr.length()) {
+                for (i in 0 until arr.length()) {
+                    arr.optString(i).takeIf { it.isNotBlank() }?.let(::add)
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun serializeStringList(list: List<String>): String {
+        val arr = JSONArray()
+        list.forEach { arr.put(it) }
+        return arr.toString()
+    }
+
+    private fun parsePlaylists(raw: String?): List<UserPlaylist> {
+        if (raw.isNullOrBlank()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            buildList(arr.length()) {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val id = obj.optString("id", "").trim()
+                    val name = obj.optString("name", "").trim()
+                    if (id.isBlank() || name.isBlank()) continue
+                    val urisArr = obj.optJSONArray("uris")
+                    val uris = buildList {
+                        if (urisArr != null) {
+                            for (j in 0 until urisArr.length()) {
+                                urisArr.optString(j).takeIf { it.isNotBlank() }?.let(::add)
+                            }
+                        }
+                    }
+                    add(
+                        UserPlaylist(
+                            id = id,
+                            name = name,
+                            itemUris = uris,
+                            createdAtMs = obj.optLong("createdAt", 0L)
+                        )
+                    )
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun serializePlaylists(playlists: List<UserPlaylist>): String {
+        val arr = JSONArray()
+        playlists.forEach { pl ->
+            val obj = JSONObject().apply {
+                put("id", pl.id)
+                put("name", pl.name)
+                put("createdAt", pl.createdAtMs)
+                put("uris", JSONArray(pl.itemUris))
+            }
+            arr.put(obj)
+        }
+        return arr.toString()
     }
 
     suspend fun recordFailedPinAttempt(maxAttempts: Int = 5, lockoutDurationMs: Long = 30_000L) {
@@ -478,10 +802,14 @@ class UserPreferencesRepository(private val context: Context) {
     suspend fun getResumePositionMs(uriString: String): Long {
         val prefs = context.dataStore.data.first()
         val raw = prefs[Keys.RESUME_POSITIONS_JSON] ?: return 0L
-        return parseResumeEntries(raw)
+        val entry = parseResumeEntries(raw)
             .firstOrNull { it.uriString == uriString }
-            ?.positionMs
-            ?: 0L
+            ?: return 0L
+        val dur = entry.durationMs
+        if (isResumeFinished(entry.positionMs, dur)) {
+            return 0L
+        }
+        return entry.positionMs
     }
 
     suspend fun saveResumePosition(uriString: String, positionMs: Long, durationMs: Long) {
@@ -490,10 +818,10 @@ class UserPreferencesRepository(private val context: Context) {
                 .filterNot { it.uriString == uriString }
                 .toMutableList()
 
-            val isFinished = durationMs > 0L && (
-                positionMs >= durationMs - COMPLETION_THRESHOLD_MS ||
-                    (durationMs > 30_000L && positionMs.toFloat() / durationMs.toFloat() >= 0.98f)
-                )
+            val isFinished = isResumeFinished(positionMs, durationMs)
+            if (isFinished) {
+                prefs[Keys.WATCHED_VIDEO_URIS] = prefs[Keys.WATCHED_VIDEO_URIS].orEmpty() + uriString
+            }
 
             if (!isFinished && positionMs >= MIN_RESUME_SAVE_MS) {
                 existing.add(
@@ -552,9 +880,174 @@ class UserPreferencesRepository(private val context: Context) {
         return array.toString()
     }
 
+    suspend fun getPerFilePlaybackPrefs(uriString: String): PerFilePlaybackPrefs? {
+        val prefs = context.dataStore.data.first()
+        val raw = prefs[Keys.PER_FILE_PLAYBACK_PREFS_JSON] ?: return null
+        return parsePerFilePlaybackPrefs(raw).firstOrNull { it.uriString == uriString }
+    }
+
+    suspend fun updatePerFilePlaybackPrefs(
+        uriString: String,
+        speed: Float? = null,
+        clearSpeed: Boolean = false,
+        audioTrackId: Int? = null,
+        updateAudioTrack: Boolean = false,
+        subtitleTrackId: Int? = null,
+        updateSubtitleTrack: Boolean = false,
+        subtitleDelayMs: Long? = null,
+        updateSubtitleDelay: Boolean = false,
+        decoderModeName: String? = null,
+        updateDecoderMode: Boolean = false
+    ) {
+        context.dataStore.edit { prefs ->
+            val currentList = parsePerFilePlaybackPrefs(prefs[Keys.PER_FILE_PLAYBACK_PREFS_JSON])
+            val prev = currentList.firstOrNull { it.uriString == uriString }
+            val merged = mergePerFilePlaybackPrefs(
+                prev = prev,
+                uriString = uriString,
+                speed = speed,
+                clearSpeed = clearSpeed,
+                audioTrackId = audioTrackId,
+                updateAudioTrack = updateAudioTrack,
+                subtitleTrackId = subtitleTrackId,
+                updateSubtitleTrack = updateSubtitleTrack,
+                subtitleDelayMs = subtitleDelayMs,
+                updateSubtitleDelay = updateSubtitleDelay,
+                decoderModeName = decoderModeName,
+                updateDecoderMode = updateDecoderMode,
+                nowMs = System.currentTimeMillis()
+            )
+            val updated = upsertPerFilePlaybackPrefs(currentList, merged)
+            prefs[Keys.PER_FILE_PLAYBACK_PREFS_JSON] = serializePerFilePlaybackPrefs(updated)
+        }
+    }
+
     companion object {
         private const val MAX_RESUME_ENTRIES = 100
+        private const val MAX_RECENT_AUDIO_ENTRIES = 50
+        internal const val MAX_PER_FILE_PREFS_ENTRIES = 300
         private const val MIN_RESUME_SAVE_MS = 2_000L
         private const val COMPLETION_THRESHOLD_MS = 3_000L
+
+        internal fun isResumeFinished(positionMs: Long, durationMs: Long): Boolean {
+            if (durationMs <= 0L) return false
+            return positionMs >= (durationMs - COMPLETION_THRESHOLD_MS).coerceAtLeast(0L) ||
+                positionMs * 100L >= durationMs * 90L
+        }
+
+        internal fun mergePerFilePlaybackPrefs(
+            prev: PerFilePlaybackPrefs?,
+            uriString: String,
+            speed: Float? = null,
+            clearSpeed: Boolean = false,
+            audioTrackId: Int? = null,
+            updateAudioTrack: Boolean = false,
+            subtitleTrackId: Int? = null,
+            updateSubtitleTrack: Boolean = false,
+            subtitleDelayMs: Long? = null,
+            updateSubtitleDelay: Boolean = false,
+            decoderModeName: String? = null,
+            updateDecoderMode: Boolean = false,
+            nowMs: Long = System.currentTimeMillis()
+        ): PerFilePlaybackPrefs {
+            val resolvedSpeed = when {
+                clearSpeed -> null
+                speed != null -> speed.coerceIn(0.25f, 3.0f)
+                else -> prev?.speed
+            }
+            val resolvedAudio = if (updateAudioTrack) audioTrackId else prev?.audioTrackId
+            val resolvedSub = if (updateSubtitleTrack) subtitleTrackId else prev?.subtitleTrackId
+            val resolvedSubDelay = if (updateSubtitleDelay) subtitleDelayMs else prev?.subtitleDelayMs
+            val resolvedDecoder = if (updateDecoderMode) decoderModeName else prev?.decoderModeName
+            return PerFilePlaybackPrefs(
+                uriString = uriString,
+                speed = resolvedSpeed,
+                audioTrackId = resolvedAudio,
+                subtitleTrackId = resolvedSub,
+                subtitleDelayMs = resolvedSubDelay,
+                decoderModeName = resolvedDecoder,
+                updatedAtMs = nowMs
+            )
+        }
+
+        internal fun upsertPerFilePlaybackPrefs(
+            existing: List<PerFilePlaybackPrefs>,
+            updatedEntry: PerFilePlaybackPrefs,
+            maxEntries: Int = MAX_PER_FILE_PREFS_ENTRIES
+        ): List<PerFilePlaybackPrefs> {
+            val filtered = existing.filterNot { it.uriString == updatedEntry.uriString }
+            val hasAnySetting = updatedEntry.speed != null ||
+                updatedEntry.audioTrackId != null ||
+                updatedEntry.subtitleTrackId != null ||
+                updatedEntry.subtitleDelayMs != null ||
+                updatedEntry.decoderModeName != null
+            val next = if (hasAnySetting) listOf(updatedEntry) + filtered else filtered
+            return next
+                .sortedByDescending { it.updatedAtMs }
+                .take(maxEntries)
+        }
+
+        internal fun parsePerFilePlaybackPrefs(raw: String?): List<PerFilePlaybackPrefs> {
+            if (raw.isNullOrBlank()) return emptyList()
+            return runCatching {
+                val array = JSONArray(raw)
+                buildList(array.length()) {
+                    for (i in 0 until array.length()) {
+                        val obj = array.optJSONObject(i) ?: continue
+                        val uri = obj.optString("uri", "")
+                        if (uri.isBlank()) continue
+                        val speed = if (obj.has("speed") && !obj.isNull("speed")) {
+                            obj.optDouble("speed", Double.NaN).takeIf { !it.isNaN() }?.toFloat()
+                        } else {
+                            null
+                        }
+                        val audioId = if (obj.has("audioId") && !obj.isNull("audioId")) {
+                            obj.optInt("audioId")
+                        } else {
+                            null
+                        }
+                        val subId = if (obj.has("subId") && !obj.isNull("subId")) {
+                            obj.optInt("subId")
+                        } else {
+                            null
+                        }
+                        val subDelay = if (obj.has("subDelayMs") && !obj.isNull("subDelayMs")) {
+                            obj.optLong("subDelayMs")
+                        } else {
+                            null
+                        }
+                        val decoder = obj.optString("decoder", "").takeIf { it.isNotBlank() }
+                        add(
+                            PerFilePlaybackPrefs(
+                                uriString = uri,
+                                speed = speed,
+                                audioTrackId = audioId,
+                                subtitleTrackId = subId,
+                                subtitleDelayMs = subDelay,
+                                decoderModeName = decoder,
+                                updatedAtMs = obj.optLong("updatedAt", 0L).coerceAtLeast(0L)
+                            )
+                        )
+                    }
+                }
+            }.getOrDefault(emptyList())
+        }
+
+        internal fun serializePerFilePlaybackPrefs(entries: List<PerFilePlaybackPrefs>): String {
+            val array = JSONArray()
+            for (entry in entries) {
+                val obj = JSONObject().apply {
+                    put("uri", entry.uriString)
+                    entry.speed?.let { put("speed", it.toDouble()) }
+                    entry.audioTrackId?.let { put("audioId", it) }
+                    entry.subtitleTrackId?.let { put("subId", it) }
+                    entry.subtitleDelayMs?.let { put("subDelayMs", it) }
+                    entry.decoderModeName?.let { put("decoder", it) }
+                    put("updatedAt", entry.updatedAtMs)
+                }
+                array.put(obj)
+            }
+            return array.toString()
+        }
     }
 }

@@ -1,17 +1,18 @@
 package com.ovsplay.app.ui.screens.player
 
+import android.content.pm.ActivityInfo
+import android.graphics.Bitmap
 import android.net.Uri
+import android.view.SurfaceView
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.ovsplay.app.core.preferences.AudioChannelMode
-import com.ovsplay.app.core.preferences.PicturePreset
 import com.ovsplay.app.core.preferences.PlayerOrientationPreference
 import com.ovsplay.app.core.preferences.SoundProfilePreset
-import com.ovsplay.app.core.preferences.SubtitleColorPreset
-import com.ovsplay.app.core.preferences.SubtitleSizePreset
 import com.ovsplay.app.core.preferences.UserPreferencesRepository
 import com.ovsplay.app.core.preferences.UserSettings
+import com.ovsplay.app.playback.engine.DecoderMode
 import com.ovsplay.app.playback.model.AspectRatioMode
 import com.ovsplay.app.playback.repository.AbRepeatState
 import com.ovsplay.app.playback.repository.PlaybackRepository
@@ -28,7 +29,6 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import org.videolan.libvlc.util.VLCVideoLayout
 
 sealed interface PlayerEvent {
     data class ShowMessage(val message: String) : PlayerEvent
@@ -66,6 +66,8 @@ class PlayerViewModel(
     private val viewControls = MutableStateFlow(PlayerViewControls())
     private val _events = MutableSharedFlow<PlayerEvent>(extraBufferCapacity = 8)
     val events: SharedFlow<PlayerEvent> = _events.asSharedFlow()
+
+    val frozenFrameOverlay: StateFlow<Bitmap?> = playbackRepository.frozenFrameOverlay
 
     private var preHoldSpeed: Float? = null
 
@@ -133,13 +135,11 @@ class PlayerViewModel(
             bluetoothAudioDelayMs = settings.bluetoothAudioDelayMs,
             autoRotateEnabled = settings.autoRotateEnabled,
             autoPipOnExit = settings.autoPipOnExit,
+            backgroundPlayEnabled = settings.backgroundPlayEnabled,
             defaultOrientation = settings.defaultOrientation,
             sessionOrientationOverride = ctrls.sessionOrientationOverride,
-            pictureSettings = settings.pictureSettings,
             soundSettings = snap.engineState.soundSettings,
             subtitlesEnabled = settings.subtitlesEnabled,
-            subtitleSize = settings.subtitleSize,
-            subtitleColor = settings.subtitleColor,
             isHold2xActive = ctrls.isHold2xActive,
             isMinimized = isMinimized,
             isCurrentMediaPrivate = snap.media?.isPrivate == true ||
@@ -149,9 +149,13 @@ class PlayerViewModel(
             isLocked = ctrls.isLocked,
             lockOverlayVisible = ctrls.lockOverlayVisible,
             doubleTapSeekSeconds = settings.doubleTapSeekSeconds,
+            liveScrubEnabled = settings.liveScrubEnabled,
+            resumePlaybackAfterReturn = settings.resumePlaybackAfterReturn,
+            useTextureViewDebug = settings.useTextureViewDebug,
             enableBrightnessGesture = settings.enableBrightnessGesture,
             enableVolumeGesture = settings.enableVolumeGesture,
             enableHorizontalSeekGesture = settings.enableHorizontalSeekGesture,
+            isAudioFavorite = snap.media != null && snap.media.uri.toString() in settings.favoriteAudioUris,
             resumePlaybackAutomatically = settings.resumePlaybackAutomatically,
             activePanel = ctrls.activePanel,
             controlsVisible = ctrls.controlsVisible
@@ -176,7 +180,11 @@ class PlayerViewModel(
     }
 
     fun onSeekTo(positionMs: Long) {
-        playbackRepository.seekTo(positionMs)
+        playbackRepository.seekTo(positionMs, exact = false)
+    }
+
+    fun onJumpToTime(positionMs: Long) {
+        playbackRepository.seekTo(positionMs, exact = true)
     }
 
     fun onScrubTo(positionMs: Long) {
@@ -184,15 +192,73 @@ class PlayerViewModel(
     }
 
     fun onSkipBySeconds(deltaSeconds: Int) {
-        val current = playbackRepository.engineState.value.positionMs
-        playbackRepository.seekTo(current + deltaSeconds * 1_000L)
+        playbackRepository.accumulateDoubleTapSeek(deltaSeconds * 1_000L)
     }
 
-    fun onDoubleTapSkip(forward: Boolean) {
-        val current = playbackRepository.engineState.value.positionMs
-        val delta = uiState.value.doubleTapSeekSeconds * 1_000L
-        val target = if (forward) current + delta else current - delta
-        playbackRepository.seekTo(target)
+    fun onDoubleTapSkip(forward: Boolean): Long {
+        val stepMs = uiState.value.doubleTapSeekSeconds * 1_000L
+        val signedStepMs = if (forward) stepMs else -stepMs
+        val (totalDeltaMs, _) = playbackRepository.accumulateDoubleTapSeek(signedStepMs)
+        return totalDeltaMs / 1_000L
+    }
+
+    fun onRetryWithSoftwareDecoder() {
+        viewModelScope.launch {
+            playbackRepository.retryWithSoftwareDecoder()
+        }
+    }
+
+    fun onSwitchDecoderMode(mode: DecoderMode) {
+        viewModelScope.launch {
+            playbackRepository.switchDecoderModeAndReopen(
+                mode = mode,
+                caller = "UserDecoderChoice"
+            )
+        }
+    }
+
+    fun onSwitchDecoderForFile(forceSoftwareDecoder: Boolean) {
+        onSwitchDecoderMode(if (forceSoftwareDecoder) DecoderMode.SW else DecoderMode.HW)
+    }
+
+    fun onLiveScrubToggled(enabled: Boolean) {
+        viewModelScope.launch {
+            preferencesRepository.updateLiveScrubEnabled(enabled)
+        }
+    }
+
+    fun onResumeAfterReturnToggled(enabled: Boolean) {
+        viewModelScope.launch {
+            preferencesRepository.updateResumePlaybackAfterReturn(enabled)
+        }
+    }
+
+    fun onRegisterSurfaceView(surfaceView: SurfaceView) {
+        playbackRepository.registerSurfaceView(surfaceView)
+    }
+
+    fun onUnregisterSurfaceView(surfaceView: SurfaceView) {
+        playbackRepository.unregisterSurfaceView(surfaceView)
+    }
+
+    fun onSurfaceViewCreated(surfaceView: SurfaceView, width: Int, height: Int) {
+        playbackRepository.onSurfaceViewCreated(surfaceView, width, height)
+    }
+
+    fun onSurfaceViewChanged(surfaceView: SurfaceView, width: Int, height: Int, source: String) {
+        playbackRepository.onSurfaceViewChanged(surfaceView, width, height, source)
+    }
+
+    fun onSurfaceViewDestroyed(surfaceView: SurfaceView) {
+        playbackRepository.onSurfaceViewDestroyed(surfaceView)
+    }
+
+    fun onTextureFrameRendered() {
+        playbackRepository.onTextureFrameRendered()
+    }
+
+    fun syncSurfaceSizeAndAspect(reason: String) {
+        playbackRepository.syncSurfaceSizeAndAspect(reason)
     }
 
     fun onNextClicked() {
@@ -239,18 +305,6 @@ class PlayerViewModel(
         preHoldSpeed = null
         viewControls.update { it.copy(isHold2xActive = false) }
         playbackRepository.setSpeed(restoreSpeed)
-    }
-
-    fun onSubtitleSizeSelected(size: SubtitleSizePreset) {
-        viewModelScope.launch {
-            playbackRepository.setSubtitleSize(size)
-        }
-    }
-
-    fun onSubtitleColorSelected(color: SubtitleColorPreset) {
-        viewModelScope.launch {
-            playbackRepository.setSubtitleColor(color)
-        }
     }
 
     fun onCaptureScreenshot() {
@@ -321,16 +375,15 @@ class PlayerViewModel(
         _events.tryEmit(PlayerEvent.ShowMessage("Aspect: ${next.label}"))
     }
 
-    fun onPicturePresetSelected(preset: PicturePreset) {
-        playbackRepository.setPicturePreset(preset)
-    }
-
-    fun onPictureAdjustmentsChanged(contrast: Float, brightness: Float, saturation: Float) {
-        playbackRepository.setPictureAdjustments(contrast, brightness, saturation)
-    }
-
-    fun onResetPictureSettings() {
-        playbackRepository.setPicturePreset(PicturePreset.ORIGINAL)
+    fun onBackgroundPlayToggled(enabled: Boolean) {
+        viewModelScope.launch {
+            preferencesRepository.updateBackgroundPlayEnabled(enabled)
+        }
+        _events.tryEmit(
+            PlayerEvent.ShowMessage(
+                if (enabled) "Background play enabled." else "Background play off."
+            )
+        )
     }
 
     fun onAudioTrackSelected(trackId: Int) {
@@ -579,26 +632,20 @@ class PlayerViewModel(
         viewControls.update { it.copy(activePanel = PlayerPanel.NONE) }
     }
 
-    fun attachVideoLayout(layout: VLCVideoLayout) {
-        playbackRepository.attachVideoLayout(layout)
-    }
-
-    fun detachVideoLayout(layout: VLCVideoLayout) {
-        playbackRepository.detachVideoLayout(layout)
-    }
-
-    fun onBackgrounded() {
-        playbackRepository.onBackgroundedAsync()
-    }
-
-    fun onForegroundResume() {
-        playbackRepository.onForegroundResume()
+    fun desiredAndroidScreenOrientation(): Int {
+        return when (uiState.value.effectiveOrientation) {
+            PlayerOrientationPreference.LOCKED_CURRENT -> ActivityInfo.SCREEN_ORIENTATION_LOCKED
+            PlayerOrientationPreference.AUTO -> ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR
+            PlayerOrientationPreference.LANDSCAPE -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            PlayerOrientationPreference.PORTRAIT -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        }
     }
 
     fun onPictureInPictureChanged(inPip: Boolean) {
         if (inPip) {
             preHoldSpeed = null
         }
+        playbackRepository.onPipTransition(inPip)
         viewControls.update {
             it.copy(
                 isInPictureInPictureMode = inPip,
@@ -606,6 +653,7 @@ class PlayerViewModel(
                 isHold2xActive = if (inPip) false else it.isHold2xActive
             )
         }
+        playbackRepository.syncSurfaceSizeAndAspect(if (inPip) "PiP_enter" else "PiP_exit")
     }
 
     fun onMinimizePlayer() {
@@ -636,6 +684,22 @@ class PlayerViewModel(
         preHoldSpeed = null
         viewControls.update { PlayerViewControls() }
         playbackRepository.stopAndClearSession()
+    }
+
+    fun onToggleFavoriteCurrentAudio() {
+        playbackRepository.toggleCurrentAudioFavorite()
+    }
+
+    fun onRemoveQueueIndex(index: Int) {
+        playbackRepository.removeQueueIndex(index)
+    }
+
+    fun onMoveQueueItem(fromIndex: Int, toIndex: Int) {
+        playbackRepository.moveQueueItem(fromIndex, toIndex)
+    }
+
+    fun onClearUpcomingQueue() {
+        playbackRepository.clearUpcomingQueue()
     }
 
     companion object {
