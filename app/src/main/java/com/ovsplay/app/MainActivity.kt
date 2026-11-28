@@ -28,7 +28,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
-import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.lifecycleScope
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
@@ -36,6 +36,7 @@ import androidx.navigation.compose.rememberNavController
 import com.ovsplay.app.core.permissions.MediaPermissionHelper
 import com.ovsplay.app.core.permissions.MediaPermissionState
 import com.ovsplay.app.core.preferences.UserSettings
+import com.ovsplay.app.playback.debug.PlaybackDiagnosticLog
 import com.ovsplay.app.playback.engine.PlaybackStatus
 import com.ovsplay.app.ui.screens.home.HomeScreen
 import com.ovsplay.app.ui.screens.home.HomeViewModel
@@ -45,6 +46,7 @@ import com.ovsplay.app.ui.screens.player.PlayerViewModel
 import com.ovsplay.app.ui.screens.settings.AboutScreen
 import com.ovsplay.app.ui.screens.settings.AppUpdateDialog
 import com.ovsplay.app.ui.theme.OVSPlayTheme
+import kotlinx.coroutines.launch
 
 private object AppRoutes {
     const val HOME = "home"
@@ -114,6 +116,12 @@ class MainActivity : FragmentActivity() {
 
         // Silent rate-limited check for GitHub Releases updates on app launch
         app.updateManager.checkSilentlyOnLaunch()
+
+        if (savedInstanceState != null) {
+            lifecycleScope.launch {
+                app.playbackRepository.restoreSnapshotAfterProcessDeathIfNeeded()
+            }
+        }
 
         setContent {
             val settings by app.preferencesRepository.settingsFlow.collectAsState(
@@ -294,6 +302,7 @@ class MainActivity : FragmentActivity() {
                                 events = playerViewModel.events,
                                 onPlayPauseClicked = playerViewModel::onPlayPauseClicked,
                                 onSeekTo = playerViewModel::onSeekTo,
+                                onJumpToTime = playerViewModel::onJumpToTime,
                                 onScrubTo = playerViewModel::onScrubTo,
                                 onDoubleTapSkip = playerViewModel::onDoubleTapSkip,
                                 onStartHold2x = playerViewModel::onStartHold2x,
@@ -302,6 +311,7 @@ class MainActivity : FragmentActivity() {
                                 onPreviousClicked = playerViewModel::onPreviousClicked,
                                 onPlayQueueIndex = playerViewModel::onPlayQueueIndex,
                                 onRetryClicked = playerViewModel::onRetryClicked,
+                                onRetryWithSoftwareDecoder = playerViewModel::onRetryWithSoftwareDecoder,
                                 onSpeedSelected = playerViewModel::onSpeedSelected,
                                 onToggleMute = playerViewModel::onToggleMute,
                                 onSoftwareVolumeBoostChanged = playerViewModel::onSoftwareVolumeBoostChanged,
@@ -347,6 +357,7 @@ class MainActivity : FragmentActivity() {
                                 onToggleLockOverlay = playerViewModel::onToggleLockOverlay,
                                 onHideLockOverlay = playerViewModel::onHideLockOverlay,
                                 onDoubleTapSeekSecondsSelected = playerViewModel::onDoubleTapSeekSecondsSelected,
+                                onLiveScrubToggled = playerViewModel::onLiveScrubToggled,
                                 onBrightnessGestureToggled = playerViewModel::onBrightnessGestureToggled,
                                 onVolumeGestureToggled = playerViewModel::onVolumeGestureToggled,
                                 onHorizontalSeekGestureToggled = playerViewModel::onHorizontalSeekGestureToggled,
@@ -360,8 +371,7 @@ class MainActivity : FragmentActivity() {
                                 onDismissPanel = playerViewModel::onDismissPanel,
                                 onAttachVideoLayout = playerViewModel::attachVideoLayout,
                                 onDetachVideoLayout = playerViewModel::detachVideoLayout,
-                                onBackgrounded = playerViewModel::onBackgrounded,
-                                onForegroundResume = playerViewModel::onForegroundResume,
+                                onSurfaceSizeChanged = playerViewModel::onSurfaceSizeChanged,
                                 onMinimize = {
                                     playerViewModel.onMinimizePlayer()
                                     navController.popBackStack()
@@ -406,6 +416,25 @@ class MainActivity : FragmentActivity() {
                         composable(AppRoutes.ABOUT) {
                             AboutScreen(
                                 updateState = updateState,
+                                useTextureViewDebug = settings.useTextureViewDebug,
+                                playerDebugOptionsUnlocked = settings.playerDebugOptionsUnlocked,
+                                onUnlockDebugOptions = {
+                                    lifecycleScope.launch {
+                                        app.preferencesRepository.unlockPlayerDebugOptions()
+                                    }
+                                },
+                                onToggleTextureViewDebug = { enabled ->
+                                    lifecycleScope.launch {
+                                        app.preferencesRepository.updateUseTextureViewDebug(enabled)
+                                    }
+                                },
+                                onCopyDebugLog = {
+                                    PlaybackDiagnosticLog.dumpFormatted(
+                                        surfaceMode = if (settings.useTextureViewDebug) "TextureView" else "SurfaceView",
+                                        decoderMode = playerUiState.engineState.decoderModeLabel,
+                                        activeMediaTitle = playerUiState.media?.title
+                                    )
+                                },
                                 onCheckForUpdates = app.updateManager::checkManually,
                                 onDownloadAndInstall = app.updateManager::downloadAndInstallLatestApk,
                                 onOpenReleaseUrl = app.updateManager::openReleasePageInBrowser,
@@ -450,12 +479,13 @@ class MainActivity : FragmentActivity() {
 
     private fun buildPipParams(): PictureInPictureParams {
         val st = playerViewModel.uiState.value
-        val w = st.engineState.videoWidth.takeIf { it > 0 } ?: st.media?.width?.takeIf { it > 0 } ?: 16
-        val h = st.engineState.videoHeight.takeIf { it > 0 } ?: st.media?.height?.takeIf { it > 0 } ?: 9
-        val aspectRatio = if (h > w && w > 0 && h > 0) {
-            Rational(9, 16)
-        } else {
-            Rational(16, 9)
+        val rawW = st.engineState.videoWidth.takeIf { it > 0 } ?: st.media?.width?.takeIf { it > 0 } ?: 16
+        val rawH = st.engineState.videoHeight.takeIf { it > 0 } ?: st.media?.height?.takeIf { it > 0 } ?: 9
+        val ratio = rawW.toFloat() / rawH.toFloat().coerceAtLeast(1f)
+        val aspectRatio = when {
+            ratio > 2.39f -> Rational(239, 100)
+            ratio < (1f / 2.39f) -> Rational(100, 239)
+            else -> Rational(rawW, rawH)
         }
 
         val isPlaying = st.engineState.status == PlaybackStatus.PLAYING
@@ -523,20 +553,32 @@ class MainActivity : FragmentActivity() {
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        val activeMedia = app.playbackRepository.currentMedia.value
+        val isPrivatePlayback = activeMedia?.isPrivate == true ||
+            homeViewModel.isMediaUriInPrivateVault(activeMedia?.uri?.toString())
+        if (activeMedia != null && !isPrivatePlayback) {
+            app.playbackRepository.onForegroundResume()
+        }
+    }
+
     override fun onPictureInPictureModeChanged(
         isInPictureInPictureMode: Boolean,
         newConfig: Configuration
     ) {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
         playerViewModel.onPictureInPictureChanged(isInPictureInPictureMode)
-        if (!isInPictureInPictureMode && lifecycle.currentState == Lifecycle.State.CREATED) {
-            app.playbackRepository.onBackgroundedAsync()
+        PlaybackDiagnosticLog.record("PIP", "onPictureInPictureModeChanged active=$isInPictureInPictureMode state=${lifecycle.currentState}")
+        if (!isInPictureInPictureMode && lifecycle.currentState == androidx.lifecycle.Lifecycle.State.CREATED) {
+            playerViewModel.onExitPlayer()
+            stealthPopToHomeAction?.invoke()
         }
     }
 
     override fun onStop() {
         super.onStop()
-        if (!isInPictureInPictureMode) {
+        if (!isInPictureInPictureMode && !isChangingConfigurations) {
             val st = playerViewModel.uiState.value
             val activeMedia = app.playbackRepository.currentMedia.value ?: st.media
             val isPrivatePlayback = st.isCurrentMediaPrivate ||
@@ -547,22 +589,23 @@ class MainActivity : FragmentActivity() {
             if (isPrivatePlayback) {
                 playerViewModel.stopAndClearSession()
                 stealthPopToHomeAction?.invoke()
+            } else if (activeMedia != null) {
+                playerViewModel.onStopHold2x()
+                val keepAudioBg = st.isEffectiveAudioOnly && app.playbackRepository.isMinimized.value
+                app.playbackRepository.onBackgroundedAsync(keepAudioInBackground = keepAudioBg)
             }
             if (wasVaultOpen || isPrivatePlayback) {
                 homeViewModel.onExitPrivateVault()
             } else {
                 homeViewModel.onStealthBackgroundExit()
             }
-            if (!isPrivatePlayback &&
-                app.playbackRepository.isMinimized.value &&
-                app.playbackRepository.currentMedia.value != null
-            ) {
-                app.playbackRepository.onBackgroundedAsync()
-            }
         }
     }
 
     override fun onDestroy() {
+        if (isFinishing) {
+            app.playbackRepository.stopSessionAsync()
+        }
         runCatching { unregisterReceiver(pipActionReceiver) }
         lifecycle.removeObserver(app.mediaRepository)
         super.onDestroy()

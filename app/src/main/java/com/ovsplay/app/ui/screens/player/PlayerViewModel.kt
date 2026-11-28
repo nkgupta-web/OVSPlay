@@ -149,6 +149,7 @@ class PlayerViewModel(
             isLocked = ctrls.isLocked,
             lockOverlayVisible = ctrls.lockOverlayVisible,
             doubleTapSeekSeconds = settings.doubleTapSeekSeconds,
+            liveScrubEnabled = settings.liveScrubEnabled,
             enableBrightnessGesture = settings.enableBrightnessGesture,
             enableVolumeGesture = settings.enableVolumeGesture,
             enableHorizontalSeekGesture = settings.enableHorizontalSeekGesture,
@@ -176,7 +177,11 @@ class PlayerViewModel(
     }
 
     fun onSeekTo(positionMs: Long) {
-        playbackRepository.seekTo(positionMs)
+        playbackRepository.seekTo(positionMs, exact = false)
+    }
+
+    fun onJumpToTime(positionMs: Long) {
+        playbackRepository.seekTo(positionMs, exact = true)
     }
 
     fun onScrubTo(positionMs: Long) {
@@ -184,15 +189,30 @@ class PlayerViewModel(
     }
 
     fun onSkipBySeconds(deltaSeconds: Int) {
-        val current = playbackRepository.engineState.value.positionMs
-        playbackRepository.seekTo(current + deltaSeconds * 1_000L)
+        playbackRepository.accumulateDoubleTapSeek(deltaSeconds * 1_000L)
     }
 
-    fun onDoubleTapSkip(forward: Boolean) {
-        val current = playbackRepository.engineState.value.positionMs
-        val delta = uiState.value.doubleTapSeekSeconds * 1_000L
-        val target = if (forward) current + delta else current - delta
-        playbackRepository.seekTo(target)
+    fun onDoubleTapSkip(forward: Boolean): Long {
+        val stepMs = uiState.value.doubleTapSeekSeconds * 1_000L
+        val signedStepMs = if (forward) stepMs else -stepMs
+        val (totalDeltaMs, _) = playbackRepository.accumulateDoubleTapSeek(signedStepMs)
+        return totalDeltaMs / 1_000L
+    }
+
+    fun onRetryWithSoftwareDecoder() {
+        viewModelScope.launch {
+            playbackRepository.retryWithSoftwareDecoder()
+        }
+    }
+
+    fun onLiveScrubToggled(enabled: Boolean) {
+        viewModelScope.launch {
+            preferencesRepository.updateLiveScrubEnabled(enabled)
+        }
+    }
+
+    fun onSurfaceSizeChanged(width: Int, height: Int) {
+        playbackRepository.updateSurfaceSize(width, height)
     }
 
     fun onNextClicked() {

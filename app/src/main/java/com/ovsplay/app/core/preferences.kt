@@ -114,6 +114,26 @@ data class ResumePositionEntry(
     val updatedAtMs: Long
 )
 
+data class ActivePlaybackSnapshot(
+    val uriString: String,
+    val title: String,
+    val mimeType: String?,
+    val durationMs: Long,
+    val directFilePath: String?,
+    val isAudioOnly: Boolean,
+    val positionMs: Long,
+    val speed: Float,
+    val aspectRatioName: String,
+    val softwareVolumePercent: Int,
+    val audioTrackId: Int?,
+    val subtitleTrackId: Int?,
+    val subtitleDelayMs: Long,
+    val useSoftwareDecoder: Boolean,
+    val wasPlaying: Boolean,
+    val isMinimized: Boolean,
+    val savedAtMs: Long
+)
+
 enum class AccentPreset(val label: String, val colorHex: Long) {
     ELECTRIC_BLUE("Electric Blue", 0xFF2979FF),
     CYBER_CYAN("Cyan", 0xFF00E5FF),
@@ -126,6 +146,9 @@ data class UserSettings(
     val themeMode: AppThemeMode = AppThemeMode.AMOLED,
     val accentColorHex: Long = AccentPreset.ELECTRIC_BLUE.colorHex,
     val doubleTapSeekSeconds: Int = 10,
+    val liveScrubEnabled: Boolean = false,
+    val useTextureViewDebug: Boolean = false,
+    val playerDebugOptionsUnlocked: Boolean = false,
     val enableBrightnessGesture: Boolean = true,
     val enableVolumeGesture: Boolean = true,
     val enableHorizontalSeekGesture: Boolean = true,
@@ -162,6 +185,9 @@ class UserPreferencesRepository(private val context: Context) {
         val THEME_MODE = stringPreferencesKey("theme_mode")
         val ACCENT_COLOR = longPreferencesKey("accent_color")
         val DOUBLE_TAP_SEEK = intPreferencesKey("double_tap_seek")
+        val LIVE_SCRUB_ENABLED = booleanPreferencesKey("live_scrub_enabled")
+        val USE_TEXTURE_VIEW_DEBUG = booleanPreferencesKey("use_texture_view_debug")
+        val PLAYER_DEBUG_UNLOCKED = booleanPreferencesKey("player_debug_options_unlocked")
         val GESTURE_BRIGHTNESS = booleanPreferencesKey("gesture_brightness")
         val GESTURE_VOLUME = booleanPreferencesKey("gesture_volume")
         val GESTURE_SEEK = booleanPreferencesKey("gesture_seek")
@@ -198,6 +224,7 @@ class UserPreferencesRepository(private val context: Context) {
         val SAF_TREE_URIS = stringSetPreferencesKey("saf_tree_uris")
         val HIDDEN_MEDIA_URIS = stringSetPreferencesKey("hidden_media_uris")
         val RESUME_POSITIONS_JSON = stringPreferencesKey("playback_resume_positions_json")
+        val ACTIVE_PLAYBACK_SNAPSHOT_JSON = stringPreferencesKey("active_playback_snapshot_json")
     }
 
     val settingsFlow: Flow<UserSettings> = context.dataStore.data.map { prefs ->
@@ -213,6 +240,9 @@ class UserPreferencesRepository(private val context: Context) {
             } ?: AppThemeMode.AMOLED,
             accentColorHex = prefs[Keys.ACCENT_COLOR] ?: AccentPreset.ELECTRIC_BLUE.colorHex,
             doubleTapSeekSeconds = prefs[Keys.DOUBLE_TAP_SEEK] ?: 10,
+            liveScrubEnabled = prefs[Keys.LIVE_SCRUB_ENABLED] ?: false,
+            useTextureViewDebug = prefs[Keys.USE_TEXTURE_VIEW_DEBUG] ?: false,
+            playerDebugOptionsUnlocked = prefs[Keys.PLAYER_DEBUG_UNLOCKED] ?: false,
             enableBrightnessGesture = prefs[Keys.GESTURE_BRIGHTNESS] ?: true,
             enableVolumeGesture = prefs[Keys.GESTURE_VOLUME] ?: true,
             enableHorizontalSeekGesture = prefs[Keys.GESTURE_SEEK] ?: true,
@@ -370,6 +400,76 @@ class UserPreferencesRepository(private val context: Context) {
 
     suspend fun updateDoubleTapSeekSeconds(seconds: Int) {
         context.dataStore.edit { it[Keys.DOUBLE_TAP_SEEK] = seconds }
+    }
+
+    suspend fun updateLiveScrubEnabled(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.LIVE_SCRUB_ENABLED] = enabled }
+    }
+
+    suspend fun updateUseTextureViewDebug(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.USE_TEXTURE_VIEW_DEBUG] = enabled }
+    }
+
+    suspend fun unlockPlayerDebugOptions() {
+        context.dataStore.edit { it[Keys.PLAYER_DEBUG_UNLOCKED] = true }
+    }
+
+    suspend fun saveActivePlaybackSnapshot(snapshot: ActivePlaybackSnapshot?) {
+        context.dataStore.edit { prefs ->
+            if (snapshot == null) {
+                prefs.remove(Keys.ACTIVE_PLAYBACK_SNAPSHOT_JSON)
+            } else {
+                val obj = JSONObject().apply {
+                    put("uri", snapshot.uriString)
+                    put("title", snapshot.title)
+                    put("mimeType", snapshot.mimeType ?: "")
+                    put("durationMs", snapshot.durationMs)
+                    put("directPath", snapshot.directFilePath ?: "")
+                    put("isAudioOnly", snapshot.isAudioOnly)
+                    put("positionMs", snapshot.positionMs)
+                    put("speed", snapshot.speed.toDouble())
+                    put("aspectRatio", snapshot.aspectRatioName)
+                    put("volumePct", snapshot.softwareVolumePercent)
+                    put("audioTrackId", snapshot.audioTrackId ?: Int.MIN_VALUE)
+                    put("subtitleTrackId", snapshot.subtitleTrackId ?: Int.MIN_VALUE)
+                    put("subtitleDelayMs", snapshot.subtitleDelayMs)
+                    put("useSwDecoder", snapshot.useSoftwareDecoder)
+                    put("wasPlaying", snapshot.wasPlaying)
+                    put("isMinimized", snapshot.isMinimized)
+                    put("savedAtMs", snapshot.savedAtMs)
+                }
+                prefs[Keys.ACTIVE_PLAYBACK_SNAPSHOT_JSON] = obj.toString()
+            }
+        }
+    }
+
+    suspend fun loadActivePlaybackSnapshot(): ActivePlaybackSnapshot? {
+        val prefs = context.dataStore.data.first()
+        val raw = prefs[Keys.ACTIVE_PLAYBACK_SNAPSHOT_JSON] ?: return null
+        return runCatching {
+            val obj = JSONObject(raw)
+            val uri = obj.optString("uri", "")
+            if (uri.isBlank()) return@runCatching null
+            ActivePlaybackSnapshot(
+                uriString = uri,
+                title = obj.optString("title", "Video"),
+                mimeType = obj.optString("mimeType", "").takeIf { it.isNotBlank() },
+                durationMs = obj.optLong("durationMs", 0L).coerceAtLeast(0L),
+                directFilePath = obj.optString("directPath", "").takeIf { it.isNotBlank() },
+                isAudioOnly = obj.optBoolean("isAudioOnly", false),
+                positionMs = obj.optLong("positionMs", 0L).coerceAtLeast(0L),
+                speed = obj.optDouble("speed", 1.0).toFloat(),
+                aspectRatioName = obj.optString("aspectRatio", AspectRatioMode.FIT.name),
+                softwareVolumePercent = obj.optInt("volumePct", 100).coerceIn(100, 200),
+                audioTrackId = obj.optInt("audioTrackId", Int.MIN_VALUE).takeIf { it != Int.MIN_VALUE },
+                subtitleTrackId = obj.optInt("subtitleTrackId", Int.MIN_VALUE).takeIf { it != Int.MIN_VALUE },
+                subtitleDelayMs = obj.optLong("subtitleDelayMs", 0L),
+                useSoftwareDecoder = obj.optBoolean("useSwDecoder", false),
+                wasPlaying = obj.optBoolean("wasPlaying", false),
+                isMinimized = obj.optBoolean("isMinimized", false),
+                savedAtMs = obj.optLong("savedAtMs", 0L)
+            )
+        }.getOrNull()
     }
 
     suspend fun updateBrightnessGesture(enabled: Boolean) {

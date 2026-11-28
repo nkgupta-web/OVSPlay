@@ -1,6 +1,8 @@
 package com.ovsplay.app.ui.screens.settings
 
 import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
@@ -32,6 +34,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Email
 import androidx.compose.material.icons.rounded.GraphicEq
@@ -50,11 +53,14 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -89,6 +95,11 @@ private const val FEEDBACK_EMAIL = "nkapksupport@gmail.com"
 @Composable
 fun AboutScreen(
     updateState: UpdateCheckState,
+    useTextureViewDebug: Boolean = false,
+    playerDebugOptionsUnlocked: Boolean = false,
+    onUnlockDebugOptions: () -> Unit = {},
+    onToggleTextureViewDebug: (Boolean) -> Unit = {},
+    onCopyDebugLog: () -> String = { "" },
     onCheckForUpdates: () -> Unit,
     onDownloadAndInstall: () -> Unit,
     onOpenReleaseUrl: (String) -> Unit,
@@ -99,6 +110,7 @@ fun AboutScreen(
     var showUpdateDialog by remember { mutableStateOf(false) }
     var showLicensesDialog by remember { mutableStateOf(false) }
     var isPreparingApkShare by remember { mutableStateOf(false) }
+    var versionTapCount by remember { mutableIntStateOf(0) }
 
     BackHandler(onBack = onBack)
 
@@ -275,7 +287,27 @@ fun AboutScreen(
                     Surface(
                         shape = RoundedCornerShape(999.dp),
                         color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f))
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .clickable {
+                                if (playerDebugOptionsUnlocked) {
+                                    Toast.makeText(context, "Debug diagnostics enabled", Toast.LENGTH_SHORT).show()
+                                } else {
+                                    versionTapCount++
+                                    if (versionTapCount >= 7) {
+                                        versionTapCount = 0
+                                        onUnlockDebugOptions()
+                                        Toast.makeText(context, "Developer diagnostics unlocked", Toast.LENGTH_SHORT).show()
+                                    } else if (versionTapCount >= 4) {
+                                        Toast.makeText(
+                                            context,
+                                            "${7 - versionTapCount} more taps to unlock diagnostics",
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                    }
+                                }
+                            }
                     ) {
                         Text(
                             text = "v${BuildConfig.VERSION_NAME} • Offline-first",
@@ -585,6 +617,72 @@ fun AboutScreen(
                         subtitle = "Licenses and local data policy",
                         onClick = { showLicensesDialog = true }
                     )
+                }
+            }
+
+            if (playerDebugOptionsUnlocked) {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(20.dp),
+                    color = ABOUT_CARD_BG,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f))
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = Icons.Rounded.BugReport,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "PLAYER DIAGNOSTICS (DEBUG)",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                                Text(
+                                    text = "Use TextureView video output",
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                                    color = Color.White
+                                )
+                                Text(
+                                    text = if (useTextureViewDebug) {
+                                        "Active: TextureView (GLES)"
+                                    } else {
+                                        "Active: SurfaceView (Recommended default for 4K HEVC)"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = ABOUT_TEXT_MUTED
+                                )
+                            }
+                            Switch(
+                                checked = useTextureViewDebug,
+                                onCheckedChange = onToggleTextureViewDebug
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                val text = onCopyDebugLog()
+                                val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                clipboard?.setPrimaryClip(ClipData.newPlainText("OVSPlay Debug Log", text))
+                                Toast.makeText(context, "Debug log copied to clipboard", Toast.LENGTH_SHORT).show()
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Copy debug log (last 300 events)")
+                        }
+                    }
                 }
             }
 

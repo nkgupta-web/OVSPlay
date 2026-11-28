@@ -298,7 +298,9 @@ fun AudioPlayerScreen(
             onValueChange = { fraction ->
                 if (!isScrubbing) isScrubbing = true
                 scrubValue = fraction
-                onScrubTo((fraction * safeDuration).toLong())
+                if (uiState.liveScrubEnabled) {
+                    onScrubTo((fraction * safeDuration).toLong())
+                }
             },
             onValueChangeFinished = {
                 val target = (scrubValue * safeDuration).toLong()

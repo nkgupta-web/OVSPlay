@@ -8,6 +8,7 @@ import android.content.res.Configuration
 import android.media.AudioManager
 import android.provider.Settings
 import android.text.format.Formatter
+import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
@@ -83,6 +84,8 @@ import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material.icons.rounded.Subtitles
 import androidx.compose.material.icons.rounded.Timer
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -93,6 +96,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
@@ -124,6 +128,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -131,9 +136,6 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
-import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.ovsplay.app.core.preferences.AudioChannelMode
 import com.ovsplay.app.core.preferences.PicturePreset
 import com.ovsplay.app.core.preferences.PlayerOrientationPreference
@@ -191,14 +193,16 @@ fun PlayerScreen(
     events: SharedFlow<PlayerEvent>,
     onPlayPauseClicked: () -> Unit,
     onSeekTo: (Long) -> Unit,
+    onJumpToTime: (Long) -> Unit = {},
     onScrubTo: (Long) -> Unit,
-    onDoubleTapSkip: (Boolean) -> Unit,
+    onDoubleTapSkip: (Boolean) -> Long,
     onStartHold2x: () -> Unit,
     onStopHold2x: () -> Unit,
     onNextClicked: () -> Unit,
     onPreviousClicked: () -> Unit,
     onPlayQueueIndex: (Int) -> Unit,
     onRetryClicked: () -> Unit,
+    onRetryWithSoftwareDecoder: () -> Unit = {},
     onSpeedSelected: (Float) -> Unit,
     onToggleMute: () -> Unit,
     onSoftwareVolumeBoostChanged: (Int) -> Unit,
@@ -240,6 +244,7 @@ fun PlayerScreen(
     onToggleLockOverlay: () -> Unit,
     onHideLockOverlay: () -> Unit,
     onDoubleTapSeekSecondsSelected: (Int) -> Unit,
+    onLiveScrubToggled: (Boolean) -> Unit = {},
     onBrightnessGestureToggled: (Boolean) -> Unit,
     onVolumeGestureToggled: (Boolean) -> Unit,
     onHorizontalSeekGestureToggled: (Boolean) -> Unit,
@@ -253,14 +258,12 @@ fun PlayerScreen(
     onDismissPanel: () -> Unit,
     onAttachVideoLayout: (VLCVideoLayout) -> Unit,
     onDetachVideoLayout: (VLCVideoLayout) -> Unit,
-    onBackgrounded: () -> Unit,
-    onForegroundResume: () -> Unit,
+    onSurfaceSizeChanged: (Int, Int) -> Unit = { _, _ -> },
     onMinimize: () -> Unit,
     onCloseSession: () -> Unit
 ) {
     val context = LocalContext.current
     val view = LocalView.current
-    val lifecycleOwner = LocalLifecycleOwner.current
     val configuration = LocalConfiguration.current
     val coroutineScope = rememberCoroutineScope()
     val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
@@ -290,35 +293,17 @@ fun PlayerScreen(
         }
     }
 
-    var wasStopped by remember { mutableStateOf(false) }
-    DisposableEffect(lifecycleOwner) {
-        val observer = LifecycleEventObserver { _, event ->
-            when (event) {
-                Lifecycle.Event.ON_STOP -> {
-                    val activityInPip = context.findActivity()?.isInPictureInPictureMode == true
-                    if (!latestState.isInPictureInPictureMode &&
-                        !activityInPip &&
-                        !latestState.isCurrentMediaPrivate
-                    ) {
-                        wasStopped = true
-                        onStopHold2x()
-                        onBackgrounded()
-                    } else if (latestState.isCurrentMediaPrivate) {
-                        onStopHold2x()
-                    }
-                }
-                Lifecycle.Event.ON_RESUME -> {
-                    if (wasStopped) {
-                        wasStopped = false
-                        onForegroundResume()
-                    }
-                }
-                else -> Unit
-            }
-        }
-        lifecycleOwner.lifecycle.addObserver(observer)
+    // Restore system brightness when leaving the player screen
+    DisposableEffect(Unit) {
         onDispose {
-            lifecycleOwner.lifecycle.removeObserver(observer)
+            onStopHold2x()
+            context.findActivity()?.window?.let { win ->
+                val lp = win.attributes
+                if (lp.screenBrightness != WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE) {
+                    lp.screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+                    win.attributes = lp
+                }
+            }
         }
     }
 
@@ -412,12 +397,14 @@ fun PlayerScreen(
     val latestOnToggleControls by rememberUpdatedState(onToggleControls)
     val latestOnToggleLockOverlay by rememberUpdatedState(onToggleLockOverlay)
     val latestOnVolumeBoost by rememberUpdatedState(onSoftwareVolumeBoostChanged)
+    val latestOnSurfaceSizeChanged by rememberUpdatedState(onSurfaceSizeChanged)
 
     val audioManager = remember(context) {
         context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
     }
     val density = LocalDensity.current
-    val edgeGuardPx = with(density) { 36.dp.toPx() }
+    val verticalEdgeGuardPx = with(density) { 36.dp.toPx() }
+    val horizontalEdgeGuardPx = with(density) { 24.dp.toPx() }
 
     BoxWithConstraints(
         modifier = Modifier
@@ -440,17 +427,26 @@ fun PlayerScreen(
         Box(
             modifier = videoCanvasModifier.background(Color.Black)
         ) {
+            val shouldKeepScreenOn = engineState.status == PlaybackStatus.PLAYING && !isInPip
             AndroidView(
                 modifier = Modifier.fillMaxSize(),
                 factory = { ctx ->
                     VLCVideoLayout(ctx).apply {
-                        keepScreenOn = true
+                        keepScreenOn = shouldKeepScreenOn
+                        addOnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
+                            val newW = right - left
+                            val newH = bottom - top
+                            if (newW > 0 && newH > 0 && (newW != oldRight - oldLeft || newH != oldBottom - oldTop)) {
+                                latestOnSurfaceSizeChanged(newW, newH)
+                            }
+                        }
                         onAttachVideoLayout(this)
                     }
                 },
                 update = { layout ->
-                    layout.keepScreenOn = engineState.status == PlaybackStatus.PLAYING
-                    onAttachVideoLayout(layout)
+                    if (layout.keepScreenOn != shouldKeepScreenOn) {
+                        layout.keepScreenOn = shouldKeepScreenOn
+                    }
                 },
                 onRelease = { layout ->
                     layout.keepScreenOn = false
@@ -497,13 +493,17 @@ fun PlayerScreen(
                                 ) {
                                     return@detectTapGestures
                                 }
+                                if (offset.x < horizontalEdgeGuardPx ||
+                                    offset.x > size.width - horizontalEdgeGuardPx
+                                ) {
+                                    return@detectTapGestures
+                                }
                                 markInteraction()
                                 val isForward = offset.x >= size.width / 2f
-                                latestOnDoubleTapSkip(isForward)
-                                val sec = st.doubleTapSeekSeconds
+                                val accumulatedDeltaSec = latestOnDoubleTapSkip(isForward)
                                 doubleTapBadge = GestureBadgeState(
-                                    icon = if (isForward) Icons.Rounded.FastForward else Icons.Rounded.FastRewind,
-                                    primaryText = if (isForward) "+${sec}s" else "-${sec}s"
+                                    icon = if (accumulatedDeltaSec >= 0L) Icons.Rounded.FastForward else Icons.Rounded.FastRewind,
+                                    primaryText = if (accumulatedDeltaSec >= 0L) "+${accumulatedDeltaSec}s" else "${accumulatedDeltaSec}s"
                                 )
                             }
                         )
@@ -518,7 +518,11 @@ fun PlayerScreen(
                             ) {
                                 return@awaitEachGesture
                             }
-                            if (down.position.y < edgeGuardPx || down.position.y > size.height - edgeGuardPx) {
+                            if (down.position.y < verticalEdgeGuardPx ||
+                                down.position.y > size.height - verticalEdgeGuardPx ||
+                                down.position.x < horizontalEdgeGuardPx ||
+                                down.position.x > size.width - horizontalEdgeGuardPx
+                            ) {
                                 return@awaitEachGesture
                             }
 
@@ -613,7 +617,8 @@ fun PlayerScreen(
                                             markInteraction()
                                             val seekSpanMs = minOf(durationMs, 180_000L).coerceAtLeast(30_000L)
                                             val shiftMs = ((totalDx / size.width.coerceAtLeast(1)) * seekSpanMs).toLong()
-                                            seekTargetMs = (startPosMs + shiftMs).coerceIn(0L, durationMs)
+                                            val maxTargetMs = if (durationMs > 1_000L) durationMs - 1_000L else durationMs
+                                            seekTargetMs = (startPosMs + shiftMs).coerceIn(0L, maxTargetMs)
                                             val actualDeltaMs = seekTargetMs - startPosMs
                                             val sign = if (actualDeltaMs >= 0L) "+" else "-"
                                             gestureBadge = GestureBadgeState(
@@ -621,7 +626,9 @@ fun PlayerScreen(
                                                 primaryText = formatPlaybackTime(seekTargetMs),
                                                 secondaryText = "$sign${formatPlaybackTime(abs(actualDeltaMs))}"
                                             )
-                                            latestOnScrubTo(seekTargetMs)
+                                            if (latestState.liveScrubEnabled) {
+                                                latestOnScrubTo(seekTargetMs)
+                                            }
                                         }
 
                                         ActiveDragAxis.LEFT_BRIGHTNESS -> {
@@ -779,6 +786,7 @@ fun PlayerScreen(
                         positionMs = engineState.positionMs,
                         durationMs = engineState.durationMs,
                         isSeekable = engineState.isSeekable,
+                        liveScrubEnabled = uiState.liveScrubEnabled,
                         speed = engineState.speed,
                         isMuted = engineState.isMuted,
                         resumedPastOneMinute = uiState.resumedPastOneMinute,
@@ -840,6 +848,7 @@ fun PlayerScreen(
                         positionMs = engineState.positionMs,
                         durationMs = engineState.durationMs,
                         isSeekable = engineState.isSeekable,
+                        liveScrubEnabled = uiState.liveScrubEnabled,
                         aspectRatioMode = engineState.aspectRatioMode,
                         isMuted = engineState.isMuted,
                         softwareVolumePercent = engineState.softwareVolumePercent,
@@ -1012,7 +1021,9 @@ fun PlayerScreen(
             PlaybackErrorOverlay(
                 message = err.userMessage,
                 hasNext = uiState.hasNext,
+                isAlreadySw = engineState.isSoftwareDecoder,
                 onRetry = onRetryClicked,
+                onRetryWithSw = onRetryWithSoftwareDecoder,
                 onNext = onNextClicked,
                 onClose = onCloseSession
             )
@@ -1089,6 +1100,11 @@ fun PlayerScreen(
                     onAutoRotateToggled = onAutoRotateToggled,
                     onAutoResumeToggled = onAutoResumeToggled,
                     onDoubleTapSeekSelected = onDoubleTapSeekSecondsSelected,
+                    onLiveScrubToggled = onLiveScrubToggled,
+                    onJumpToTime = { posMs ->
+                        onJumpToTime(posMs)
+                        onDismissPanel()
+                    },
                     onBrightnessGestureToggled = onBrightnessGestureToggled,
                     onVolumeGestureToggled = onVolumeGestureToggled,
                     onHorizontalSeekGestureToggled = onHorizontalSeekGestureToggled,
@@ -1107,6 +1123,7 @@ private fun PortraitHalfScreenBoxOverlay(
     positionMs: Long,
     durationMs: Long,
     isSeekable: Boolean,
+    liveScrubEnabled: Boolean,
     speed: Float,
     isMuted: Boolean,
     resumedPastOneMinute: Boolean,
@@ -1223,10 +1240,13 @@ private fun PortraitHalfScreenBoxOverlay(
                             onScrubbingChanged(true)
                         }
                         scrubValue = fraction
-                        onScrubTo((fraction * safeDuration).toLong())
+                        if (liveScrubEnabled) {
+                            onScrubTo((fraction * safeDuration).toLong())
+                        }
                     },
                     onValueChangeFinished = {
-                        val target = (scrubValue * safeDuration).toLong()
+                        val maxTarget = if (durationMs > 1_000L) durationMs - 1_000L else durationMs
+                        val target = (scrubValue * safeDuration).toLong().coerceIn(0L, maxTarget)
                         isScrubbing = false
                         onScrubbingChanged(false)
                         onSeekTo(target)
@@ -1578,6 +1598,7 @@ private fun ColorOsTheaterHudOverlay(
     positionMs: Long,
     durationMs: Long,
     isSeekable: Boolean,
+    liveScrubEnabled: Boolean,
     aspectRatioMode: AspectRatioMode,
     isMuted: Boolean,
     softwareVolumePercent: Int,
@@ -1767,10 +1788,13 @@ private fun ColorOsTheaterHudOverlay(
                             onScrubbingChanged(true)
                         }
                         scrubValue = fraction
-                        onScrubTo((fraction * safeDuration).toLong())
+                        if (liveScrubEnabled) {
+                            onScrubTo((fraction * safeDuration).toLong())
+                        }
                     },
                     onValueChangeFinished = {
-                        val target = (scrubValue * safeDuration).toLong()
+                        val maxTarget = if (durationMs > 1_000L) durationMs - 1_000L else durationMs
+                        val target = (scrubValue * safeDuration).toLong().coerceIn(0L, maxTarget)
                         isScrubbing = false
                         onScrubbingChanged(false)
                         onSeekTo(target)
@@ -2132,6 +2156,8 @@ private fun PlaybackSettingsDrawerSheet(
     onAutoRotateToggled: (Boolean) -> Unit,
     onAutoResumeToggled: (Boolean) -> Unit,
     onDoubleTapSeekSelected: (Int) -> Unit,
+    onLiveScrubToggled: (Boolean) -> Unit,
+    onJumpToTime: (Long) -> Unit,
     onBrightnessGestureToggled: (Boolean) -> Unit,
     onVolumeGestureToggled: (Boolean) -> Unit,
     onHorizontalSeekGestureToggled: (Boolean) -> Unit,
@@ -2142,6 +2168,7 @@ private fun PlaybackSettingsDrawerSheet(
     val engineState = uiState.engineState
     var currentPage by remember(initialPage) { mutableStateOf(initialPage) }
     var showSleepTimerRow by remember { mutableStateOf(uiState.sleepTimerState.option != SleepTimerOption.OFF) }
+    var showJumpToTimeDialog by remember { mutableStateOf(false) }
     var customTimerMinutes by remember(uiState.sleepTimerState.customMinutes) { mutableIntStateOf(uiState.sleepTimerState.customMinutes) }
 
     AdaptiveRightDrawerOrSheet(isLandscape = isLandscape, onDismiss = onDismiss) {
@@ -2350,6 +2377,15 @@ private fun PlaybackSettingsDrawerSheet(
                     HorizontalDivider(color = COLOROS_DIVIDER)
                     DrawerSwitchRow("Auto-rotate with device", uiState.autoRotateEnabled, onAutoRotateToggled)
                     DrawerSwitchRow("Resume automatically", uiState.resumePlaybackAutomatically, onAutoResumeToggled)
+                    DrawerSwitchRow("Live scrub while dragging", uiState.liveScrubEnabled, onLiveScrubToggled)
+                    if (engineState.durationMs > 0L && engineState.isSeekable) {
+                        OutlinedButton(
+                            onClick = { showJumpToTimeDialog = true },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("Jump to time (exact seek)")
+                        }
+                    }
                     Text("Double-tap skip", style = MaterialTheme.typography.labelMedium, color = TEXT_SECONDARY)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         listOf(5, 10, 15, 30).forEach { sec ->
@@ -2460,6 +2496,7 @@ private fun PlaybackSettingsDrawerSheet(
                     if (!media.isAudioOnly) {
                         CompactInfoPair("Resolution", if (width > 0 && height > 0) "${width}×${height}" else "Unknown")
                         CompactInfoPair("Video Codec", engineState.videoCodec ?: "Unknown")
+                        CompactInfoPair("Decoder", engineState.decoderModeLabel)
                     }
                     CompactInfoPair("Audio Codec", engineState.audioCodec ?: "Unknown")
                     CompactInfoPair("Storage Path", media.sourceInfo.displayLocation)
@@ -2474,6 +2511,77 @@ private fun PlaybackSettingsDrawerSheet(
             }
         }
     }
+
+    if (showJumpToTimeDialog) {
+        JumpToTimeDialog(
+            currentPositionMs = engineState.positionMs,
+            durationMs = engineState.durationMs.takeIf { it > 0L } ?: media.durationMs,
+            onDismiss = { showJumpToTimeDialog = false },
+            onConfirmJump = { targetMs ->
+                showJumpToTimeDialog = false
+                onJumpToTime(targetMs)
+            }
+        )
+    }
+}
+
+@Composable
+private fun JumpToTimeDialog(
+    currentPositionMs: Long,
+    durationMs: Long,
+    onDismiss: () -> Unit,
+    onConfirmJump: (Long) -> Unit
+) {
+    val maxTarget = if (durationMs > 1_000L) durationMs - 1_000L else durationMs.coerceAtLeast(0L)
+    var input by remember { mutableStateOf(formatPlaybackTime(currentPositionMs)) }
+    val parsedMs = remember(input, maxTarget) { parseJumpTimeInputMs(input, maxTarget) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = Color(0xFF141821),
+        title = { Text("Jump to time", color = Color.White) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "Duration: ${formatPlaybackTime(durationMs)} (mm:ss or hh:mm:ss)",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = TEXT_SECONDARY
+                )
+                OutlinedTextField(
+                    value = input,
+                    onValueChange = { input = it },
+                    singleLine = true,
+                    placeholder = { Text("e.g. 12:30 or 1:05:00") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Ascii),
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                enabled = parsedMs != null,
+                onClick = { parsedMs?.let(onConfirmJump) }
+            ) {
+                Text("Jump")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        }
+    )
+}
+
+private fun parseJumpTimeInputMs(raw: String, maxTargetMs: Long): Long? {
+    val parts = raw.trim().split(':').map { it.trim() }
+    if (parts.isEmpty() || parts.size > 3) return null
+    val nums = parts.map { it.toLongOrNull() ?: return null }
+    if (nums.any { it < 0L }) return null
+    val totalSec = when (nums.size) {
+        1 -> nums[0]
+        2 -> nums[0] * 60L + nums[1]
+        else -> nums[0] * 3600L + nums[1] * 60L + nums[2]
+    }
+    return (totalSec * 1_000L).coerceIn(0L, maxTargetMs)
 }
 
 @Composable
@@ -2613,7 +2721,9 @@ private fun AudioOnlyModeOverlay(
 private fun PlaybackErrorOverlay(
     message: String,
     hasNext: Boolean,
+    isAlreadySw: Boolean = false,
     onRetry: () -> Unit,
+    onRetryWithSw: () -> Unit = {},
     onNext: () -> Unit,
     onClose: () -> Unit
 ) {
@@ -2639,6 +2749,9 @@ private fun PlaybackErrorOverlay(
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     OutlinedButton(onClick = onClose) { Text("Close") }
                     Button(onClick = onRetry) { Text("Retry") }
+                    if (!isAlreadySw) {
+                        OutlinedButton(onClick = onRetryWithSw) { Text("Use SW") }
+                    }
                     if (hasNext) OutlinedButton(onClick = onNext) { Text("Next") }
                 }
             }

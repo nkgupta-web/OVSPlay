@@ -12,6 +12,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import androidx.core.content.ContextCompat
+import com.ovsplay.app.core.preferences.ActivePlaybackSnapshot
 import com.ovsplay.app.core.preferences.AudioChannelMode
 import com.ovsplay.app.core.preferences.PicturePreset
 import com.ovsplay.app.core.preferences.PictureSettings
@@ -20,11 +21,14 @@ import com.ovsplay.app.core.preferences.SoundSettings
 import com.ovsplay.app.core.preferences.SubtitleColorPreset
 import com.ovsplay.app.core.preferences.SubtitleSizePreset
 import com.ovsplay.app.core.preferences.UserPreferencesRepository
+import com.ovsplay.app.domain.model.MediaOrigin
+import com.ovsplay.app.domain.model.MediaSourceInfo
 import com.ovsplay.app.playback.engine.PlaybackEngine
 import com.ovsplay.app.playback.engine.PlaybackEngineState
 import com.ovsplay.app.playback.engine.PlaybackStatus
 import com.ovsplay.app.playback.model.AspectRatioMode
 import com.ovsplay.app.playback.model.PlaybackMedia
+import com.ovsplay.app.playback.model.PlaybackQueueItem
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -124,6 +128,7 @@ class PlaybackRepository(
 
     private var lastHandledEndUri: String? = null
     private var sleepTimerJob: Job? = null
+    private var periodicSaveJob: Job? = null
     private var lastAbJumpTimestampMs: Long = 0L
     private var manualAudioDelayMs: Long = 0L
     private var hadExternalHeadset: Boolean = checkExternalHeadsetConnected()
@@ -163,6 +168,7 @@ class PlaybackRepository(
 
         scope.launch {
             preferencesRepository.settingsFlow.collectLatest { settings ->
+                engine.setUseTextureView(settings.useTextureViewDebug)
                 applyEffectiveAudioDelayForRoute(
                     btConnected = _isBluetoothConnected.value,
                     btAutoSyncEnabled = settings.bluetoothAutoSyncEnabled,
@@ -174,8 +180,17 @@ class PlaybackRepository(
 
         scope.launch {
             engine.state.collectLatest { state ->
-                val active = _currentMedia.value ?: return@collectLatest
+                val active = _currentMedia.value ?: run {
+                    stopPeriodicSnapshotSaver()
+                    return@collectLatest
+                }
                 val uriStr = active.uri.toString()
+
+                if (state.status == PlaybackStatus.PLAYING) {
+                    ensurePeriodicSnapshotSaver()
+                } else {
+                    stopPeriodicSnapshotSaver()
+                }
 
                 // Enforce A-B Repeat loop while playing
                 val ab = _abRepeatState.value
@@ -188,13 +203,14 @@ class PlaybackRepository(
                     val now = SystemClock.elapsedRealtime()
                     if (now - lastAbJumpTimestampMs > 500L) {
                         lastAbJumpTimestampMs = now
-                        engine.seekTo(ab.pointAMs)
+                        engine.seekTo(ab.pointAMs, exact = false)
                         return@collectLatest
                     }
                 }
 
                 if (state.status == PlaybackStatus.PAUSED) {
                     saveCurrentPosition(uriStr, state.positionMs, state.durationMs)
+                    persistSnapshotLocked(active, state, wasPlaying = false)
                 } else if (state.status == PlaybackStatus.ENDED && lastHandledEndUri != uriStr) {
                     lastHandledEndUri = uriStr
                     preferencesRepository.saveResumePosition(
@@ -202,12 +218,13 @@ class PlaybackRepository(
                         positionMs = state.durationMs,
                         durationMs = state.durationMs
                     )
+                    preferencesRepository.saveActivePlaybackSnapshot(null)
                     if (_sleepTimerState.value.option == SleepTimerOption.END_OF_MEDIA) {
                         clearSleepTimer()
                         _messages.tryEmit("Sleep timer ended playback.")
                     } else if (_repeatMode.value == RepeatMode.ONE) {
                         lastHandledEndUri = null
-                        engine.seekTo(0L)
+                        engine.seekTo(0L, exact = false)
                         engine.play()
                     } else if (_shuffleEnabled.value && active.queueList.size > 1) {
                         val candidates = active.queueList.indices.filter { it != active.queueIndex }
@@ -220,6 +237,25 @@ class PlaybackRepository(
                 }
             }
         }
+    }
+
+    private fun ensurePeriodicSnapshotSaver() {
+        if (periodicSaveJob?.isActive == true) return
+        periodicSaveJob = scope.launch {
+            while (true) {
+                kotlinx.coroutines.delay(5_000L)
+                val active = _currentMedia.value ?: break
+                val st = engine.state.value
+                if (st.status != PlaybackStatus.PLAYING) break
+                saveCurrentPosition(active.uri.toString(), st.positionMs, st.durationMs)
+                persistSnapshotLocked(active, st, wasPlaying = true)
+            }
+        }
+    }
+
+    private fun stopPeriodicSnapshotSaver() {
+        periodicSaveJob?.cancel()
+        periodicSaveJob = null
     }
 
     private fun registerAudioRoutingCallbacks() {
@@ -442,7 +478,8 @@ class PlaybackRepository(
 
     suspend fun retryCurrent() {
         val media = _currentMedia.value ?: return
-        val currentPos = engine.state.value.positionMs
+        val st = engine.state.value
+        val currentPos = st.positionMs
         lastHandledEndUri = null
         val settings = preferencesRepository.settingsFlow.first()
         engine.open(
@@ -451,14 +488,44 @@ class PlaybackRepository(
             knownDurationMs = media.durationMs,
             directFilePath = media.directFilePath,
             startPositionMs = currentPos,
-            initialSpeed = engine.state.value.speed,
-            initialAspectRatio = engine.state.value.aspectRatioMode,
-            initialPictureSettings = engine.state.value.pictureSettings,
-            initialSoundSettings = engine.state.value.soundSettings,
+            initialSpeed = st.speed,
+            initialAspectRatio = st.aspectRatioMode,
+            initialPictureSettings = st.pictureSettings,
+            initialSoundSettings = st.soundSettings,
             subtitlesEnabled = settings.subtitlesEnabled,
             subtitleSize = settings.subtitleSize,
-            subtitleColor = settings.subtitleColor
+            subtitleColor = settings.subtitleColor,
+            initialAudioDelayMs = st.audioDelayMs,
+            initialSubtitleDelayMs = st.subtitleDelayMs,
+            initialSoftwareVolumePercent = st.softwareVolumePercent,
+            initialAudioTrackId = st.selectedAudioTrackId,
+            initialSubtitleTrackId = st.selectedSubtitleTrackId,
+            forceSoftwareDecoder = st.isSoftwareDecoder,
+            autoPlay = true
         )
+    }
+
+    suspend fun retryWithSoftwareDecoder() {
+        engine.retryWithSoftwareDecoder()
+    }
+
+    fun seekTo(positionMs: Long, exact: Boolean = false) {
+        _pendingResumePromptMs.value = null
+        engine.seekTo(positionMs, exact = exact)
+    }
+
+    fun scrubTo(positionMs: Long) {
+        _pendingResumePromptMs.value = null
+        engine.scrubTo(positionMs)
+    }
+
+    fun accumulateDoubleTapSeek(stepDeltaMs: Long): Pair<Long, Long> {
+        _pendingResumePromptMs.value = null
+        return engine.accumulateDoubleTapSeek(stepDeltaMs)
+    }
+
+    fun updateSurfaceSize(width: Int, height: Int) {
+        engine.updateSurfaceSize(width, height)
     }
 
     fun acceptResumePrompt() {
@@ -519,16 +586,6 @@ class PlaybackRepository(
         if (wasPlaying) {
             scope.launch { saveActiveProgress() }
         }
-    }
-
-    fun seekTo(positionMs: Long) {
-        _pendingResumePromptMs.value = null
-        engine.seekTo(positionMs)
-    }
-
-    fun scrubTo(positionMs: Long) {
-        _pendingResumePromptMs.value = null
-        engine.scrubTo(positionMs)
     }
 
     fun setSpeed(speed: Float) {
@@ -787,13 +844,21 @@ class PlaybackRepository(
         }
     }
 
-    suspend fun onBackgrounded() {
-        engine.onBackgrounded()
+    suspend fun onBackgrounded(keepAudioInBackground: Boolean = false) {
+        val active = _currentMedia.value
+        val st = engine.state.value
+        val wasPlaying = st.status == PlaybackStatus.PLAYING || st.status == PlaybackStatus.BUFFERING
         saveActiveProgress()
+        if (active != null) {
+            persistSnapshotLocked(active, st, wasPlaying = wasPlaying)
+        }
+        engine.onBackgrounded(keepAudioInBackground = keepAudioInBackground)
     }
 
     suspend fun stopSession() {
+        stopPeriodicSnapshotSaver()
         saveActiveProgress()
+        preferencesRepository.saveActivePlaybackSnapshot(null)
         clearSleepTimer()
         clearAbRepeat()
         _isMinimized.value = false
@@ -818,6 +883,7 @@ class PlaybackRepository(
      * private/locked media leaves zero Mini-Player or background audio on exit.
      */
     fun stopAndClearSession() {
+        stopPeriodicSnapshotSaver()
         clearSleepTimer()
         clearAbRepeat()
         _isMinimized.value = false
@@ -827,11 +893,113 @@ class PlaybackRepository(
         lastHandledEndUri = null
         manualAudioDelayMs = 0L
         engine.pause()
-        scope.launch { engine.stop() }
+        scope.launch {
+            preferencesRepository.saveActivePlaybackSnapshot(null)
+            engine.stop()
+        }
     }
 
-    fun onBackgroundedAsync() {
-        scope.launch { onBackgrounded() }
+    fun onBackgroundedAsync(keepAudioInBackground: Boolean = false) {
+        scope.launch { onBackgrounded(keepAudioInBackground) }
+    }
+
+    suspend fun restoreSnapshotAfterProcessDeathIfNeeded(): PlaybackMedia? {
+        if (_currentMedia.value != null) return null
+        val snapshot = preferencesRepository.loadActivePlaybackSnapshot() ?: return null
+        val uri = runCatching { Uri.parse(snapshot.uriString) }.getOrNull() ?: return null
+        val sourceInfo = MediaSourceInfo.fromMediaStore(
+            uri = uri,
+            volumeName = null,
+            relativePath = null,
+            bucketDisplayName = null
+        )
+        val queueItem = PlaybackQueueItem(
+            id = "restored_${uri.hashCode()}",
+            contentUri = uri,
+            title = snapshot.title,
+            displayName = snapshot.title,
+            mimeType = snapshot.mimeType,
+            durationMs = snapshot.durationMs,
+            sizeBytes = 0L,
+            width = 0,
+            height = 0,
+            isAudioOnly = snapshot.isAudioOnly,
+            directFilePath = snapshot.directFilePath,
+            sourceInfo = sourceInfo,
+            isPrivate = false
+        )
+        val media = PlaybackMedia(
+            uri = uri,
+            title = snapshot.title,
+            displayName = snapshot.title,
+            mimeType = snapshot.mimeType,
+            durationMs = snapshot.durationMs,
+            sizeBytes = 0L,
+            width = 0,
+            height = 0,
+            isAudioOnly = snapshot.isAudioOnly,
+            directFilePath = snapshot.directFilePath,
+            sourceInfo = sourceInfo,
+            queueIndex = 0,
+            queueList = listOf(queueItem),
+            isPrivate = false
+        )
+        _currentMedia.value = media
+        _isMinimized.value = snapshot.isMinimized
+        val settings = preferencesRepository.settingsFlow.first()
+        val aspectRatio = runCatching { AspectRatioMode.valueOf(snapshot.aspectRatioName) }
+            .getOrDefault(settings.lastAspectRatio)
+        engine.open(
+            uri = media.uri,
+            mimeType = media.mimeType,
+            knownDurationMs = media.durationMs,
+            directFilePath = media.directFilePath,
+            startPositionMs = snapshot.positionMs,
+            initialSpeed = snapshot.speed,
+            initialAspectRatio = aspectRatio,
+            initialPictureSettings = settings.pictureSettings,
+            initialSoundSettings = settings.soundSettings,
+            subtitlesEnabled = settings.subtitlesEnabled,
+            subtitleSize = settings.subtitleSize,
+            subtitleColor = settings.subtitleColor,
+            initialAudioDelayMs = 0L,
+            initialSubtitleDelayMs = snapshot.subtitleDelayMs,
+            initialSoftwareVolumePercent = snapshot.softwareVolumePercent,
+            initialAudioTrackId = snapshot.audioTrackId,
+            initialSubtitleTrackId = snapshot.subtitleTrackId,
+            forceSoftwareDecoder = snapshot.useSoftwareDecoder,
+            autoPlay = snapshot.wasPlaying
+        )
+        return media
+    }
+
+    private suspend fun persistSnapshotLocked(
+        media: PlaybackMedia,
+        state: PlaybackEngineState,
+        wasPlaying: Boolean
+    ) {
+        if (media.isPrivate) return
+        preferencesRepository.saveActivePlaybackSnapshot(
+            ActivePlaybackSnapshot(
+                uriString = media.uri.toString(),
+                title = media.title,
+                mimeType = media.mimeType,
+                durationMs = state.durationMs.takeIf { it > 0L } ?: media.durationMs,
+                directFilePath = media.directFilePath,
+                isAudioOnly = media.isAudioOnly,
+                positionMs = state.positionMs,
+                speed = state.speed,
+                aspectRatioName = state.aspectRatioMode.name,
+                softwareVolumePercent = state.softwareVolumePercent,
+                audioTrackId = state.selectedAudioTrackId,
+                subtitleTrackId = state.selectedSubtitleTrackId,
+                subtitleDelayMs = state.subtitleDelayMs,
+                useSoftwareDecoder = state.isSoftwareDecoder,
+                wasPlaying = wasPlaying,
+                isMinimized = _isMinimized.value,
+                savedAtMs = System.currentTimeMillis()
+            )
+        )
     }
 
     private suspend fun saveActiveProgress() {

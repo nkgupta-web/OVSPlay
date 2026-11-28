@@ -61,6 +61,8 @@ data class PlaybackEngineState(
     val audioCodec: String? = null,
     val frameRateFps: Float? = null,
     val streamBitrateBps: Long? = null,
+    val isSoftwareDecoder: Boolean = false,
+    val decoderModeLabel: String = "HW",
     val error: PlaybackError? = null
 )
 
@@ -80,14 +82,25 @@ interface PlaybackEngine {
         subtitlesEnabled: Boolean = true,
         subtitleSize: SubtitleSizePreset = SubtitleSizePreset.NORMAL,
         subtitleColor: SubtitleColorPreset = SubtitleColorPreset.WHITE,
+        initialAudioDelayMs: Long = 0L,
+        initialSubtitleDelayMs: Long = 0L,
+        initialSoftwareVolumePercent: Int = 100,
+        initialAudioTrackId: Int? = null,
+        initialSubtitleTrackId: Int? = null,
+        forceSoftwareDecoder: Boolean = false,
         autoPlay: Boolean = true
     )
 
     fun play()
     fun pause()
     fun togglePlayPause()
-    fun seekTo(positionMs: Long)
+    fun seekTo(positionMs: Long, exact: Boolean = false)
     fun scrubTo(positionMs: Long)
+    fun accumulateDoubleTapSeek(stepDeltaMs: Long): Pair<Long, Long>
+    suspend fun retryWithSoftwareDecoder()
+    fun setUseTextureView(useTextureView: Boolean)
+    fun updateSurfaceSize(width: Int, height: Int)
+
     fun setSpeed(speed: Float)
     fun setSoftwareVolumeBoost(percent: Int)
     fun setMuted(muted: Boolean)
@@ -108,7 +121,7 @@ interface PlaybackEngine {
 
     fun attachVideoLayout(videoLayout: VLCVideoLayout)
     fun detachVideoLayout(videoLayout: VLCVideoLayout)
-    fun onBackgrounded()
+    fun onBackgrounded(keepAudioInBackground: Boolean = false)
     suspend fun onForegroundResume(): Boolean
 
     suspend fun stop()

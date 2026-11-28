@@ -51,6 +51,7 @@ data class PlayerUiState(
     val isLocked: Boolean = false,
     val lockOverlayVisible: Boolean = false,
     val doubleTapSeekSeconds: Int = 10,
+    val liveScrubEnabled: Boolean = false,
     val enableBrightnessGesture: Boolean = true,
     val enableVolumeGesture: Boolean = true,
     val enableHorizontalSeekGesture: Boolean = true,
