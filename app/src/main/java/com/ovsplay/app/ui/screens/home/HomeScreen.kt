@@ -3,6 +3,7 @@ package com.ovsplay.app.ui.screens.home
 import android.text.format.DateFormat
 import android.text.format.Formatter
 import androidx.activity.compose.BackHandler
+import androidx.fragment.app.FragmentActivity
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
@@ -161,6 +162,8 @@ fun HomeScreen(
     onBiometricLockToggled: (Boolean) -> Unit,
     onEnterPrivateVault: () -> Unit,
     onExitPrivateVault: () -> Unit,
+    onLoadVaultStorageSummary: () -> Unit = {},
+    onRebuildVaultIndex: () -> Unit = {},
     onPrivateFolderClicked: (String) -> Unit,
     onBackFromPrivateFolder: () -> Unit,
     onLockFolderToPrivate: (String, String) -> Unit,
@@ -208,6 +211,10 @@ fun HomeScreen(
     var showPrivateVaultAuthGate by remember { mutableStateOf(false) }
     var showVaultChangePin by remember { mutableStateOf(false) }
     var showForgotPinResetScreen by remember { mutableStateOf(false) }
+    var showRecoverOrphanedVaultDialog by remember { mutableStateOf(false) }
+    var pendingRecoveryAction by remember { mutableStateOf<PendingPinSetupAction?>(null) }
+    var recoveryAuthError by remember { mutableStateOf<String?>(null) }
+    var showVaultLocationDialog by remember { mutableStateOf(false) }
     var pendingPinSetupAction by remember { mutableStateOf<PendingPinSetupAction?>(null) }
     var pendingVaultWarningAction by remember { mutableStateOf<PendingVaultMoveAction?>(null) }
     var renameTarget by remember { mutableStateOf<MediaEntry?>(null) }
@@ -219,6 +226,8 @@ fun HomeScreen(
         showPrivateVaultAuthGate ||
         showVaultChangePin ||
         showForgotPinResetScreen ||
+        showRecoverOrphanedVaultDialog ||
+        pendingRecoveryAction != null ||
         pendingPinSetupAction != null ||
         pendingVaultWarningAction != null
     LaunchedEffect(isPrivateUiVisible) {
@@ -232,13 +241,16 @@ fun HomeScreen(
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_STOP) {
-                if (showPrivateVaultAuthGate || pendingPinSetupAction != null || showVaultChangePin || showForgotPinResetScreen) {
+                if (showPrivateVaultAuthGate || pendingPinSetupAction != null || showVaultChangePin || showForgotPinResetScreen || showRecoverOrphanedVaultDialog || pendingRecoveryAction != null) {
                     onExitPrivateVault()
                 }
                 showPrivateVaultAuthGate = false
                 pendingPinSetupAction = null
                 showVaultChangePin = false
                 showForgotPinResetScreen = false
+                showRecoverOrphanedVaultDialog = false
+                pendingRecoveryAction = null
+                recoveryAuthError = null
                 pendingVaultWarningAction = null
                 showVaultOverflowMenu = false
                 showOverflowMenu = false
@@ -251,7 +263,13 @@ fun HomeScreen(
 
     val openPrivateFolderGate = {
         if (uiState.userSettings.encryptedPinPayload.isNullOrBlank()) {
-            pendingPinSetupAction = PendingPinSetupAction.EnterPrivateVault
+            if (uiState.hasRecoverableOrphanedVault) {
+                recoveryAuthError = null
+                pendingRecoveryAction = PendingPinSetupAction.EnterPrivateVault
+                showRecoverOrphanedVaultDialog = true
+            } else {
+                pendingPinSetupAction = PendingPinSetupAction.EnterPrivateVault
+            }
         } else {
             showPrivateVaultAuthGate = true
         }
@@ -259,7 +277,14 @@ fun HomeScreen(
 
     val requestLockFolder: (String, String) -> Unit = { folderKey, folderName ->
         if (uiState.userSettings.encryptedPinPayload.isNullOrBlank()) {
-            pendingPinSetupAction = PendingPinSetupAction.LockFolder(folderKey, folderName)
+            val action = PendingPinSetupAction.LockFolder(folderKey, folderName)
+            if (uiState.hasRecoverableOrphanedVault) {
+                recoveryAuthError = null
+                pendingRecoveryAction = action
+                showRecoverOrphanedVaultDialog = true
+            } else {
+                pendingPinSetupAction = action
+            }
         } else if (!uiState.userSettings.hasAcknowledgedVaultWarning) {
             pendingVaultWarningAction = PendingVaultMoveAction.LockFolder(folderKey, folderName)
         } else {
@@ -269,7 +294,14 @@ fun HomeScreen(
 
     val requestLockMedia: (MediaEntry) -> Unit = { entry ->
         if (uiState.userSettings.encryptedPinPayload.isNullOrBlank()) {
-            pendingPinSetupAction = PendingPinSetupAction.LockMedia(entry)
+            val action = PendingPinSetupAction.LockMedia(entry)
+            if (uiState.hasRecoverableOrphanedVault) {
+                recoveryAuthError = null
+                pendingRecoveryAction = action
+                showRecoverOrphanedVaultDialog = true
+            } else {
+                pendingPinSetupAction = action
+            }
         } else if (!uiState.userSettings.hasAcknowledgedVaultWarning) {
             pendingVaultWarningAction = PendingVaultMoveAction.LockMedia(entry)
         } else {
@@ -282,6 +314,7 @@ fun HomeScreen(
             pendingPinSetupAction != null ||
             showVaultChangePin ||
             showForgotPinResetScreen ||
+            showRecoverOrphanedVaultDialog ||
             pendingVaultWarningAction != null ||
             uiState.isPrivateVaultUnlocked ||
             uiState.activeFolder != null ||
@@ -289,6 +322,11 @@ fun HomeScreen(
             showSearchField
     ) {
         when {
+            showRecoverOrphanedVaultDialog -> {
+                showRecoverOrphanedVaultDialog = false
+                pendingRecoveryAction = null
+                recoveryAuthError = null
+            }
             showForgotPinResetScreen -> {
                 showForgotPinResetScreen = false
                 onExitPrivateVault()
@@ -1046,12 +1084,144 @@ fun HomeScreen(
             onAutoPipOnExitToggled = onAutoPipOnExitToggled,
             onAutoResumeToggled = onAutoResumeToggled,
             onShowContinueWatchingToggled = onShowContinueWatchingToggled,
+            onWhereAreVaultFiles = {
+                onLoadVaultStorageSummary()
+                showAppSettingsSheet = false
+                showVaultLocationDialog = true
+            },
+            onRebuildVaultIndex = {
+                onRebuildVaultIndex()
+            },
             onOpenAbout = {
                 showAppSettingsSheet = false
                 onOpenAbout()
             },
             onManagePermissions = onRequestMediaPermissions,
             onOpenSystemSettings = onOpenAppSettings
+        )
+    }
+
+    if (showVaultLocationDialog) {
+        val summary = uiState.vaultStorageSummary
+        val fileCount = summary?.fileCount
+            ?: (uiState.lockedVideosInVault.size + uiState.lockedFoldersInVault.sumOf { it.videos.size })
+        val totalSizeText = Formatter.formatFileSize(context, summary?.totalBytes ?: 0L)
+        AlertDialog(
+            onDismissRequest = { showVaultLocationDialog = false },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            icon = {
+                Icon(
+                    imageVector = Icons.Rounded.Lock,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary
+                )
+            },
+            title = { Text("Where Are My Vault Files?") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = summary?.vaultPath ?: "Android/media/com.ovsplay.app/.vault",
+                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = Color.White
+                    )
+                    Text(
+                        text = "Files indexed: $fileCount • Total size: $totalSizeText",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Text(
+                        text = "Files are stored with random UUID names and a .nomedia marker so Gallery and other apps cannot index them. Choose \"Keep app data\" if uninstalling so your .vault folder stays intact.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showVaultLocationDialog = false }) {
+                    Text("Close")
+                }
+            }
+        )
+    }
+
+    if (showRecoverOrphanedVaultDialog) {
+        val activity = context as? FragmentActivity
+        val recoveredCount = uiState.lockedVideosInVault.size + uiState.lockedFoldersInVault.sumOf { it.videos.size }
+        AlertDialog(
+            onDismissRequest = {
+                showRecoverOrphanedVaultDialog = false
+                pendingRecoveryAction = null
+                recoveryAuthError = null
+            },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            icon = {
+                Icon(
+                    imageVector = Icons.Rounded.Lock,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary
+                )
+            },
+            title = { Text("Recover Private Vault") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Found $recoveredCount existing file(s) in OVSPlay's .vault folder from a previous installation or cleared data.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = "Verify your device lock screen (fingerprint, PIN, or pattern) before setting a new Vault PIN.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    if (!recoveryAuthError.isNullOrBlank()) {
+                        Text(
+                            text = recoveryAuthError!!,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        if (activity == null) {
+                            recoveryAuthError = "Device authentication is unavailable."
+                            return@TextButton
+                        }
+                        recoveryAuthError = null
+                        AppLockManager.showDeviceCredentialPrompt(
+                            activity = activity,
+                            title = "Recover Private Vault",
+                            subtitle = "Confirm your device screen lock to set a new Vault PIN",
+                            onSuccess = {
+                                val nextAction = pendingRecoveryAction ?: PendingPinSetupAction.EnterPrivateVault
+                                showRecoverOrphanedVaultDialog = false
+                                pendingRecoveryAction = null
+                                recoveryAuthError = null
+                                pendingPinSetupAction = nextAction
+                            },
+                            onFailureOrUnavailable = { err ->
+                                recoveryAuthError = err ?: "Device verification cancelled."
+                            }
+                        )
+                    }
+                ) {
+                    Text("Verify Device Lock")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        showRecoverOrphanedVaultDialog = false
+                        pendingRecoveryAction = null
+                        recoveryAuthError = null
+                    }
+                ) {
+                    Text("Cancel")
+                }
+            }
         )
     }
 
@@ -1069,7 +1239,7 @@ fun HomeScreen(
             title = { Text("Move to Private Vault?") },
             text = {
                 Text(
-                    "Files in Private Vault are stored inside OVSPlay's private space. Uninstalling the app or clearing app data will permanently delete vaulted files.",
+                    "Files in Private Vault are stored inside Android/media/com.ovsplay.app/.vault/ with random UUID names and .nomedia so Gallery cannot see them. Keep app data if uninstalling to retain your vault.",
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             },
@@ -2217,6 +2387,8 @@ private fun AppSettingsBottomSheet(
     onAutoPipOnExitToggled: (Boolean) -> Unit,
     onAutoResumeToggled: (Boolean) -> Unit,
     onShowContinueWatchingToggled: (Boolean) -> Unit,
+    onWhereAreVaultFiles: () -> Unit,
+    onRebuildVaultIndex: () -> Unit,
     onOpenAbout: () -> Unit,
     onManagePermissions: () -> Unit,
     onOpenSystemSettings: () -> Unit
@@ -2263,6 +2435,26 @@ private fun AppSettingsBottomSheet(
             ) {
                 Text("Show Continue Watching", color = Color.White, modifier = Modifier.weight(1f))
                 Switch(checked = uiState.showContinueWatching, onCheckedChange = onShowContinueWatchingToggled)
+            }
+
+            HorizontalDivider(color = Color(0xFF242424))
+            Text(
+                text = "VAULT",
+                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                color = MaterialTheme.colorScheme.primary
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                OutlinedButton(
+                    onClick = onWhereAreVaultFiles,
+                    modifier = Modifier.weight(1f)
+                ) { Text("Where are my files") }
+                OutlinedButton(
+                    onClick = onRebuildVaultIndex,
+                    modifier = Modifier.weight(1f)
+                ) { Text("Rebuild index") }
             }
 
             HorizontalDivider(color = Color(0xFF242424))

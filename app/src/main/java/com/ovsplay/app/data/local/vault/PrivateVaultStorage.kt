@@ -28,6 +28,8 @@ import org.json.JSONObject
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.io.RandomAccessFile
+import java.security.MessageDigest
 import java.util.UUID
 
 data class VaultEntry(
@@ -39,6 +41,7 @@ data class VaultEntry(
     val mimeType: String?,
     val durationMs: Long,
     val sizeBytes: Long,
+    val quickSha256: String? = null,
     val dateAddedSec: Long,
     val dateModifiedSec: Long,
     val width: Int,
@@ -105,17 +108,190 @@ data class VaultTransferProgress(
         }
 }
 
+data class VaultStorageSummary(
+    val vaultPath: String,
+    val fileCount: Int,
+    val totalBytes: Long,
+    val isPersistentExternalMedia: Boolean
+)
+
 /**
- * Manages true app-private storage under `${context.filesDir}/vault/`.
- * Files stored here are invisible to MediaStore, Gallery, and external file managers.
+ * Computes a deterministic quick SHA-256 over the first 1 MB and last 1 MB of [file]
+ * (or the entire file if <= 2 MB) for fast migration and integrity checks.
+ */
+internal fun computeQuickSha256(file: File): String? {
+    if (!file.exists() || !file.isFile) return null
+    return runCatching {
+        val digest = MessageDigest.getInstance("SHA-256")
+        val length = file.length()
+        val buf = ByteArray(64 * 1024)
+        RandomAccessFile(file, "r").use { raf ->
+            val headBytes = minOf(length, QUICK_HASH_CHUNK_BYTES)
+            var remaining = headBytes
+            while (remaining > 0L) {
+                val read = raf.read(buf, 0, minOf(buf.size.toLong(), remaining).toInt())
+                if (read <= 0) break
+                digest.update(buf, 0, read)
+                remaining -= read
+            }
+            if (length > QUICK_HASH_CHUNK_BYTES) {
+                val tailStart = maxOf(QUICK_HASH_CHUNK_BYTES, length - QUICK_HASH_CHUNK_BYTES)
+                raf.seek(tailStart)
+                var tailRemaining = length - tailStart
+                while (tailRemaining > 0L) {
+                    val read = raf.read(buf, 0, minOf(buf.size.toLong(), tailRemaining).toInt())
+                    if (read <= 0) break
+                    digest.update(buf, 0, read)
+                    tailRemaining -= read
+                }
+            }
+        }
+        digest.digest().joinToString("") { "%02x".format(it) }
+    }.getOrNull()
+}
+
+internal fun serializeVaultEntrySidecar(entry: VaultEntry): JSONObject {
+    return JSONObject().apply {
+        put("version", SIDECAR_SCHEMA_VERSION)
+        put("vaultId", entry.vaultId)
+        put("vaultFileName", entry.vaultFileName)
+        put("originalFileName", entry.displayName)
+        put("displayName", entry.displayName)
+        put("title", entry.title)
+        put("mimeType", entry.mimeType ?: "")
+        put("durationMs", entry.durationMs)
+        put("sizeBytes", entry.sizeBytes)
+        put("quickSha256", entry.quickSha256 ?: "")
+        put("dateAddedSec", entry.dateAddedSec)
+        put("dateModifiedSec", entry.dateModifiedSec)
+        put("width", entry.width)
+        put("height", entry.height)
+        put("bitrate", entry.bitrate ?: -1L)
+        put("originalUriString", entry.originalUriString)
+        put("originalOrigin", entry.originalOrigin.name)
+        put("originalRelativePath", entry.originalRelativePath ?: "")
+        put("originalFolderName", entry.originalFolderName)
+        put("originalFolderKey", entry.originalFolderKey)
+        put("originalDirectPath", entry.originalDirectPath ?: "")
+        put("vaultFolderKey", entry.vaultFolderKey ?: "")
+        put("vaultFolderName", entry.vaultFolderName ?: "")
+        put("addedAtMs", entry.addedAtMs)
+    }
+}
+
+internal fun parseVaultEntrySidecar(obj: JSONObject, vaultDir: File): VaultEntry? {
+    val rawVaultId = obj.optString("vaultId", "").trim()
+    val rawFileName = obj.optString("vaultFileName", "").trim().ifBlank { rawVaultId }
+    val vaultId = rawVaultId.ifBlank { rawFileName }
+    if (vaultId.isBlank() || rawFileName.isBlank()) return null
+
+    val mediaFile = File(vaultDir, rawFileName)
+    if (!mediaFile.exists() || !mediaFile.isFile) return null
+
+    val displayName = obj.optString("originalFileName", "")
+        .ifBlank { obj.optString("displayName", "") }
+        .ifBlank { "Private Video" }
+    val title = obj.optString("title", "").ifBlank { displayName.substringBeforeLast('.') }
+
+    return VaultEntry(
+        vaultId = vaultId,
+        vaultFileName = rawFileName,
+        vaultFilePath = mediaFile.absolutePath,
+        title = title,
+        displayName = displayName,
+        mimeType = obj.optString("mimeType", "").takeIf { it.isNotBlank() },
+        durationMs = obj.optLong("durationMs", 0L).coerceAtLeast(0L),
+        sizeBytes = mediaFile.length().takeIf { it > 0L } ?: obj.optLong("sizeBytes", 0L),
+        quickSha256 = obj.optString("quickSha256", "").takeIf { it.isNotBlank() },
+        dateAddedSec = obj.optLong("dateAddedSec", 0L),
+        dateModifiedSec = obj.optLong("dateModifiedSec", 0L),
+        width = obj.optInt("width", 0),
+        height = obj.optInt("height", 0),
+        bitrate = obj.optLong("bitrate", -1L).takeIf { it > 0L },
+        originalUriString = obj.optString("originalUriString", ""),
+        originalOrigin = runCatching {
+            MediaOrigin.valueOf(obj.optString("originalOrigin", MediaOrigin.MEDIA_STORE.name))
+        }.getOrDefault(MediaOrigin.MEDIA_STORE),
+        originalRelativePath = obj.optString("originalRelativePath", "").takeIf { it.isNotBlank() },
+        originalFolderName = obj.optString("originalFolderName", "Movies"),
+        originalFolderKey = obj.optString("originalFolderKey", ""),
+        originalDirectPath = obj.optString("originalDirectPath", "").takeIf { it.isNotBlank() },
+        vaultFolderKey = obj.optString("vaultFolderKey", "").takeIf { it.isNotBlank() },
+        vaultFolderName = obj.optString("vaultFolderName", "").takeIf { it.isNotBlank() },
+        addedAtMs = obj.optLong("addedAtMs", 0L)
+    )
+}
+
+internal fun copyAndVerifyFileStrict(srcFile: File, destFile: File, expectedHash: String? = null): Boolean {
+    val expectedSize = srcFile.length()
+    if (!srcFile.exists() || !srcFile.isFile) return false
+    val sourceHash = expectedHash ?: computeQuickSha256(srcFile) ?: return false
+
+    if (destFile.exists() &&
+        destFile.length() == expectedSize &&
+        computeQuickSha256(destFile) == sourceHash
+    ) {
+        return true
+    }
+
+    val parent = destFile.parentFile ?: return false
+    if (!parent.exists()) parent.mkdirs()
+    val tmpFile = File(parent, "${destFile.name}.copy.tmp")
+    return try {
+        FileInputStream(srcFile).use { input ->
+            FileOutputStream(tmpFile).use { output ->
+                val buf = ByteArray(64 * 1024)
+                while (true) {
+                    val read = input.read(buf)
+                    if (read == -1) break
+                    output.write(buf, 0, read)
+                }
+                output.flush()
+                runCatching { output.fd.sync() }
+            }
+        }
+        val tmpHash = computeQuickSha256(tmpFile)
+        if (!tmpFile.exists() || tmpFile.length() != expectedSize || tmpHash != sourceHash) {
+            tmpFile.delete()
+            false
+        } else {
+            if (destFile.exists()) destFile.delete()
+            if (!tmpFile.renameTo(destFile)) {
+                tmpFile.delete()
+                false
+            } else {
+                destFile.exists() &&
+                    destFile.length() == expectedSize &&
+                    computeQuickSha256(destFile) == sourceHash
+            }
+        }
+    } catch (_: Throwable) {
+        runCatching { tmpFile.delete() }
+        false
+    }
+}
+
+private const val QUICK_HASH_CHUNK_BYTES = 1024L * 1024L
+private const val SIDECAR_SCHEMA_VERSION = 1
+
+/**
+ * Manages the Private Vault under `<volume>/Android/media/<pkg>/.vault/` via
+ * `context.getExternalMediaDirs()` (falling back to `filesDir/vault/` only when unavailable).
+ * Stores locked media under extensionless UUID filenames with `.nomedia` and `<uuid>.json` sidecars.
  */
 class PrivateVaultStorage(private val context: Context) {
 
-    private val vaultDir: File
-        get() = File(context.filesDir, VAULT_DIR_NAME).apply { mkdirs() }
+    @Volatile
+    private var resolvedVaultDirCache: File? = null
 
-    private val indexFile: File
-        get() = File(vaultDir, INDEX_FILE_NAME)
+    @Volatile
+    private var usingPersistentExternalMedia: Boolean = false
+
+    private val legacyVaultDir: File
+        get() = File(context.filesDir, LEGACY_VAULT_DIR_NAME)
+
+    private val vaultDir: File
+        get() = resolveVaultDir().also { ensureNoMediaFile(it) }
 
     private val indexMutex = Mutex()
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -126,108 +302,268 @@ class PrivateVaultStorage(private val context: Context) {
     private val initialLoadJob: Job = ioScope.launch {
         indexMutex.withLock {
             if (!hasLoadedInitial) {
-                _entries.value = loadEntriesSync()
+                migrateLegacyVaultLocked()
+                _entries.value = loadEntriesFromSidecarsSync(vaultDir)
                 hasLoadedInitial = true
+            }
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun resolveVaultDir(): File {
+        resolvedVaultDirCache?.let { cached ->
+            if (cached.exists() || cached.mkdirs()) return cached
+        }
+        val mediaDirs = runCatching { context.externalMediaDirs }.getOrNull().orEmpty()
+        for (base in mediaDirs) {
+            if (base == null) continue
+            val mounted = runCatching {
+                Environment.getExternalStorageState(base) == Environment.MEDIA_MOUNTED
+            }.getOrDefault(true)
+            if (!mounted) continue
+            val candidate = File(base, PERSISTENT_VAULT_DIR_NAME)
+            if ((candidate.exists() || candidate.mkdirs()) && candidate.canWrite()) {
+                ensureNoMediaFile(candidate)
+                usingPersistentExternalMedia = true
+                resolvedVaultDirCache = candidate
+                return candidate
+            }
+        }
+        val fallback = legacyVaultDir.apply { mkdirs() }
+        ensureNoMediaFile(fallback)
+        usingPersistentExternalMedia = false
+        resolvedVaultDirCache = fallback
+        return fallback
+    }
+
+    private fun ensureNoMediaFile(dir: File) {
+        runCatching {
+            if (!dir.exists()) dir.mkdirs()
+            val nomedia = File(dir, ".nomedia")
+            if (!nomedia.exists()) {
+                nomedia.createNewFile()
             }
         }
     }
 
     private fun ensureLoadedLocked() {
         if (!hasLoadedInitial) {
-            _entries.value = loadEntriesSync()
+            migrateLegacyVaultLocked()
+            _entries.value = loadEntriesFromSidecarsSync(vaultDir)
             hasLoadedInitial = true
         }
     }
 
-    private fun loadEntriesSync(): List<VaultEntry> {
-        val idx = File(File(context.filesDir, VAULT_DIR_NAME), INDEX_FILE_NAME)
-        if (!idx.exists()) return emptyList()
-        return runCatching {
-            val raw = idx.readText()
-            if (raw.isBlank()) return emptyList()
-            val array = JSONArray(raw)
-            buildList(array.length()) {
-                for (i in 0 until array.length()) {
-                    val obj = array.optJSONObject(i) ?: continue
-                    val path = obj.optString("vaultFilePath", "")
-                    if (path.isBlank() || !File(path).exists()) continue
-                    add(
-                        VaultEntry(
-                            vaultId = obj.optString("vaultId"),
-                            vaultFileName = obj.optString("vaultFileName"),
-                            vaultFilePath = path,
-                            title = obj.optString("title"),
-                            displayName = obj.optString("displayName"),
-                            mimeType = obj.optString("mimeType").takeIf { it.isNotBlank() },
-                            durationMs = obj.optLong("durationMs", 0L),
-                            sizeBytes = obj.optLong("sizeBytes", 0L),
-                            dateAddedSec = obj.optLong("dateAddedSec", 0L),
-                            dateModifiedSec = obj.optLong("dateModifiedSec", 0L),
-                            width = obj.optInt("width", 0),
-                            height = obj.optInt("height", 0),
-                            bitrate = obj.optLong("bitrate", -1L).takeIf { it > 0L },
-                            originalUriString = obj.optString("originalUriString"),
-                            originalOrigin = runCatching {
-                                MediaOrigin.valueOf(obj.optString("originalOrigin", MediaOrigin.MEDIA_STORE.name))
-                            }.getOrDefault(MediaOrigin.MEDIA_STORE),
-                            originalRelativePath = obj.optString("originalRelativePath").takeIf { it.isNotBlank() },
-                            originalFolderName = obj.optString("originalFolderName", "Movies"),
-                            originalFolderKey = obj.optString("originalFolderKey", ""),
-                            originalDirectPath = obj.optString("originalDirectPath").takeIf { it.isNotBlank() },
-                            vaultFolderKey = obj.optString("vaultFolderKey").takeIf { it.isNotBlank() },
-                            vaultFolderName = obj.optString("vaultFolderName").takeIf { it.isNotBlank() },
-                            addedAtMs = obj.optLong("addedAtMs", 0L)
-                        )
-                    )
-                }
+    suspend fun ensureMigratedAndLoaded() {
+        initialLoadJob.join()
+        withContext(Dispatchers.IO) {
+            indexMutex.withLock {
+                migrateLegacyVaultLocked()
+                _entries.value = loadEntriesFromSidecarsSync(vaultDir)
+                hasLoadedInitial = true
             }
-        }.getOrDefault(emptyList())
+        }
     }
 
-    private fun persistEntriesSync(list: List<VaultEntry>) {
-        val array = JSONArray()
-        list.forEach { entry ->
-            val obj = JSONObject().apply {
-                put("vaultId", entry.vaultId)
-                put("vaultFileName", entry.vaultFileName)
-                put("vaultFilePath", entry.vaultFilePath)
-                put("title", entry.title)
-                put("displayName", entry.displayName)
-                put("mimeType", entry.mimeType ?: "")
-                put("durationMs", entry.durationMs)
-                put("sizeBytes", entry.sizeBytes)
-                put("dateAddedSec", entry.dateAddedSec)
-                put("dateModifiedSec", entry.dateModifiedSec)
-                put("width", entry.width)
-                put("height", entry.height)
-                put("bitrate", entry.bitrate ?: -1L)
-                put("originalUriString", entry.originalUriString)
-                put("originalOrigin", entry.originalOrigin.name)
-                put("originalRelativePath", entry.originalRelativePath ?: "")
-                put("originalFolderName", entry.originalFolderName)
-                put("originalFolderKey", entry.originalFolderKey)
-                put("originalDirectPath", entry.originalDirectPath ?: "")
-                put("vaultFolderKey", entry.vaultFolderKey ?: "")
-                put("vaultFolderName", entry.vaultFolderName ?: "")
-                put("addedAtMs", entry.addedAtMs)
-            }
-            array.put(obj)
+    suspend fun rebuildIndexFromSidecars(): VaultStorageSummary = withContext(Dispatchers.IO) {
+        initialLoadJob.join()
+        indexMutex.withLock {
+            val targetDir = vaultDir
+            ensureNoMediaFile(targetDir)
+            migrateLegacyVaultLocked()
+            val rebuilt = loadEntriesFromSidecarsSync(targetDir)
+            persistLegacyCompatibilityMirrorIfSameDir(targetDir, rebuilt)
+            _entries.value = rebuilt
+            hasLoadedInitial = true
+            VaultStorageSummary(
+                vaultPath = targetDir.absolutePath,
+                fileCount = rebuilt.size,
+                totalBytes = rebuilt.sumOf { File(it.vaultFilePath).takeIf(File::exists)?.length() ?: it.sizeBytes },
+                isPersistentExternalMedia = usingPersistentExternalMedia
+            )
         }
-        val tmpFile = File(vaultDir, "$INDEX_FILE_NAME.tmp")
-        tmpFile.writeText(array.toString())
-        if (!tmpFile.renameTo(indexFile)) {
-            indexFile.writeText(array.toString())
-            tmpFile.delete()
+    }
+
+    suspend fun getVaultStorageSummary(): VaultStorageSummary = withContext(Dispatchers.IO) {
+        initialLoadJob.join()
+        val dir = vaultDir
+        val list = _entries.value
+        VaultStorageSummary(
+            vaultPath = dir.absolutePath,
+            fileCount = list.size,
+            totalBytes = list.sumOf { File(it.vaultFilePath).takeIf(File::exists)?.length() ?: it.sizeBytes },
+            isPersistentExternalMedia = usingPersistentExternalMedia
+        )
+    }
+
+    /**
+     * Migrates v1.1.0 entries from `filesDir/vault/` -> `.vault/` using strict
+     * copy -> flush/fsync -> verify size & quick SHA-256 -> persist sidecar -> delete source.
+     */
+    private fun migrateLegacyVaultLocked() {
+        val srcDir = legacyVaultDir
+        val dstDir = vaultDir
+        if (!srcDir.exists()) return
+        val sameDir = runCatching { srcDir.canonicalPath == dstDir.canonicalPath }.getOrDefault(false)
+        if (sameDir) return
+
+        ensureNoMediaFile(dstDir)
+        val legacyIdx = File(srcDir, INDEX_FILE_NAME)
+        val remainingEntries = JSONArray()
+        val existingList = if (legacyIdx.exists()) {
+            runCatching { JSONArray(legacyIdx.readText()) }.getOrNull() ?: JSONArray()
+        } else {
+            JSONArray()
+        }
+
+        for (i in 0 until existingList.length()) {
+            val obj = existingList.optJSONObject(i) ?: continue
+            val legacyFileName = obj.optString("vaultFileName", "").trim()
+            val legacyPath = obj.optString("vaultFilePath", "").trim()
+            val srcFile = listOfNotNull(
+                legacyPath.takeIf { it.isNotBlank() }?.let(::File),
+                legacyFileName.takeIf { it.isNotBlank() }?.let { File(srcDir, it) }
+            ).firstOrNull { it.exists() && it.isFile } ?: continue
+
+            val newUuid = obj.optString("vaultId", "").trim()
+                .takeIf { isValidUuid(it) }
+                ?: UUID.randomUUID().toString()
+            val destFile = File(dstDir, newUuid)
+            val expectedHash = computeQuickSha256(srcFile)
+
+            val verified = copyAndVerifyFileStrict(srcFile, destFile, expectedHash)
+            if (!verified) {
+                remainingEntries.put(obj)
+                continue
+            }
+
+            val migratedObj = JSONObject(obj.toString()).apply {
+                put("version", SIDECAR_SCHEMA_VERSION)
+                put("vaultId", newUuid)
+                put("vaultFileName", newUuid)
+                put("originalFileName", obj.optString("displayName", srcFile.name))
+                put("sizeBytes", destFile.length())
+                put("quickSha256", expectedHash ?: "")
+            }
+            if (writeSidecarAtomicSync(dstDir, newUuid, migratedObj)) {
+                runCatching { srcFile.delete() }
+            } else {
+                remainingEntries.put(obj)
+            }
+        }
+
+        if (legacyIdx.exists()) {
+            if (remainingEntries.length() == 0) {
+                runCatching { legacyIdx.delete() }
+                runCatching { File(srcDir, ".nomedia").delete() }
+                if (srcDir.listFiles().isNullOrEmpty()) {
+                    runCatching { srcDir.delete() }
+                }
+            } else {
+                val tmp = File(srcDir, "$INDEX_FILE_NAME.tmp")
+                runCatching {
+                    tmp.writeText(remainingEntries.toString())
+                    if (!tmp.renameTo(legacyIdx)) {
+                        legacyIdx.writeText(remainingEntries.toString())
+                        tmp.delete()
+                    }
+                }
+            }
+        }
+    }
+
+    private fun isValidUuid(value: String): Boolean {
+        return runCatching { UUID.fromString(value); true }.getOrDefault(false)
+    }
+
+    private fun loadEntriesFromSidecarsSync(targetDir: File): List<VaultEntry> {
+        if (!targetDir.exists()) return emptyList()
+        ensureNoMediaFile(targetDir)
+        val sidecars = targetDir.listFiles { file ->
+            file.isFile &&
+                file.name.endsWith(".json", ignoreCase = true) &&
+                file.name != INDEX_FILE_NAME &&
+                !file.name.endsWith(".tmp")
+        }.orEmpty()
+
+        val parsed = sidecars.mapNotNull { sidecar ->
+            runCatching {
+                val obj = JSONObject(sidecar.readText())
+                parseVaultEntrySidecar(obj, targetDir)
+            }.getOrNull()
+        }
+
+        // Back-compat if operating directly inside fallback filesDir/vault where only vault_index.json existed.
+        if (parsed.isEmpty()) {
+            val legacyIdx = File(targetDir, INDEX_FILE_NAME)
+            if (legacyIdx.exists()) {
+                val array = runCatching { JSONArray(legacyIdx.readText()) }.getOrNull()
+                if (array != null) {
+                    val migratedSidecars = mutableListOf<VaultEntry>()
+                    for (i in 0 until array.length()) {
+                        val obj = array.optJSONObject(i) ?: continue
+                        val entry = parseVaultEntrySidecar(obj, targetDir) ?: continue
+                        val mediaFile = File(entry.vaultFilePath)
+                        val enriched = entry.copy(quickSha256 = entry.quickSha256 ?: computeQuickSha256(mediaFile))
+                        writeSidecarAtomicSync(targetDir, enriched.vaultId, serializeVaultEntrySidecar(enriched))
+                        migratedSidecars += enriched
+                    }
+                    return migratedSidecars.sortedByDescending { it.addedAtMs }
+                }
+            }
+        }
+
+        return parsed.sortedByDescending { it.addedAtMs }
+    }
+
+    private fun writeSidecarAtomicSync(dir: File, vaultId: String, json: JSONObject): Boolean {
+        val target = File(dir, "$vaultId.json")
+        val tmp = File(dir, "$vaultId.json.tmp")
+        return runCatching {
+            FileOutputStream(tmp).use { out ->
+                out.write(json.toString(2).toByteArray(Charsets.UTF_8))
+                out.flush()
+                runCatching { out.fd.sync() }
+            }
+            if (target.exists()) target.delete()
+            if (!tmp.renameTo(target)) {
+                target.writeText(json.toString(2), Charsets.UTF_8)
+                tmp.delete()
+            }
+            target.exists()
+        }.getOrElse {
+            runCatching { tmp.delete() }
+            false
+        }
+    }
+
+    private fun deleteSidecarSync(dir: File, vaultId: String) {
+        runCatching { File(dir, "$vaultId.json").delete() }
+        runCatching { File(dir, "$vaultId.json.tmp").delete() }
+    }
+
+    private fun persistLegacyCompatibilityMirrorIfSameDir(dir: File, list: List<VaultEntry>) {
+        if (usingPersistentExternalMedia) return
+        val array = JSONArray()
+        list.forEach { array.put(serializeVaultEntrySidecar(it)) }
+        val indexFile = File(dir, INDEX_FILE_NAME)
+        val tmpFile = File(dir, "$INDEX_FILE_NAME.tmp")
+        runCatching {
+            tmpFile.writeText(array.toString())
+            if (!tmpFile.renameTo(indexFile)) {
+                indexFile.writeText(array.toString())
+                tmpFile.delete()
+            }
         }
     }
 
     suspend fun checkAvailableInternalSpace(requiredBytes: Long): Result<Unit> =
         withContext(Dispatchers.IO) {
             runCatching {
-                val stat = StatFs(context.filesDir.path)
+                val stat = StatFs(vaultDir.path)
                 val availableBytes = stat.availableBytes
                 if (availableBytes < requiredBytes + STORAGE_SAFETY_BUFFER_BYTES) {
-                    throw IllegalStateException("Not enough internal storage space")
+                    throw IllegalStateException("Not enough storage space for Private Vault")
                 }
             }
         }
@@ -241,11 +577,13 @@ class PrivateVaultStorage(private val context: Context) {
         if (videos.isEmpty()) {
             return@withContext Result.failure(IllegalArgumentException("No videos selected."))
         }
+        val targetDir = vaultDir
+        ensureNoMediaFile(targetDir)
         val totalBatchBytes = videos.sumOf { it.sizeBytes.coerceAtLeast(0L) }
         val spaceCheck = checkAvailableInternalSpace(totalBatchBytes)
         if (spaceCheck.isFailure) {
             return@withContext Result.failure(
-                spaceCheck.exceptionOrNull() ?: IllegalStateException("Not enough internal storage space")
+                spaceCheck.exceptionOrNull() ?: IllegalStateException("Not enough storage space for Private Vault")
             )
         }
 
@@ -255,9 +593,10 @@ class PrivateVaultStorage(private val context: Context) {
         try {
             videos.forEachIndexed { idx, video ->
                 val uuid = UUID.randomUUID().toString()
-                val safeName = sanitizeFileName(video.displayName)
-                val vaultFileName = "${uuid}_$safeName"
-                val destFile = File(vaultDir, vaultFileName)
+                // Store binary using random UUID without any file extension.
+                val vaultFileName = uuid
+                val destFile = File(targetDir, vaultFileName)
+                val tmpDestFile = File(targetDir, "$vaultFileName.copy.tmp")
                 val expectedSize = resolveExpectedSourceSize(video)
 
                 onProgress(
@@ -271,7 +610,7 @@ class PrivateVaultStorage(private val context: Context) {
                     )
                 )
 
-                val copiedThisFile = copyVideoToFile(video, destFile) { bytesSoFar ->
+                val copiedThisFile = copyVideoToFile(video, tmpDestFile) { bytesSoFar ->
                     onProgress(
                         VaultTransferProgress(
                             title = "Moving to Private Vault...",
@@ -284,17 +623,19 @@ class PrivateVaultStorage(private val context: Context) {
                     )
                 }
 
-                val sizeVerified = destFile.exists() && if (expectedSize > 0L) {
-                    destFile.length() == expectedSize
+                val sizeVerified = tmpDestFile.exists() && if (expectedSize > 0L) {
+                    tmpDestFile.length() == expectedSize
                 } else {
-                    destFile.length() > 0L && destFile.length() == copiedThisFile
+                    tmpDestFile.length() > 0L && tmpDestFile.length() == copiedThisFile
                 }
 
-                if (!sizeVerified) {
-                    destFile.delete()
+                if (!sizeVerified || !tmpDestFile.renameTo(destFile)) {
+                    runCatching { tmpDestFile.delete() }
+                    runCatching { destFile.delete() }
                     throw IllegalStateException("Copy verification failed for ${video.displayName}")
                 }
 
+                val quickHash = computeQuickSha256(destFile)
                 cumulativeCopied += destFile.length()
                 stagedEntries.add(
                     VaultEntry(
@@ -306,6 +647,7 @@ class PrivateVaultStorage(private val context: Context) {
                         mimeType = video.mimeType,
                         durationMs = video.durationMs,
                         sizeBytes = destFile.length(),
+                        quickSha256 = quickHash,
                         dateAddedSec = video.dateAddedSec,
                         dateModifiedSec = video.dateModifiedSec,
                         width = video.width,
@@ -325,7 +667,10 @@ class PrivateVaultStorage(private val context: Context) {
             }
             Result.success(stagedEntries)
         } catch (t: Throwable) {
-            stagedEntries.forEach { runCatching { File(it.vaultFilePath).delete() } }
+            stagedEntries.forEach {
+                runCatching { File(it.vaultFilePath).delete() }
+                deleteSidecarSync(targetDir, it.vaultId)
+            }
             Result.failure(t)
         }
     }
@@ -335,8 +680,14 @@ class PrivateVaultStorage(private val context: Context) {
         withContext(Dispatchers.IO) {
             indexMutex.withLock {
                 ensureLoadedLocked()
-                val updated = _entries.value + newEntries
-                persistEntriesSync(updated)
+                val dir = vaultDir
+                newEntries.forEach { entry ->
+                    writeSidecarAtomicSync(dir, entry.vaultId, serializeVaultEntrySidecar(entry))
+                }
+                val updated = (_entries.value + newEntries)
+                    .distinctBy { it.vaultId }
+                    .sortedByDescending { it.addedAtMs }
+                persistLegacyCompatibilityMirrorIfSameDir(dir, updated)
                 _entries.value = updated
             }
         }
@@ -344,8 +695,10 @@ class PrivateVaultStorage(private val context: Context) {
 
     suspend fun discardStagedFiles(stagedEntries: List<VaultEntry>) {
         withContext(Dispatchers.IO) {
+            val dir = vaultDir
             stagedEntries.forEach { entry ->
                 runCatching { File(entry.vaultFilePath).delete() }
+                deleteSidecarSync(dir, entry.vaultId)
             }
         }
     }
@@ -411,8 +764,10 @@ class PrivateVaultStorage(private val context: Context) {
     private suspend fun removeEntryFromIndex(vaultId: String) {
         indexMutex.withLock {
             ensureLoadedLocked()
+            val dir = vaultDir
+            deleteSidecarSync(dir, vaultId)
             val updated = _entries.value.filterNot { it.vaultId == vaultId }
-            persistEntriesSync(updated)
+            persistLegacyCompatibilityMirrorIfSameDir(dir, updated)
             _entries.value = updated
         }
     }
@@ -568,7 +923,9 @@ class PrivateVaultStorage(private val context: Context) {
         }
         return inputStream.use { input ->
             FileOutputStream(destFile).use { output ->
-                copyStreamWithProgress(input, output, onBytesCopied)
+                val copied = copyStreamWithProgress(input, output, onBytesCopied)
+                runCatching { output.fd.sync() }
+                copied
             }
         }
     }
@@ -603,12 +960,6 @@ class PrivateVaultStorage(private val context: Context) {
         return if (isAllowedRoot && clean.isNotEmpty()) "$clean/" else FALLBACK_RESTORE_REL_PATH
     }
 
-    private fun sanitizeFileName(name: String): String {
-        return name.replace(Regex("""[/\\:*?"<>|\u0000]"""), "_")
-            .trim()
-            .ifBlank { "media_file.mp4" }
-    }
-
     private fun resolveUniqueTargetFile(dir: File, displayName: String): File {
         val candidate = File(dir, displayName)
         if (!candidate.exists()) return candidate
@@ -624,7 +975,8 @@ class PrivateVaultStorage(private val context: Context) {
     }
 
     companion object {
-        private const val VAULT_DIR_NAME = "vault"
+        private const val PERSISTENT_VAULT_DIR_NAME = ".vault"
+        private const val LEGACY_VAULT_DIR_NAME = "vault"
         private const val INDEX_FILE_NAME = "vault_index.json"
         private const val FALLBACK_RESTORE_REL_PATH = "Movies/OVSPlay_Restored/"
         private const val STORAGE_SAFETY_BUFFER_BYTES = 50L * 1024L * 1024L

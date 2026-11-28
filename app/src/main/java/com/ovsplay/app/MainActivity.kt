@@ -265,6 +265,8 @@ class MainActivity : FragmentActivity() {
                                 onBiometricLockToggled = homeViewModel::onBiometricLockToggled,
                                 onEnterPrivateVault = homeViewModel::onEnterPrivateVault,
                                 onExitPrivateVault = homeViewModel::onExitPrivateVault,
+                                onLoadVaultStorageSummary = homeViewModel::onLoadVaultStorageSummary,
+                                onRebuildVaultIndex = homeViewModel::onRebuildVaultIndex,
                                 onPrivateFolderClicked = homeViewModel::onPrivateFolderClicked,
                                 onBackFromPrivateFolder = homeViewModel::onBackFromPrivateFolder,
                                 onLockFolderToPrivate = homeViewModel::onLockFolderToPrivate,

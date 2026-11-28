@@ -21,6 +21,7 @@ import com.ovsplay.app.data.local.scanner.PendingMediaOperation
 import com.ovsplay.app.data.local.scanner.VaultOriginalDeleteResult
 import com.ovsplay.app.data.local.vault.PrivateVaultStorage
 import com.ovsplay.app.data.local.vault.VaultEntry
+import com.ovsplay.app.data.local.vault.VaultStorageSummary
 import com.ovsplay.app.data.local.vault.VaultTransferProgress
 import com.ovsplay.app.domain.model.AudioItem
 import com.ovsplay.app.domain.model.DuplicateConfidence
@@ -147,6 +148,8 @@ data class HomeUiState(
     val lockedVideosInVault: List<VideoItem> = emptyList(),
     val isPrivateVaultUnlocked: Boolean = false,
     val privateVaultFolder: FolderGroup? = null,
+    val hasRecoverableOrphanedVault: Boolean = false,
+    val vaultStorageSummary: VaultStorageSummary? = null,
     val vaultTransferProgress: VaultTransferProgress? = null,
     val isUpdateAvailable: Boolean = false,
     val updateState: UpdateCheckState = UpdateCheckState(),
@@ -191,20 +194,34 @@ class HomeViewModel(
 
     private val controls = MutableStateFlow(HomeFilterControls())
     private val _vaultTransferProgress = MutableStateFlow<VaultTransferProgress?>(null)
+    private val _vaultStorageSummary = MutableStateFlow<VaultStorageSummary?>(null)
     private val _events = MutableSharedFlow<HomeEvent>(extraBufferCapacity = 8)
     val events: SharedFlow<HomeEvent> = _events.asSharedFlow()
 
     private var pendingOperation: PendingMediaOperation? = null
     private var pendingVaultDelete: PendingVaultDelete? = null
 
+    init {
+        viewModelScope.launch {
+            privateVaultStorage.ensureMigratedAndLoaded()
+            _vaultStorageSummary.value = privateVaultStorage.getVaultStorageSummary()
+        }
+    }
+
     val uiState: StateFlow<HomeUiState> = combine(
         mediaRepository.libraryState,
         preferencesRepository.settingsFlow,
         preferencesRepository.resumePositionsFlow,
         combine(controls, updateManager.state) { ctrl, upd -> ctrl to upd },
-        combine(privateVaultStorage.entries, _vaultTransferProgress) { entries, transfer -> entries to transfer }
-    ) { lib, settings: UserSettings, resumeEntries, (ctrl, updateState), (vaultEntries, transferProgress) ->
-        buildUiState(lib, settings, resumeEntries, ctrl, updateState, vaultEntries, transferProgress)
+        combine(
+            privateVaultStorage.entries,
+            _vaultTransferProgress,
+            _vaultStorageSummary
+        ) { entries, transfer, summary ->
+            Triple(entries, transfer, summary)
+        }
+    ) { lib, settings: UserSettings, resumeEntries, (ctrl, updateState), (vaultEntries, transferProgress, summary) ->
+        buildUiState(lib, settings, resumeEntries, ctrl, updateState, vaultEntries, transferProgress, summary)
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000L),
@@ -220,7 +237,8 @@ class HomeViewModel(
         ctrl: HomeFilterControls,
         updateState: UpdateCheckState,
         vaultEntries: List<VaultEntry>,
-        vaultTransferProgress: VaultTransferProgress?
+        vaultTransferProgress: VaultTransferProgress?,
+        vaultStorageSummary: VaultStorageSummary?
     ): HomeUiState {
         val lockedFolderSet = settings.lockedFolderKeys
         val lockedMediaSet = settings.lockedMediaUris
@@ -396,6 +414,8 @@ class HomeViewModel(
             lockedVideosInVault = lockedVideosInVault,
             isPrivateVaultUnlocked = ctrl.isPrivateVaultUnlocked,
             privateVaultFolder = privateVaultFolder,
+            hasRecoverableOrphanedVault = settings.encryptedPinPayload.isNullOrBlank() && vaultEntries.isNotEmpty(),
+            vaultStorageSummary = vaultStorageSummary,
             vaultTransferProgress = vaultTransferProgress,
             isUpdateAvailable = updateState.isUpdateAvailable,
             updateState = updateState,
@@ -488,6 +508,25 @@ class HomeViewModel(
 
     fun onEnterPrivateVault() {
         controls.update { it.copy(isPrivateVaultUnlocked = true, privateSelectedFolderKey = null) }
+        viewModelScope.launch {
+            privateVaultStorage.ensureMigratedAndLoaded()
+            _vaultStorageSummary.value = privateVaultStorage.getVaultStorageSummary()
+        }
+    }
+
+    fun onLoadVaultStorageSummary() {
+        viewModelScope.launch {
+            privateVaultStorage.ensureMigratedAndLoaded()
+            _vaultStorageSummary.value = privateVaultStorage.getVaultStorageSummary()
+        }
+    }
+
+    fun onRebuildVaultIndex() {
+        viewModelScope.launch {
+            val summary = privateVaultStorage.rebuildIndexFromSidecars()
+            _vaultStorageSummary.value = summary
+            _events.emit(HomeEvent.ShowMessage("Vault index rebuilt: ${summary.fileCount} file(s)."))
+        }
     }
 
     fun onExitPrivateVault() {
