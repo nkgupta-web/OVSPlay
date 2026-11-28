@@ -61,7 +61,11 @@ object PlaybackDiagnosticLog {
             }
             if (!videoCodec.isNullOrBlank() || !videoProfile.isNullOrBlank() || !videoBitDepth.isNullOrBlank()) {
                 appendLine(
-                    "Video Stream: codec=${videoCodec ?: "?"} profile=${videoProfile ?: "?"} bitDepth=${videoBitDepth ?: "?"}"
+                    buildString {
+                        append("Video Stream: codec=${videoCodec ?: "?"}")
+                        if (!videoProfile.isNullOrBlank()) append(" profile=$videoProfile")
+                        if (!videoBitDepth.isNullOrBlank()) append(" bitDepth=$videoBitDepth")
+                    }
                 )
             }
             if (!videoResolution.isNullOrBlank() || frameRateFps != null || bitrateBps != null) {

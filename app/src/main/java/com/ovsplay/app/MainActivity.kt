@@ -13,7 +13,10 @@ import android.content.res.Configuration
 import android.graphics.drawable.Icon
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
+import android.util.Log
 import android.util.Rational
+import android.view.WindowManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -26,7 +29,11 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalView
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.lifecycleScope
@@ -85,6 +92,9 @@ class MainActivity : FragmentActivity() {
     private var isPlayerRouteVisible = false
 
     @Volatile
+    private var hasReportedFullyDrawn = false
+
+    @Volatile
     private var stealthPopToHomeAction: (() -> Unit)? = null
 
     private val pipActionReceiver = object : BroadcastReceiver() {
@@ -115,8 +125,11 @@ class MainActivity : FragmentActivity() {
             ContextCompat.RECEIVER_NOT_EXPORTED
         )
 
-        // Silent rate-limited check for GitHub Releases updates on app launch
-        app.updateManager.checkSilentlyOnLaunch()
+        // Defer non-critical update check past first-frame rendering.
+        lifecycleScope.launch {
+            kotlinx.coroutines.delay(1_500L)
+            app.updateManager.checkSilentlyOnLaunch()
+        }
 
         if (savedInstanceState != null) {
             lifecycleScope.launch {
@@ -125,6 +138,7 @@ class MainActivity : FragmentActivity() {
         }
 
         setContent {
+            val view = LocalView.current
             val settings by app.preferencesRepository.settingsFlow.collectAsState(
                 initial = UserSettings()
             )
@@ -133,10 +147,38 @@ class MainActivity : FragmentActivity() {
             val playerUiState by playerViewModel.uiState.collectAsState()
             val frozenFrameOverlay by playerViewModel.frozenFrameOverlay.collectAsState()
             val updateState by app.updateManager.state.collectAsState()
+            var isHomeVaultUiVisible by remember { mutableStateOf(false) }
 
             val navController = rememberNavController()
             val backStackEntry by navController.currentBackStackEntryAsState()
             isPlayerRouteVisible = backStackEntry?.destination?.route == AppRoutes.PLAYER
+
+            val isPrivateMediaActive = (isPlayerRouteVisible || playerUiState.isMinimized) &&
+                playerUiState.media != null &&
+                (playerUiState.isCurrentMediaPrivate ||
+                    playerUiState.media?.isPrivate == true ||
+                    homeViewModel.isMediaUriInPrivateVault(playerUiState.media?.uri?.toString()))
+            val shouldSecureWindow = isHomeVaultUiVisible || isPrivateMediaActive
+
+            LaunchedEffect(shouldSecureWindow) {
+                syncWindowSecureFlag(shouldSecureWindow)
+            }
+
+            DisposableEffect(Unit) {
+                if (!hasReportedFullyDrawn) {
+                    view.post {
+                        if (!hasReportedFullyDrawn) {
+                            hasReportedFullyDrawn = true
+                            runCatching { reportFullyDrawn() }
+                            val elapsedMs = (SystemClock.elapsedRealtime() - app.appCreateStartElapsedMs)
+                                .coerceAtLeast(0L)
+                            Log.i("OVSPlayPerf", "Cold start App.onCreate -> first frame: ${elapsedMs}ms")
+                            PlaybackDiagnosticLog.record("PERF", "Cold start App.onCreate -> first frame in ${elapsedMs}ms")
+                        }
+                    }
+                }
+                onDispose { }
+            }
 
             DisposableEffect(navController) {
                 stealthPopToHomeAction = {
@@ -280,6 +322,10 @@ class MainActivity : FragmentActivity() {
                                         )
                                     }
                                 },
+                                onPrivateUiVisibilityChanged = { visible ->
+                                    isHomeVaultUiVisible = visible
+                                    syncWindowSecureFlag(visible || isPrivatePlaybackActive())
+                                },
                                 miniPlayerMedia = playerUiState.media,
                                 miniPlayerEngineState = playerUiState.engineState,
                                 onExpandMiniPlayer = {
@@ -315,6 +361,7 @@ class MainActivity : FragmentActivity() {
                                 onPlayQueueIndex = playerViewModel::onPlayQueueIndex,
                                 onRetryClicked = playerViewModel::onRetryClicked,
                                 onRetryWithSoftwareDecoder = playerViewModel::onRetryWithSoftwareDecoder,
+                                onSwitchDecoderMode = playerViewModel::onSwitchDecoderMode,
                                 onSwitchDecoderForFile = playerViewModel::onSwitchDecoderForFile,
                                 onSpeedSelected = playerViewModel::onSpeedSelected,
                                 onToggleMute = playerViewModel::onToggleMute,
@@ -607,11 +654,32 @@ class MainActivity : FragmentActivity() {
         }
     }
 
+    private fun syncWindowSecureFlag(secure: Boolean) {
+        if (secure) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        } else {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        }
+    }
+
+    private fun isPrivatePlaybackActive(): Boolean {
+        val st = playerViewModel.uiState.value
+        val activeMedia = app.playbackRepository.currentMedia.value ?: st.media
+        return activeMedia != null && (
+            st.isCurrentMediaPrivate ||
+                activeMedia.isPrivate ||
+                homeViewModel.isMediaUriInPrivateVault(activeMedia.uri.toString())
+            )
+    }
+
     override fun onPause() {
         val activeMedia = app.playbackRepository.currentMedia.value
-        val isPrivatePlayback = activeMedia?.isPrivate == true ||
-            homeViewModel.isMediaUriInPrivateVault(activeMedia?.uri?.toString())
-        if (activeMedia != null && !isPrivatePlayback && !isInPictureInPictureMode && !isChangingConfigurations) {
+        val isPrivatePlayback = activeMedia != null && isPrivatePlaybackActive()
+        val isVaultOpen = homeViewModel.uiState.value.isPrivateVaultUnlocked
+        if (isPrivatePlayback || isVaultOpen) {
+            syncWindowSecureFlag(true)
+            app.playbackRepository.clearFrozenFrameOverlay("PrivateActivityPause")
+        } else if (activeMedia != null && !isInPictureInPictureMode && !isChangingConfigurations) {
             // Capture the last rendered video frame BEFORE SurfaceView/TextureView tears down on onStop.
             app.playbackRepository.captureFrameSnapshot("Activity.onPause", allowThumbnailFallback = false)
         }
@@ -673,6 +741,8 @@ class MainActivity : FragmentActivity() {
             val wasVaultOpen = homeViewModel.uiState.value.isPrivateVaultUnlocked
 
             if (isPrivatePlayback) {
+                syncWindowSecureFlag(true)
+                app.playbackRepository.clearFrozenFrameOverlay("PrivateActivityStop")
                 playerViewModel.stopAndClearSession()
                 stealthPopToHomeAction?.invoke()
             } else if (activeMedia != null) {

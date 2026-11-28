@@ -178,7 +178,8 @@ data class UserSettings(
     val showFoldersSection: Boolean = true,
     val safTreeUris: Set<String> = emptySet(),
     val hiddenMediaUris: Set<String> = emptySet(),
-    val forcedSoftwareDecoderUris: Set<String> = emptySet()
+    val forcedSoftwareDecoderUris: Set<String> = emptySet(),
+    val forcedHwCompatDecoderUris: Set<String> = emptySet()
 )
 
 class UserPreferencesRepository(private val context: Context) {
@@ -227,6 +228,7 @@ class UserPreferencesRepository(private val context: Context) {
         val SAF_TREE_URIS = stringSetPreferencesKey("saf_tree_uris")
         val HIDDEN_MEDIA_URIS = stringSetPreferencesKey("hidden_media_uris")
         val FORCED_SW_DECODER_URIS = stringSetPreferencesKey("forced_sw_decoder_uris")
+        val FORCED_HW_COMPAT_DECODER_URIS = stringSetPreferencesKey("forced_hw_compat_decoder_uris")
         val RESUME_POSITIONS_JSON = stringPreferencesKey("playback_resume_positions_json")
         val ACTIVE_PLAYBACK_SNAPSHOT_JSON = stringPreferencesKey("active_playback_snapshot_json")
     }
@@ -302,7 +304,8 @@ class UserPreferencesRepository(private val context: Context) {
             showFoldersSection = prefs[Keys.SHOW_FOLDERS] ?: true,
             safTreeUris = prefs[Keys.SAF_TREE_URIS]?.toSet() ?: emptySet(),
             hiddenMediaUris = prefs[Keys.HIDDEN_MEDIA_URIS]?.toSet() ?: emptySet(),
-            forcedSoftwareDecoderUris = prefs[Keys.FORCED_SW_DECODER_URIS]?.toSet() ?: emptySet()
+            forcedSoftwareDecoderUris = prefs[Keys.FORCED_SW_DECODER_URIS]?.toSet() ?: emptySet(),
+            forcedHwCompatDecoderUris = prefs[Keys.FORCED_HW_COMPAT_DECODER_URIS]?.toSet() ?: emptySet()
         )
     }
 
@@ -432,6 +435,18 @@ class UserPreferencesRepository(private val context: Context) {
             } else {
                 current - uriString
             }
+            if (enabled) {
+                prefs[Keys.FORCED_HW_COMPAT_DECODER_URIS] = prefs[Keys.FORCED_HW_COMPAT_DECODER_URIS].orEmpty() - uriString
+            }
+        }
+    }
+
+    suspend fun setPerFileDecoderMode(uriString: String, modeName: String?) {
+        context.dataStore.edit { prefs ->
+            val sw = prefs[Keys.FORCED_SW_DECODER_URIS].orEmpty() - uriString
+            val hwCompat = prefs[Keys.FORCED_HW_COMPAT_DECODER_URIS].orEmpty() - uriString
+            prefs[Keys.FORCED_SW_DECODER_URIS] = if (modeName == "SW") sw + uriString else sw
+            prefs[Keys.FORCED_HW_COMPAT_DECODER_URIS] = if (modeName == "HW_COMPAT") hwCompat + uriString else hwCompat
         }
     }
 

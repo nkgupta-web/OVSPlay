@@ -2,6 +2,7 @@ package com.ovsplay.app
 
 import android.app.Application
 import android.os.StrictMode
+import android.os.SystemClock
 import coil.ImageLoader
 import coil.ImageLoaderFactory
 import coil.decode.VideoFrameDecoder
@@ -14,6 +15,10 @@ import com.ovsplay.app.playback.engine.VlcPlaybackEngine
 import com.ovsplay.app.playback.repository.PlaybackRepository
 
 class OVSPlayApplication : Application(), ImageLoaderFactory {
+
+    @Volatile
+    var appCreateStartElapsedMs: Long = 0L
+        private set
 
     lateinit var preferencesRepository: UserPreferencesRepository
         private set
@@ -34,6 +39,7 @@ class OVSPlayApplication : Application(), ImageLoaderFactory {
         private set
 
     override fun onCreate() {
+        appCreateStartElapsedMs = SystemClock.elapsedRealtime()
         super.onCreate()
         if (BuildConfig.DEBUG) {
             StrictMode.setThreadPolicy(

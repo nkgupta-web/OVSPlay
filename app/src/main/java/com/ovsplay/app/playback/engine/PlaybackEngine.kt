@@ -23,6 +23,12 @@ enum class PlaybackStatus {
     ERROR
 }
 
+enum class DecoderMode(val label: String) {
+    HW("HW"),
+    HW_COMPAT("HW (compat)"),
+    SW("SW")
+}
+
 sealed interface PlaybackError {
     val userMessage: String
 
@@ -66,9 +72,11 @@ data class PlaybackEngineState(
     val audioCodec: String? = null,
     val frameRateFps: Float? = null,
     val streamBitrateBps: Long? = null,
+    val decoderMode: DecoderMode = DecoderMode.HW,
     val isSoftwareDecoder: Boolean = false,
     val decoderModeLabel: String = "HW",
     val perFileDecoderOverride: Boolean = false,
+    val isCurrentMediaPrivate: Boolean = false,
     val isSeeking: Boolean = false,
     val userWantsPlaying: Boolean = false,
     val surfaceLayoutNonce: Int = 0,
@@ -79,7 +87,7 @@ interface PlaybackEngine {
     val state: StateFlow<PlaybackEngineState>
     val frozenFrameOverlay: StateFlow<Bitmap?>
     val notices: SharedFlow<String>
-    val perFileSwOverrideEvents: SharedFlow<Pair<String, Boolean>>
+    val perFileDecoderOverrideEvents: SharedFlow<Pair<String, DecoderMode?>>
 
     suspend fun open(
         uri: Uri,
@@ -100,6 +108,8 @@ interface PlaybackEngine {
         initialAudioTrackId: Int? = null,
         initialSubtitleTrackId: Int? = null,
         forceSoftwareDecoder: Boolean = false,
+        initialDecoderMode: DecoderMode = if (forceSoftwareDecoder) DecoderMode.SW else DecoderMode.HW,
+        isPrivate: Boolean = false,
         autoPlay: Boolean = true,
         caller: String = "OpenMedia"
     )
@@ -111,11 +121,14 @@ interface PlaybackEngine {
     fun scrubTo(positionMs: Long)
     fun accumulateDoubleTapSeek(stepDeltaMs: Long): Pair<Long, Long>
     suspend fun retryWithSoftwareDecoder()
+    suspend fun switchDecoderModeAndReopen(mode: DecoderMode, caller: String = "UserDecoderSwitch")
     suspend fun switchDecoderAndReopen(forceSoftwareDecoder: Boolean, caller: String = "UserDecoderSwitch")
+    fun setPerFileDecoderOverrides(swUris: Set<String>, hwCompatUris: Set<String>)
     fun setForcedSoftwareDecoderUris(uris: Set<String>)
     fun setUseTextureView(useTextureView: Boolean)
     fun setResumeAfterReturnEnabled(enabled: Boolean)
     fun captureFrameSnapshot(reason: String, allowThumbnailFallback: Boolean = false)
+    fun clearFrozenFrameOverlay(reason: String)
     fun onPipTransition(enteringPip: Boolean)
     fun registerVideoLayout(videoLayout: VLCVideoLayout)
     fun unregisterVideoLayout(videoLayout: VLCVideoLayout)

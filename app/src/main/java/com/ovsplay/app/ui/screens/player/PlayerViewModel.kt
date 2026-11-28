@@ -14,6 +14,7 @@ import com.ovsplay.app.core.preferences.SubtitleColorPreset
 import com.ovsplay.app.core.preferences.SubtitleSizePreset
 import com.ovsplay.app.core.preferences.UserPreferencesRepository
 import com.ovsplay.app.core.preferences.UserSettings
+import com.ovsplay.app.playback.engine.DecoderMode
 import com.ovsplay.app.playback.model.AspectRatioMode
 import com.ovsplay.app.playback.repository.AbRepeatState
 import com.ovsplay.app.playback.repository.PlaybackRepository
@@ -211,13 +212,17 @@ class PlayerViewModel(
         }
     }
 
-    fun onSwitchDecoderForFile(forceSoftwareDecoder: Boolean) {
+    fun onSwitchDecoderMode(mode: DecoderMode) {
         viewModelScope.launch {
-            playbackRepository.switchDecoderAndReopen(
-                forceSoftwareDecoder = forceSoftwareDecoder,
-                caller = "HavingPlaybackProblemAction"
+            playbackRepository.switchDecoderModeAndReopen(
+                mode = mode,
+                caller = "UserDecoderChoice"
             )
         }
+    }
+
+    fun onSwitchDecoderForFile(forceSoftwareDecoder: Boolean) {
+        onSwitchDecoderMode(if (forceSoftwareDecoder) DecoderMode.SW else DecoderMode.HW)
     }
 
     fun onLiveScrubToggled(enabled: Boolean) {

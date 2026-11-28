@@ -154,6 +154,7 @@ import com.ovsplay.app.core.preferences.SoundProfilePreset
 import com.ovsplay.app.core.preferences.SoundSettings
 import com.ovsplay.app.core.preferences.SubtitleColorPreset
 import com.ovsplay.app.core.preferences.SubtitleSizePreset
+import com.ovsplay.app.playback.engine.DecoderMode
 import com.ovsplay.app.playback.engine.PlaybackEngineState
 import com.ovsplay.app.playback.engine.PlaybackStatus
 import com.ovsplay.app.playback.model.AspectRatioMode
@@ -190,7 +191,8 @@ private data class GestureBadgeState(
 )
 
 private val COLOROS_LOCK_PILL = Color(0x66121212)
-private val COLOROS_DRAWER_SURFACE = Color(0xE6121212)
+private val COLOROS_DRAWER_SURFACE = Color(0xFF0B0D12)
+private val COLOROS_SHEET_SCRIM = Color(0xB8000000)
 private val COLOROS_TILE_SURFACE = Color(0xFF1D1D22)
 private val COLOROS_COMPANION_CARD = Color(0xFF121212)
 private val COLOROS_DIVIDER = Color(0xFF26262C)
@@ -215,6 +217,7 @@ fun PlayerScreen(
     onPlayQueueIndex: (Int) -> Unit,
     onRetryClicked: () -> Unit,
     onRetryWithSoftwareDecoder: () -> Unit = {},
+    onSwitchDecoderMode: (DecoderMode) -> Unit = {},
     onSwitchDecoderForFile: (Boolean) -> Unit = {},
     onSpeedSelected: (Float) -> Unit,
     onToggleMute: () -> Unit,
@@ -917,6 +920,35 @@ fun PlayerScreen(
                 (uiState.activePanel == PlayerPanel.NONE || uiState.activePanel == PlayerPanel.SPEED) &&
                 engineState.error == null
 
+            if (engineState.decoderMode == DecoderMode.SW &&
+                !uiState.isEffectiveAudioOnly &&
+                !uiState.isLocked &&
+                !showHud &&
+                engineState.error == null
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = Color(0xCC0B0D12),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)),
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .then(if (isTheaterFullscreen) Modifier.statusBarsPadding().displayCutoutPadding() else Modifier)
+                        .padding(top = 10.dp, end = 12.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .clickable {
+                            markInteraction()
+                            onSwitchDecoderMode(DecoderMode.HW)
+                        }
+                ) {
+                    Text(
+                        text = "SW • Try hardware again",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                    )
+                }
+            }
+
             AnimatedVisibility(
                 visible = showHud,
                 enter = fadeIn(tween(200)),
@@ -928,6 +960,7 @@ fun PlayerScreen(
                         title = media?.title ?: "No Media",
                         isPipAllowed = !uiState.isEffectiveAudioOnly && !uiState.isCurrentMediaPrivate,
                         status = engineState.status,
+                        isSoftwareDecoder = engineState.decoderMode == DecoderMode.SW,
                         positionMs = engineState.positionMs,
                         durationMs = engineState.durationMs,
                         isSeekable = engineState.isSeekable,
@@ -943,6 +976,10 @@ fun PlayerScreen(
                         onEnterPip = {
                             markInteraction()
                             onEnterPipMode()
+                        },
+                        onTryHardwareAgain = {
+                            markInteraction()
+                            onSwitchDecoderMode(DecoderMode.HW)
                         },
                         onLockControls = {
                             markInteraction()
@@ -990,6 +1027,7 @@ fun PlayerScreen(
                         isEffectivelyAudioOnly = uiState.isEffectiveAudioOnly,
                         isPipAllowed = !uiState.isEffectiveAudioOnly && !uiState.isCurrentMediaPrivate,
                         status = engineState.status,
+                        isSoftwareDecoder = engineState.decoderMode == DecoderMode.SW,
                         positionMs = engineState.positionMs,
                         durationMs = engineState.durationMs,
                         isSeekable = engineState.isSeekable,
@@ -1015,6 +1053,10 @@ fun PlayerScreen(
                         onEnterPip = {
                             markInteraction()
                             onEnterPipMode()
+                        },
+                        onTryHardwareAgain = {
+                            markInteraction()
+                            onSwitchDecoderMode(DecoderMode.HW)
                         },
                         onOpenQueue = {
                             markInteraction()
@@ -1254,6 +1296,7 @@ fun PlayerScreen(
                     onBrightnessGestureToggled = onBrightnessGestureToggled,
                     onVolumeGestureToggled = onVolumeGestureToggled,
                     onHorizontalSeekGestureToggled = onHorizontalSeekGestureToggled,
+                    onSwitchDecoderMode = onSwitchDecoderMode,
                     onSwitchDecoderForFile = onSwitchDecoderForFile,
                     onCaptureScreenshot = onCaptureScreenshot
                 )
@@ -1267,6 +1310,7 @@ private fun PortraitHalfScreenBoxOverlay(
     title: String,
     isPipAllowed: Boolean,
     status: PlaybackStatus,
+    isSoftwareDecoder: Boolean,
     positionMs: Long,
     durationMs: Long,
     isSeekable: Boolean,
@@ -1277,6 +1321,7 @@ private fun PortraitHalfScreenBoxOverlay(
     onScrubbingChanged: (Boolean) -> Unit,
     onBackMinimize: () -> Unit,
     onEnterPip: () -> Unit,
+    onTryHardwareAgain: () -> Unit,
     onLockControls: () -> Unit,
     onOpenMore: () -> Unit,
     onPlayPause: () -> Unit,
@@ -1319,6 +1364,10 @@ private fun PortraitHalfScreenBoxOverlay(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
             )
+            if (isSoftwareDecoder) {
+                SoftwareDecoderHudPill(onClick = onTryHardwareAgain)
+                Spacer(modifier = Modifier.width(4.dp))
+            }
             if (isPipAllowed) {
                 IconButton(onClick = onEnterPip) {
                     Icon(Icons.Rounded.PictureInPictureAlt, contentDescription = "PiP", tint = Color.White, modifier = Modifier.size(20.dp))
@@ -1746,6 +1795,7 @@ private fun ColorOsTheaterHudOverlay(
     isEffectivelyAudioOnly: Boolean,
     isPipAllowed: Boolean,
     status: PlaybackStatus,
+    isSoftwareDecoder: Boolean,
     positionMs: Long,
     durationMs: Long,
     isSeekable: Boolean,
@@ -1763,6 +1813,7 @@ private fun ColorOsTheaterHudOverlay(
     onBackMinimize: () -> Unit,
     onBackExitFullscreen: () -> Unit,
     onEnterPip: () -> Unit,
+    onTryHardwareAgain: () -> Unit,
     onOpenQueue: () -> Unit,
     onOpenMore: () -> Unit,
     onLockControls: () -> Unit,
@@ -1813,6 +1864,10 @@ private fun ColorOsTheaterHudOverlay(
                     .weight(1f)
                     .padding(horizontal = 4.dp)
             )
+            if (isSoftwareDecoder && !isEffectivelyAudioOnly) {
+                SoftwareDecoderHudPill(onClick = onTryHardwareAgain)
+                Spacer(modifier = Modifier.width(4.dp))
+            }
             if (isPipAllowed) {
                 IconButton(onClick = onEnterPip) {
                     Icon(Icons.Rounded.PictureInPictureAlt, contentDescription = "Floating Window", tint = Color.White)
@@ -2061,6 +2116,27 @@ private fun ColorOsTheaterHudOverlay(
     }
 }
 
+@Composable
+private fun SoftwareDecoderHudPill(onClick: () -> Unit) {
+    Surface(
+        shape = RoundedCornerShape(999.dp),
+        color = Color(0xCC0B0D12),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)),
+        modifier = Modifier
+            .clip(RoundedCornerShape(999.dp))
+            .clickable(onClick = onClick)
+    ) {
+        Text(
+            text = "SW • Try HW",
+            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+            color = MaterialTheme.colorScheme.primary,
+            maxLines = 1,
+            softWrap = false,
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+        )
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun AdaptiveRightDrawerOrSheet(
@@ -2072,7 +2148,7 @@ private fun AdaptiveRightDrawerOrSheet(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.45f))
+                .background(COLOROS_SHEET_SCRIM)
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
@@ -2109,7 +2185,8 @@ private fun AdaptiveRightDrawerOrSheet(
         ModalBottomSheet(
             onDismissRequest = onDismiss,
             sheetState = sheetState,
-            containerColor = COLOROS_DRAWER_SURFACE
+            containerColor = COLOROS_DRAWER_SURFACE,
+            scrimColor = COLOROS_SHEET_SCRIM
         ) {
             Column(
                 modifier = Modifier
@@ -2317,6 +2394,7 @@ private fun PlaybackSettingsDrawerSheet(
     onBrightnessGestureToggled: (Boolean) -> Unit,
     onVolumeGestureToggled: (Boolean) -> Unit,
     onHorizontalSeekGestureToggled: (Boolean) -> Unit,
+    onSwitchDecoderMode: (DecoderMode) -> Unit,
     onSwitchDecoderForFile: (Boolean) -> Unit,
     onCaptureScreenshot: () -> Unit
 ) {
@@ -2571,33 +2649,35 @@ private fun PlaybackSettingsDrawerSheet(
                                     color = Color.White
                                 )
                                 Text(
-                                    text = if (engineState.isSoftwareDecoder) {
-                                        "Using Software Decoder (remembered for this video)."
-                                    } else {
-                                        "Switch this file to Software Decoder & reopen at current time (saved per file)."
-                                    },
+                                    text = "Choose decoder for this video (remembered per file; reopens at current position).",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = TEXT_SECONDARY
                                 )
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    OutlinedButton(
+                                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    FilterChip(
+                                        selected = engineState.decoderMode == DecoderMode.HW,
                                         onClick = {
-                                            onSwitchDecoderForFile(true)
+                                            onSwitchDecoderMode(DecoderMode.HW)
                                             onDismiss()
-                                        }
-                                    ) {
-                                        Text(if (engineState.isSoftwareDecoder) "Reopen SW" else "Use Software Decoder")
-                                    }
-                                    if (engineState.perFileDecoderOverride) {
-                                        TextButton(
-                                            onClick = {
-                                                onSwitchDecoderForFile(false)
-                                                onDismiss()
-                                            }
-                                        ) {
-                                            Text("Reset to HW")
-                                        }
-                                    }
+                                        },
+                                        label = { Text("HW") }
+                                    )
+                                    FilterChip(
+                                        selected = engineState.decoderMode == DecoderMode.HW_COMPAT,
+                                        onClick = {
+                                            onSwitchDecoderMode(DecoderMode.HW_COMPAT)
+                                            onDismiss()
+                                        },
+                                        label = { Text("HW (compatibility)") }
+                                    )
+                                    FilterChip(
+                                        selected = engineState.decoderMode == DecoderMode.SW,
+                                        onClick = {
+                                            onSwitchDecoderMode(DecoderMode.SW)
+                                            onDismiss()
+                                        },
+                                        label = { Text("SW") }
+                                    )
                                 }
                             }
                         }
@@ -2699,31 +2779,33 @@ private fun PlaybackSettingsDrawerSheet(
                     val height = engineState.videoHeight.takeIf { it > 0 } ?: media.height
                     val effectiveBitrate = engineState.streamBitrateBps ?: media.bitrate
                     val profileAndBits = listOfNotNull(
-                        engineState.videoProfile,
-                        engineState.videoBitDepth
-                    ).joinToString(" • ").ifBlank { "Unknown" }
+                        engineState.videoProfile?.takeIf { it.isNotBlank() },
+                        engineState.videoBitDepth?.takeIf { it.isNotBlank() }
+                    ).joinToString(" • ")
                     val decoderText = buildString {
-                        append(engineState.decoderModeLabel)
+                        append(engineState.decoderMode.label)
                         if (engineState.perFileDecoderOverride) {
                             append(" (Per-file override)")
                         }
                     }
                     CompactInfoPair("File", media.displayName)
-                    CompactInfoPair("Container", engineState.containerFormat ?: "Unknown")
+                    engineState.containerFormat?.takeIf { it.isNotBlank() }?.let { fmt ->
+                        CompactInfoPair("Container", fmt)
+                    }
                     CompactInfoPair("Size", Formatter.formatFileSize(context, media.sizeBytes))
                     CompactInfoPair("Duration", formatPlaybackTime(totalDuration))
                     if (!media.isAudioOnly) {
                         CompactInfoPair("Resolution", if (width > 0 && height > 0) "${width}×${height}" else "Unknown")
                         CompactInfoPair("Video Codec", engineState.videoCodec ?: "Unknown")
-                        CompactInfoPair("Profile / Depth", profileAndBits)
-                        CompactInfoPair(
-                            "Frame Rate",
-                            engineState.frameRateFps?.let { String.format(Locale.US, "%.2f fps", it) } ?: "Unknown"
-                        )
-                        CompactInfoPair(
-                            "Bitrate",
-                            effectiveBitrate?.takeIf { it > 0L }?.let { "${it / 1_000L} kbps" } ?: "Unknown"
-                        )
+                        if (profileAndBits.isNotEmpty()) {
+                            CompactInfoPair("Profile / Depth", profileAndBits)
+                        }
+                        engineState.frameRateFps?.let { fps ->
+                            CompactInfoPair("Frame Rate", String.format(Locale.US, "%.2f fps", fps))
+                        }
+                        effectiveBitrate?.takeIf { it > 0L }?.let { br ->
+                            CompactInfoPair("Bitrate", "${br / 1_000L} kbps")
+                        }
                         CompactInfoPair("Decoder", decoderText)
                     }
                     CompactInfoPair("Audio Codec", engineState.audioCodec ?: "Unknown")

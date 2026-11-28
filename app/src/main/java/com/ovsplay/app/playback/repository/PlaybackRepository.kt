@@ -24,6 +24,7 @@ import com.ovsplay.app.core.preferences.SubtitleSizePreset
 import com.ovsplay.app.core.preferences.UserPreferencesRepository
 import com.ovsplay.app.domain.model.MediaOrigin
 import com.ovsplay.app.domain.model.MediaSourceInfo
+import com.ovsplay.app.playback.engine.DecoderMode
 import com.ovsplay.app.playback.engine.PlaybackEngine
 import com.ovsplay.app.playback.engine.PlaybackEngineState
 import com.ovsplay.app.playback.engine.PlaybackStatus
@@ -116,7 +117,7 @@ class PlaybackRepository(
     private val _repeatMode = MutableStateFlow(RepeatMode.OFF)
     val repeatMode: StateFlow<RepeatMode> = _repeatMode.asStateFlow()
 
-    private val _isBluetoothConnected = MutableStateFlow(checkBluetoothConnected())
+    private val _isBluetoothConnected = MutableStateFlow(false)
     val isBluetoothConnected: StateFlow<Boolean> = _isBluetoothConnected.asStateFlow()
 
     private val _bluetoothSyncBannerMs = MutableStateFlow<Long?>(null)
@@ -133,7 +134,9 @@ class PlaybackRepository(
     private var periodicSaveJob: Job? = null
     private var lastAbJumpTimestampMs: Long = 0L
     private var manualAudioDelayMs: Long = 0L
-    private var hadExternalHeadset: Boolean = checkExternalHeadsetConnected()
+
+    @Volatile
+    private var hadExternalHeadset: Boolean = false
 
     private val becomingNoisyReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -166,13 +169,22 @@ class PlaybackRepository(
     }
 
     init {
-        registerAudioRoutingCallbacks()
+        scope.launch(Dispatchers.Default) {
+            val btConnected = checkBluetoothConnected()
+            val extHeadset = checkExternalHeadsetConnected()
+            _isBluetoothConnected.value = btConnected
+            hadExternalHeadset = extHeadset
+            registerAudioRoutingCallbacks()
+        }
 
         scope.launch {
             preferencesRepository.settingsFlow.collectLatest { settings ->
                 engine.setUseTextureView(settings.useTextureViewDebug)
                 engine.setResumeAfterReturnEnabled(settings.resumePlaybackAfterReturn)
-                engine.setForcedSoftwareDecoderUris(settings.forcedSoftwareDecoderUris)
+                engine.setPerFileDecoderOverrides(
+                    swUris = settings.forcedSoftwareDecoderUris,
+                    hwCompatUris = settings.forcedHwCompatDecoderUris
+                )
                 applyEffectiveAudioDelayForRoute(
                     btConnected = _isBluetoothConnected.value,
                     btAutoSyncEnabled = settings.bluetoothAutoSyncEnabled,
@@ -189,8 +201,8 @@ class PlaybackRepository(
         }
 
         scope.launch {
-            engine.perFileSwOverrideEvents.collect { (uriStr, enabled) ->
-                preferencesRepository.setForceSoftwareDecoderForUri(uriStr, enabled)
+            engine.perFileDecoderOverrideEvents.collect { (uriStr, mode) ->
+                preferencesRepository.setPerFileDecoderMode(uriStr, mode?.name)
             }
         }
 
@@ -474,6 +486,12 @@ class PlaybackRepository(
             _pendingResumePromptMs.value = savedPosition
         }
 
+        val resolvedMode = when {
+            uriString in settings.forcedSoftwareDecoderUris -> DecoderMode.SW
+            uriString in settings.forcedHwCompatDecoderUris -> DecoderMode.HW_COMPAT
+            else -> DecoderMode.HW
+        }
+
         engine.open(
             uri = media.uri,
             mimeType = media.mimeType,
@@ -487,7 +505,9 @@ class PlaybackRepository(
             subtitlesEnabled = settings.subtitlesEnabled,
             subtitleSize = settings.subtitleSize,
             subtitleColor = settings.subtitleColor,
-            forceSoftwareDecoder = uriString in settings.forcedSoftwareDecoderUris,
+            forceSoftwareDecoder = resolvedMode == DecoderMode.SW,
+            initialDecoderMode = resolvedMode,
+            isPrivate = media.isPrivate,
             autoPlay = true,
             caller = "OpenMedia"
         )
@@ -527,6 +547,8 @@ class PlaybackRepository(
             initialAudioTrackId = st.selectedAudioTrackId,
             initialSubtitleTrackId = st.selectedSubtitleTrackId,
             forceSoftwareDecoder = st.isSoftwareDecoder,
+            initialDecoderMode = st.decoderMode,
+            isPrivate = media.isPrivate,
             autoPlay = true,
             caller = "UserRetry"
         )
@@ -534,6 +556,10 @@ class PlaybackRepository(
 
     suspend fun retryWithSoftwareDecoder() {
         engine.retryWithSoftwareDecoder()
+    }
+
+    suspend fun switchDecoderModeAndReopen(mode: DecoderMode, caller: String = "UserPlaybackProblem") {
+        engine.switchDecoderModeAndReopen(mode = mode, caller = caller)
     }
 
     suspend fun switchDecoderAndReopen(forceSoftwareDecoder: Boolean, caller: String = "UserPlaybackProblem") {
@@ -557,6 +583,8 @@ class PlaybackRepository(
 
     fun captureFrameSnapshot(reason: String, allowThumbnailFallback: Boolean = false) =
         engine.captureFrameSnapshot(reason, allowThumbnailFallback)
+
+    fun clearFrozenFrameOverlay(reason: String) = engine.clearFrozenFrameOverlay(reason)
 
     fun onPipTransition(enteringPip: Boolean) = engine.onPipTransition(enteringPip)
 
@@ -943,6 +971,7 @@ class PlaybackRepository(
         _currentMedia.value = null
         lastHandledEndUri = null
         manualAudioDelayMs = 0L
+        engine.clearFrozenFrameOverlay("PrivateStealthExit")
         engine.pause("PrivateStealthExit")
         scope.launch {
             preferencesRepository.saveActivePlaybackSnapshot(null)

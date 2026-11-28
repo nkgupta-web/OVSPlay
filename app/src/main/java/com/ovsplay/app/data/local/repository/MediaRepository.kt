@@ -19,6 +19,7 @@ import com.ovsplay.app.domain.model.AudioItem
 import com.ovsplay.app.domain.model.FolderGroup
 import com.ovsplay.app.domain.model.MediaOrigin
 import com.ovsplay.app.domain.model.MediaScanResult
+import com.ovsplay.app.domain.model.MediaSourceInfo
 import com.ovsplay.app.domain.model.SafFolderStatus
 import com.ovsplay.app.domain.model.VideoItem
 import kotlinx.coroutines.CoroutineScope
@@ -35,6 +36,10 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
 
 data class MediaLibraryState(
     val permissionStatus: MediaPermissionStatus,
@@ -96,6 +101,9 @@ class MediaRepository(
     }
 
     init {
+        scope.launch(Dispatchers.IO) {
+            loadCachedLibrarySnapshot()
+        }
         scope.launch {
             preferencesRepository.hiddenMediaUrisFlow.collectLatest { hidden ->
                 latestHiddenUris = hidden
@@ -210,6 +218,9 @@ class MediaRepository(
                         hiddenUris = hiddenUris
                     )
                     _libraryState.value = built
+                    scope.launch(Dispatchers.IO) {
+                        saveCachedLibrarySnapshot(scanResult)
+                    }
                 }.onFailure { throwable ->
                     _libraryState.update {
                         it.copy(
@@ -414,7 +425,212 @@ class MediaRepository(
         preferencesRepository.clearHiddenMediaUris()
     }
 
+    private suspend fun loadCachedLibrarySnapshot() {
+        val cacheFile = File(context.filesDir, LIBRARY_CACHE_FILE_NAME)
+        if (!cacheFile.exists()) return
+        val cachedScan = runCatching {
+            val raw = cacheFile.readText()
+            if (raw.isBlank()) return@runCatching null
+            val root = JSONObject(raw)
+            val videos = parseCachedVideos(root.optJSONArray("videos"))
+            val audios = parseCachedAudios(root.optJSONArray("audios"))
+            MediaScanResult(
+                videos = videos,
+                audios = audios,
+                safStatuses = emptyList(),
+                scannedAtMs = root.optLong("scannedAtMs", 0L)
+            )
+        }.getOrNull() ?: return
+
+        val hidden = runCatching { preferencesRepository.hiddenMediaUrisFlow.first() }.getOrDefault(emptySet())
+        val perm = MediaPermissionHelper.getPermissionStatus(context)
+        withContext(Dispatchers.Main.immediate) {
+            if (latestRawScan == null) {
+                latestRawScan = cachedScan
+                latestHiddenUris = hidden
+                _libraryState.value = buildLibraryState(
+                    permissionStatus = perm,
+                    scanResult = cachedScan,
+                    hiddenUris = hidden
+                )
+            }
+        }
+    }
+
+    private fun saveCachedLibrarySnapshot(scanResult: MediaScanResult) {
+        runCatching {
+            val root = JSONObject().apply {
+                put("scannedAtMs", scanResult.scannedAtMs)
+                put("videos", serializeCachedVideos(scanResult.videos))
+                put("audios", serializeCachedAudios(scanResult.audios))
+            }
+            val target = File(context.filesDir, LIBRARY_CACHE_FILE_NAME)
+            val tmp = File(context.filesDir, "$LIBRARY_CACHE_FILE_NAME.tmp")
+            tmp.writeText(root.toString())
+            if (!tmp.renameTo(target)) {
+                target.writeText(root.toString())
+                tmp.delete()
+            }
+        }
+    }
+
+    private fun serializeCachedVideos(items: List<VideoItem>): JSONArray {
+        return JSONArray().apply {
+            items.take(MAX_CACHED_ITEMS).forEach { v ->
+                put(
+                    JSONObject().apply {
+                        put("id", v.id)
+                        put("msId", v.mediaStoreId ?: -1L)
+                        put("uri", v.contentUri.toString())
+                        put("title", v.title)
+                        put("name", v.displayName)
+                        put("mime", v.mimeType ?: "")
+                        put("dur", v.durationMs)
+                        put("size", v.sizeBytes)
+                        put("added", v.dateAddedSec)
+                        put("mod", v.dateModifiedSec)
+                        put("w", v.width)
+                        put("h", v.height)
+                        put("br", v.bitrate ?: -1L)
+                        put("fn", v.folderName)
+                        put("fk", v.folderKey)
+                        put("path", v.directFilePath ?: "")
+                        put("orig", v.sourceInfo.origin.name)
+                        put("vol", v.sourceInfo.volumeName ?: "")
+                        put("rel", v.sourceInfo.relativePath ?: "")
+                        put("buck", v.sourceInfo.bucketDisplayName ?: "")
+                        put("saf", v.sourceInfo.safTreeUri ?: "")
+                        put("loc", v.sourceInfo.displayLocation)
+                    }
+                )
+            }
+        }
+    }
+
+    private fun parseCachedVideos(arr: JSONArray?): List<VideoItem> {
+        if (arr == null) return emptyList()
+        return buildList(arr.length()) {
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val uriStr = o.optString("uri")
+                if (uriStr.isBlank()) continue
+                val uri = Uri.parse(uriStr)
+                val origin = runCatching {
+                    MediaOrigin.valueOf(o.optString("orig", MediaOrigin.MEDIA_STORE.name))
+                }.getOrDefault(MediaOrigin.MEDIA_STORE)
+                add(
+                    VideoItem(
+                        id = o.optString("id"),
+                        mediaStoreId = o.optLong("msId", -1L).takeIf { it >= 0L },
+                        contentUri = uri,
+                        title = o.optString("title"),
+                        displayName = o.optString("name"),
+                        mimeType = o.optString("mime").takeIf { it.isNotBlank() },
+                        durationMs = o.optLong("dur", 0L),
+                        sizeBytes = o.optLong("size", 0L),
+                        dateAddedSec = o.optLong("added", 0L),
+                        dateModifiedSec = o.optLong("mod", 0L),
+                        width = o.optInt("w", 0),
+                        height = o.optInt("h", 0),
+                        bitrate = o.optLong("br", -1L).takeIf { it > 0L },
+                        folderName = o.optString("fn", "Movies"),
+                        folderKey = o.optString("fk"),
+                        directFilePath = o.optString("path").takeIf { it.isNotBlank() },
+                        sourceInfo = MediaSourceInfo(
+                            origin = origin,
+                            uriString = uriStr,
+                            authority = uri.authority,
+                            volumeName = o.optString("vol").takeIf { it.isNotBlank() },
+                            relativePath = o.optString("rel").takeIf { it.isNotBlank() },
+                            bucketDisplayName = o.optString("buck").takeIf { it.isNotBlank() },
+                            safTreeUri = o.optString("saf").takeIf { it.isNotBlank() },
+                            displayLocation = o.optString("loc", "Storage")
+                        )
+                    )
+                )
+            }
+        }
+    }
+
+    private fun serializeCachedAudios(items: List<AudioItem>): JSONArray {
+        return JSONArray().apply {
+            items.take(MAX_CACHED_ITEMS).forEach { a ->
+                put(
+                    JSONObject().apply {
+                        put("id", a.id)
+                        put("msId", a.mediaStoreId ?: -1L)
+                        put("uri", a.contentUri.toString())
+                        put("title", a.title)
+                        put("name", a.displayName)
+                        put("artist", a.artist ?: "")
+                        put("album", a.album ?: "")
+                        put("mime", a.mimeType ?: "")
+                        put("dur", a.durationMs)
+                        put("size", a.sizeBytes)
+                        put("added", a.dateAddedSec)
+                        put("mod", a.dateModifiedSec)
+                        put("fn", a.folderName)
+                        put("fk", a.folderKey)
+                        put("path", a.directFilePath ?: "")
+                        put("orig", a.sourceInfo.origin.name)
+                        put("vol", a.sourceInfo.volumeName ?: "")
+                        put("rel", a.sourceInfo.relativePath ?: "")
+                        put("buck", a.sourceInfo.bucketDisplayName ?: "")
+                        put("saf", a.sourceInfo.safTreeUri ?: "")
+                        put("loc", a.sourceInfo.displayLocation)
+                    }
+                )
+            }
+        }
+    }
+
+    private fun parseCachedAudios(arr: JSONArray?): List<AudioItem> {
+        if (arr == null) return emptyList()
+        return buildList(arr.length()) {
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val uriStr = o.optString("uri")
+                if (uriStr.isBlank()) continue
+                val uri = Uri.parse(uriStr)
+                val origin = runCatching {
+                    MediaOrigin.valueOf(o.optString("orig", MediaOrigin.MEDIA_STORE.name))
+                }.getOrDefault(MediaOrigin.MEDIA_STORE)
+                add(
+                    AudioItem(
+                        id = o.optString("id"),
+                        mediaStoreId = o.optLong("msId", -1L).takeIf { it >= 0L },
+                        contentUri = uri,
+                        title = o.optString("title"),
+                        displayName = o.optString("name"),
+                        artist = o.optString("artist").takeIf { it.isNotBlank() },
+                        album = o.optString("album").takeIf { it.isNotBlank() },
+                        mimeType = o.optString("mime").takeIf { it.isNotBlank() },
+                        durationMs = o.optLong("dur", 0L),
+                        sizeBytes = o.optLong("size", 0L),
+                        dateAddedSec = o.optLong("added", 0L),
+                        dateModifiedSec = o.optLong("mod", 0L),
+                        folderName = o.optString("fn", "Audio"),
+                        folderKey = o.optString("fk"),
+                        directFilePath = o.optString("path").takeIf { it.isNotBlank() },
+                        sourceInfo = MediaSourceInfo(
+                            origin = origin,
+                            uriString = uriStr,
+                            authority = uri.authority,
+                            volumeName = o.optString("vol").takeIf { it.isNotBlank() },
+                            relativePath = o.optString("rel").takeIf { it.isNotBlank() },
+                            bucketDisplayName = o.optString("buck").takeIf { it.isNotBlank() },
+                            safTreeUri = o.optString("saf").takeIf { it.isNotBlank() },
+                            displayLocation = o.optString("loc", "Storage")
+                        )
+                    )
+                )
+            }
+        }
+    }
+
     companion object {
         private const val OBSERVER_DEBOUNCE_MS = 400L
+        private const val LIBRARY_CACHE_FILE_NAME = "media_library_cache.json"
+        private const val MAX_CACHED_ITEMS = 600
     }
 }

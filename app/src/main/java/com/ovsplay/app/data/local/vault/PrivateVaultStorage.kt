@@ -12,10 +12,14 @@ import android.provider.OpenableColumns
 import com.ovsplay.app.domain.model.MediaOrigin
 import com.ovsplay.app.domain.model.MediaSourceInfo
 import com.ovsplay.app.domain.model.VideoItem
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -114,8 +118,26 @@ class PrivateVaultStorage(private val context: Context) {
         get() = File(vaultDir, INDEX_FILE_NAME)
 
     private val indexMutex = Mutex()
-    private val _entries = MutableStateFlow<List<VaultEntry>>(loadEntriesSync())
+    private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var hasLoadedInitial = false
+    private val _entries = MutableStateFlow<List<VaultEntry>>(emptyList())
     val entries: StateFlow<List<VaultEntry>> = _entries.asStateFlow()
+
+    private val initialLoadJob: Job = ioScope.launch {
+        indexMutex.withLock {
+            if (!hasLoadedInitial) {
+                _entries.value = loadEntriesSync()
+                hasLoadedInitial = true
+            }
+        }
+    }
+
+    private fun ensureLoadedLocked() {
+        if (!hasLoadedInitial) {
+            _entries.value = loadEntriesSync()
+            hasLoadedInitial = true
+        }
+    }
 
     private fun loadEntriesSync(): List<VaultEntry> {
         val idx = File(File(context.filesDir, VAULT_DIR_NAME), INDEX_FILE_NAME)
@@ -312,6 +334,7 @@ class PrivateVaultStorage(private val context: Context) {
         if (newEntries.isEmpty()) return
         withContext(Dispatchers.IO) {
             indexMutex.withLock {
+                ensureLoadedLocked()
                 val updated = _entries.value + newEntries
                 persistEntriesSync(updated)
                 _entries.value = updated
@@ -355,6 +378,7 @@ class PrivateVaultStorage(private val context: Context) {
         folderKey: String,
         onProgress: (VaultTransferProgress) -> Unit
     ): Result<Int> {
+        initialLoadJob.join()
         val folderEntries = _entries.value.filter { it.vaultFolderKey == folderKey }
         if (folderEntries.isEmpty()) return Result.success(0)
         var restoredCount = 0
@@ -386,6 +410,7 @@ class PrivateVaultStorage(private val context: Context) {
 
     private suspend fun removeEntryFromIndex(vaultId: String) {
         indexMutex.withLock {
+            ensureLoadedLocked()
             val updated = _entries.value.filterNot { it.vaultId == vaultId }
             persistEntriesSync(updated)
             _entries.value = updated

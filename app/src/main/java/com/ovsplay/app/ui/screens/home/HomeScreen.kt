@@ -188,6 +188,7 @@ fun HomeScreen(
     onUnhideSelected: (Set<String>) -> Unit,
     onUnhideAll: () -> Unit,
     onLaunchIntentSender: (android.content.IntentSender) -> Unit,
+    onPrivateUiVisibilityChanged: (Boolean) -> Unit = {},
     miniPlayerMedia: PlaybackMedia? = null,
     miniPlayerEngineState: PlaybackEngineState = PlaybackEngineState(),
     onExpandMiniPlayer: () -> Unit = {},
@@ -212,6 +213,20 @@ fun HomeScreen(
     var renameTarget by remember { mutableStateOf<MediaEntry?>(null) }
     var deleteConfirmTarget by remember { mutableStateOf<MediaEntry?>(null) }
     var infoTarget by remember { mutableStateOf<MediaEntry?>(null) }
+
+    // Track any visible Vault/PIN/Setup screen so MainActivity keeps FLAG_SECURE active for Recents privacy.
+    val isPrivateUiVisible = uiState.isPrivateVaultUnlocked ||
+        showPrivateVaultAuthGate ||
+        showVaultChangePin ||
+        showForgotPinResetScreen ||
+        pendingPinSetupAction != null ||
+        pendingVaultWarningAction != null
+    LaunchedEffect(isPrivateUiVisible) {
+        onPrivateUiVisibilityChanged(isPrivateUiVisible)
+    }
+    DisposableEffect(Unit) {
+        onDispose { onPrivateUiVisibilityChanged(false) }
+    }
 
     // Stealth auto-exit when app goes to background (ON_STOP)
     DisposableEffect(lifecycleOwner) {
