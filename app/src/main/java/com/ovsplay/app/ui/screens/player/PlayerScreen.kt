@@ -194,13 +194,6 @@ private data class GestureBadgeState(
     val secondaryText: String? = null
 )
 
-private val COLOROS_LOCK_PILL = Color(0x800B0D12)
-private val COLOROS_DRAWER_SURFACE = Color(0xFF0B0D12)
-private val COLOROS_SHEET_SCRIM = Color(0xB8000000)
-private val COLOROS_TILE_SURFACE = Color(0xFF141821)
-private val COLOROS_COMPANION_CARD = Color(0xFF0B0D12)
-private val COLOROS_DIVIDER = Color(0xFF1C2230)
-private val TEXT_SECONDARY = Color(0xFF98A1B3)
 private val SPEED_OPTIONS = listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -442,7 +435,7 @@ fun PlayerScreen(
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black)
+            .background(MaterialTheme.colorScheme.background)
     ) {
         val portraitVideoHeight = maxWidth * (9f / 16f)
 
@@ -459,7 +452,7 @@ fun PlayerScreen(
 
         Box(
             modifier = videoCanvasModifier
-                .background(Color.Black)
+                .background(MaterialTheme.colorScheme.background)
                 .clipToBounds()
         ) {
             val shouldKeepScreenOn = engineState.status == PlaybackStatus.PLAYING && !isInPip
@@ -868,7 +861,7 @@ fun PlayerScreen(
                     .align(Alignment.TopCenter)
                     .padding(top = 14.dp)
             ) {
-                Surface(shape = RoundedCornerShape(999.dp), color = Color(0xCC121212)) {
+                Surface(shape = RoundedCornerShape(999.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.85f)) {
                     Text(
                         text = "2.0x >>",
                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
@@ -883,7 +876,7 @@ fun PlayerScreen(
                 Surface(
                     modifier = Modifier.align(Alignment.Center),
                     shape = RoundedCornerShape(16.dp),
-                    color = Color(0xCC121212)
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.85f)
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
@@ -897,9 +890,9 @@ fun PlayerScreen(
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Column {
-                            Text(activeBadge.primaryText, style = MaterialTheme.typography.titleMedium, color = Color.White)
+                            Text(activeBadge.primaryText, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
                             activeBadge.secondaryText?.let { sub ->
-                                Text(sub, style = MaterialTheme.typography.labelSmall, color = TEXT_SECONDARY)
+                                Text(sub, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         }
                     }
@@ -916,7 +909,7 @@ fun PlayerScreen(
             ) {
                 Surface(
                     shape = RoundedCornerShape(999.dp),
-                    color = COLOROS_LOCK_PILL,
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f),
                     modifier = Modifier
                         .clip(RoundedCornerShape(999.dp))
                         .clickable {
@@ -928,9 +921,9 @@ fun PlayerScreen(
                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(Icons.Rounded.LockOpen, contentDescription = "Unlock", tint = Color.White, modifier = Modifier.size(18.dp))
+                        Icon(Icons.Rounded.LockOpen, contentDescription = "Unlock", tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Locked • Tap to unlock", style = MaterialTheme.typography.labelSmall, color = Color.White)
+                        Text("Locked • Tap to unlock", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurface)
                     }
                 }
             }
@@ -948,7 +941,7 @@ fun PlayerScreen(
             ) {
                 Surface(
                     shape = RoundedCornerShape(999.dp),
-                    color = Color(0xCC0B0D12),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.85f),
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)),
                     modifier = Modifier
                         .align(Alignment.TopEnd)
@@ -1184,7 +1177,7 @@ fun PlayerScreen(
                     .navigationBarsPadding()
                     .padding(bottom = if (isTheaterFullscreen) 130.dp else 20.dp, start = 20.dp, end = 20.dp),
                 shape = RoundedCornerShape(999.dp),
-                color = Color(0xCC121212)
+                color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.88f)
             ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
@@ -1193,11 +1186,11 @@ fun PlayerScreen(
                     Text(
                         text = "Resume ${formatPlaybackTime(savedMs)}?",
                         style = MaterialTheme.typography.bodyMedium,
-                        color = Color.White
+                        color = MaterialTheme.colorScheme.onSurface
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     TextButton(onClick = onAcceptResumePrompt) { Text("Resume") }
-                    TextButton(onClick = onDismissResumePrompt) { Text("Dismiss", color = TEXT_SECONDARY) }
+                    TextButton(onClick = onDismissResumePrompt) { Text("Dismiss", color = MaterialTheme.colorScheme.onSurfaceVariant) }
                 }
             }
         }
@@ -1213,12 +1206,12 @@ fun PlayerScreen(
                     .statusBarsPadding()
                     .padding(top = 56.dp, start = 20.dp, end = 20.dp),
                 shape = RoundedCornerShape(999.dp),
-                color = Color(0xCC121212)
+                color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.88f)
             ) {
                 Text(
                     text = msg,
                     style = MaterialTheme.typography.bodyMedium,
-                    color = Color.White,
+                    color = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
                 )
             }
@@ -1358,13 +1351,15 @@ private fun PortraitHalfScreenBoxOverlay(
     val sliderFraction = if (isScrubbing) scrubValue else (positionMs.toDouble() / safeDuration.toDouble()).toFloat().coerceIn(0f, 1f)
     val displayedPositionMs = if (isScrubbing) scrubTargetMs else positionMs
 
+    val overlayInk = MaterialTheme.colorScheme.onBackground
+    val overlayScrim = MaterialTheme.colorScheme.scrim
     Box(modifier = Modifier.fillMaxSize()) {
         // Top scrim + Back, PiP, Lock, More
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .align(Alignment.TopCenter)
-                .background(Brush.verticalGradient(listOf(Color(0xB3000000), Color.Transparent)))
+                .background(Brush.verticalGradient(listOf(overlayScrim.copy(alpha = 0.70f), Color.Transparent)))
                 .padding(horizontal = 4.dp, vertical = 2.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -1372,12 +1367,12 @@ private fun PortraitHalfScreenBoxOverlay(
                 onClick = onBackMinimize,
                 modifier = Modifier.size(48.dp)
             ) {
-                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = Color.White)
+                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = overlayInk)
             }
             Text(
                 text = title,
                 style = MaterialTheme.typography.titleSmall,
-                color = Color.White,
+                color = overlayInk,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
@@ -1388,21 +1383,21 @@ private fun PortraitHalfScreenBoxOverlay(
             }
             if (isPipAllowed) {
                 IconButton(onClick = onEnterPip) {
-                    Icon(Icons.Rounded.PictureInPictureAlt, contentDescription = "PiP", tint = Color.White, modifier = Modifier.size(20.dp))
+                    Icon(Icons.Rounded.PictureInPictureAlt, contentDescription = "PiP", tint = overlayInk, modifier = Modifier.size(20.dp))
                 }
             }
             IconButton(onClick = onLockControls) {
-                Icon(Icons.Rounded.Lock, contentDescription = "Lock", tint = Color.White, modifier = Modifier.size(20.dp))
+                Icon(Icons.Rounded.Lock, contentDescription = "Lock", tint = overlayInk, modifier = Modifier.size(20.dp))
             }
             IconButton(onClick = onOpenMore) {
-                Icon(Icons.Rounded.MoreVert, contentDescription = "Settings", tint = Color.White, modifier = Modifier.size(20.dp))
+                Icon(Icons.Rounded.MoreVert, contentDescription = "Settings", tint = overlayInk, modifier = Modifier.size(20.dp))
             }
         }
 
         // Center Play/Pause
         Surface(
             shape = CircleShape,
-            color = Color(0x77000000),
+            color = overlayScrim.copy(alpha = 0.47f),
             modifier = Modifier
                 .align(Alignment.Center)
                 .size(56.dp)
@@ -1413,7 +1408,7 @@ private fun PortraitHalfScreenBoxOverlay(
                 Icon(
                     imageVector = if (status == PlaybackStatus.PLAYING) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                     contentDescription = if (status == PlaybackStatus.PLAYING) "Pause" else "Play",
-                    tint = Color.White,
+                    tint = overlayInk,
                     modifier = Modifier.size(34.dp)
                 )
             }
@@ -1424,7 +1419,7 @@ private fun PortraitHalfScreenBoxOverlay(
             modifier = Modifier
                 .fillMaxWidth()
                 .align(Alignment.BottomCenter)
-                .background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xB8000000))))
+                .background(Brush.verticalGradient(listOf(Color.Transparent, overlayScrim.copy(alpha = 0.72f))))
                 .padding(horizontal = 10.dp, vertical = 4.dp)
         ) {
             Row(
@@ -1434,7 +1429,7 @@ private fun PortraitHalfScreenBoxOverlay(
                 Text(
                     text = formatPlaybackTime(displayedPositionMs),
                     style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                    color = Color.White
+                    color = overlayInk
                 )
                 Slider(
                     value = sliderFraction,
@@ -1464,20 +1459,20 @@ private fun PortraitHalfScreenBoxOverlay(
                         .height(26.dp)
                         .padding(horizontal = 6.dp),
                     colors = SliderDefaults.colors(
-                        thumbColor = Color.White,
+                        thumbColor = overlayInk,
                         activeTrackColor = MaterialTheme.colorScheme.primary,
-                        inactiveTrackColor = Color.White.copy(alpha = 0.28f)
+                        inactiveTrackColor = overlayInk.copy(alpha = 0.28f)
                     )
                 )
                 Text(
                     text = formatPlaybackTime(durationMs),
                     style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                    color = Color.White.copy(alpha = 0.8f)
+                    color = overlayInk.copy(alpha = 0.8f)
                 )
                 Spacer(modifier = Modifier.width(6.dp))
                 Surface(
                     shape = RoundedCornerShape(999.dp),
-                    color = Color(0x88121212),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.65f),
                     modifier = Modifier
                         .clip(RoundedCornerShape(999.dp))
                         .clickable(onClick = onCycleSpeed)
@@ -1485,7 +1480,7 @@ private fun PortraitHalfScreenBoxOverlay(
                     Text(
                         text = formatSpeedLabel(speed),
                         style = MaterialTheme.typography.labelSmall,
-                        color = if (abs(speed - 1.0f) > 0.01f) MaterialTheme.colorScheme.primary else Color.White,
+                        color = if (abs(speed - 1.0f) > 0.01f) MaterialTheme.colorScheme.primary else overlayInk,
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                     )
                 }
@@ -1493,7 +1488,7 @@ private fun PortraitHalfScreenBoxOverlay(
                     Icon(
                         imageVector = if (isMuted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
                         contentDescription = "Mute",
-                        tint = if (isMuted) MaterialTheme.colorScheme.error else Color.White,
+                        tint = if (isMuted) MaterialTheme.colorScheme.error else overlayInk,
                         modifier = Modifier.size(18.dp)
                     )
                 }
@@ -1501,7 +1496,7 @@ private fun PortraitHalfScreenBoxOverlay(
                     Icon(
                         imageVector = Icons.Rounded.Fullscreen,
                         contentDescription = "Fullscreen",
-                        tint = Color.White,
+                        tint = overlayInk,
                         modifier = Modifier.size(22.dp)
                     )
                 }
@@ -1531,7 +1526,7 @@ private fun PortraitCompanionPanel(
     val context = LocalContext.current
     Column(
         modifier = modifier
-            .background(Color.Black)
+            .background(MaterialTheme.colorScheme.background)
             .padding(top = 14.dp)
     ) {
         // 1. Video Title + Factual Specs Pill
@@ -1539,7 +1534,7 @@ private fun PortraitCompanionPanel(
             Text(
                 text = media.title,
                 style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
-                color = Color.White,
+                color = MaterialTheme.colorScheme.onBackground,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
@@ -1558,17 +1553,17 @@ private fun PortraitCompanionPanel(
             if (specsText.isNotBlank() || bluetoothSyncBannerMs != null) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     if (specsText.isNotBlank()) {
-                        Surface(shape = RoundedCornerShape(999.dp), color = COLOROS_COMPANION_CARD) {
+                        Surface(shape = RoundedCornerShape(999.dp), color = MaterialTheme.colorScheme.surfaceContainer) {
                             Text(
                                 text = specsText,
                                 style = MaterialTheme.typography.labelSmall,
-                                color = TEXT_SECONDARY,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
                             )
                         }
                     }
                     bluetoothSyncBannerMs?.let { btDelay ->
-                        Surface(shape = RoundedCornerShape(999.dp), color = COLOROS_COMPANION_CARD) {
+                        Surface(shape = RoundedCornerShape(999.dp), color = MaterialTheme.colorScheme.surfaceContainer) {
                             Text(
                                 text = "BT Sync ${if (btDelay >= 0) "+${btDelay}ms" else "${btDelay}ms"}",
                                 style = MaterialTheme.typography.labelSmall,
@@ -1653,7 +1648,7 @@ private fun PortraitCompanionPanel(
         }
 
         Spacer(modifier = Modifier.height(16.dp))
-        HorizontalDivider(color = COLOROS_DIVIDER)
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
         // 3. Current Folder / Queue List (NO suggested videos)
         Row(
@@ -1666,7 +1661,7 @@ private fun PortraitCompanionPanel(
             Text(
                 text = media.sourceInfo.bucketDisplayName ?: "Current Queue",
                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                color = Color.White,
+                color = MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
@@ -1674,7 +1669,7 @@ private fun PortraitCompanionPanel(
             Text(
                 text = "${media.queueIndex + 1} / ${media.queueList.size}",
                 style = MaterialTheme.typography.labelSmall,
-                color = TEXT_SECONDARY
+                color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
 
@@ -1693,7 +1688,7 @@ private fun PortraitCompanionPanel(
                         .clip(RoundedCornerShape(14.dp))
                         .clickable { onPlayQueueIndex(idx) },
                     shape = RoundedCornerShape(14.dp),
-                    color = if (isPlayingItem) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f) else COLOROS_COMPANION_CARD,
+                    color = if (isPlayingItem) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceContainer,
                     border = if (isPlayingItem) BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)) else null
                 ) {
                     Row(
@@ -1703,7 +1698,7 @@ private fun PortraitCompanionPanel(
                         Text(
                             text = "${idx + 1}",
                             style = MaterialTheme.typography.labelMedium,
-                            color = if (isPlayingItem) MaterialTheme.colorScheme.primary else TEXT_SECONDARY,
+                            color = if (isPlayingItem) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.width(26.dp)
                         )
                         Column(modifier = Modifier.weight(1f)) {
@@ -1712,14 +1707,14 @@ private fun PortraitCompanionPanel(
                                 style = MaterialTheme.typography.bodyMedium.copy(
                                     fontWeight = if (isPlayingItem) FontWeight.SemiBold else FontWeight.Normal
                                 ),
-                                color = if (isPlayingItem) MaterialTheme.colorScheme.primary else Color.White,
+                                color = if (isPlayingItem) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
                                 text = formatPlaybackTime(qItem.durationMs),
                                 style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                                color = TEXT_SECONDARY
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                     }
@@ -1738,7 +1733,7 @@ private fun CompanionActionPill(
 ) {
     Surface(
         shape = RoundedCornerShape(999.dp),
-        color = if (active) MaterialTheme.colorScheme.primary.copy(alpha = 0.18f) else COLOROS_COMPANION_CARD,
+        color = if (active) MaterialTheme.colorScheme.primary.copy(alpha = 0.18f) else MaterialTheme.colorScheme.surfaceContainer,
         border = if (active) BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)) else null,
         modifier = Modifier
             .clip(RoundedCornerShape(999.dp))
@@ -1751,14 +1746,14 @@ private fun CompanionActionPill(
             Icon(
                 imageVector = icon,
                 contentDescription = label,
-                tint = if (active) MaterialTheme.colorScheme.primary else Color.White,
+                tint = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                 modifier = Modifier.size(16.dp)
             )
             Spacer(modifier = Modifier.width(6.dp))
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
-                color = if (active) MaterialTheme.colorScheme.primary else Color.White,
+                color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,
                 softWrap = false
             )
@@ -1772,7 +1767,7 @@ private fun StartFromZeroPill(
 ) {
     Surface(
         shape = RoundedCornerShape(999.dp),
-        color = Color(0xCC121212),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.85f),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)),
         modifier = Modifier
             .clip(RoundedCornerShape(999.dp))
@@ -1848,12 +1843,14 @@ private fun ColorOsTheaterHudOverlay(
     val sliderFraction = if (isScrubbing) scrubValue else (positionMs.toDouble() / safeDuration.toDouble()).toFloat().coerceIn(0f, 1f)
     val displayedPositionMs = if (isScrubbing) scrubTargetMs else positionMs
 
+    val overlayInk = MaterialTheme.colorScheme.onBackground
+    val overlayScrim = MaterialTheme.colorScheme.scrim
     Box(modifier = Modifier.fillMaxSize()) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .align(Alignment.TopCenter)
-                .background(Brush.verticalGradient(listOf(Color(0xB3000000), Color.Transparent)))
+                .background(Brush.verticalGradient(listOf(overlayScrim.copy(alpha = 0.70f), Color.Transparent)))
                 .statusBarsPadding()
                 .displayCutoutPadding()
                 .padding(horizontal = 8.dp, vertical = 6.dp),
@@ -1863,12 +1860,12 @@ private fun ColorOsTheaterHudOverlay(
                 onClick = onBackMinimize,
                 modifier = Modifier.size(48.dp)
             ) {
-                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = Color.White)
+                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = overlayInk)
             }
             Text(
                 text = title,
                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                color = Color.White,
+                color = overlayInk,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier
@@ -1881,20 +1878,20 @@ private fun ColorOsTheaterHudOverlay(
             }
             if (isPipAllowed) {
                 IconButton(onClick = onEnterPip) {
-                    Icon(Icons.Rounded.PictureInPictureAlt, contentDescription = "Floating Window", tint = Color.White)
+                    Icon(Icons.Rounded.PictureInPictureAlt, contentDescription = "Floating Window", tint = overlayInk)
                 }
             }
             IconButton(onClick = onOpenQueue) {
-                Icon(Icons.AutoMirrored.Rounded.QueueMusic, contentDescription = "Playlist Queue", tint = Color.White)
+                Icon(Icons.AutoMirrored.Rounded.QueueMusic, contentDescription = "Playlist Queue", tint = overlayInk)
             }
             IconButton(onClick = onOpenMore) {
-                Icon(Icons.Rounded.MoreVert, contentDescription = "Playback Settings", tint = Color.White)
+                Icon(Icons.Rounded.MoreVert, contentDescription = "Playback Settings", tint = overlayInk)
             }
         }
 
         Surface(
             shape = CircleShape,
-            color = COLOROS_LOCK_PILL,
+            color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f),
             modifier = Modifier
                 .align(Alignment.CenterStart)
                 .displayCutoutPadding()
@@ -1904,7 +1901,7 @@ private fun ColorOsTheaterHudOverlay(
                 .clickable(onClick = onLockControls)
         ) {
             Box(contentAlignment = Alignment.Center) {
-                Icon(Icons.Rounded.Lock, contentDescription = "Lock screen", tint = Color.White, modifier = Modifier.size(20.dp))
+                Icon(Icons.Rounded.Lock, contentDescription = "Lock screen", tint = overlayInk, modifier = Modifier.size(20.dp))
             }
         }
 
@@ -1912,7 +1909,7 @@ private fun ColorOsTheaterHudOverlay(
             modifier = Modifier
                 .fillMaxWidth()
                 .align(Alignment.BottomCenter)
-                .background(Brush.verticalGradient(listOf(Color.Transparent, Color(0x99000000))))
+                .background(Brush.verticalGradient(listOf(Color.Transparent, overlayScrim.copy(alpha = 0.60f))))
                 .navigationBarsPadding()
                 .displayCutoutPadding()
                 .padding(horizontal = 14.dp, vertical = 10.dp)
@@ -1934,7 +1931,7 @@ private fun ColorOsTheaterHudOverlay(
                     } else {
                         "A [${formatPlaybackTime(abRepeatState.pointAMs)}] → Tap A-B for B"
                     }
-                    Surface(shape = RoundedCornerShape(999.dp), color = Color(0x99121212)) {
+                    Surface(shape = RoundedCornerShape(999.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.75f)) {
                         Row(
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
                             verticalAlignment = Alignment.CenterVertically
@@ -1948,7 +1945,7 @@ private fun ColorOsTheaterHudOverlay(
                             Icon(
                                 imageVector = Icons.Rounded.Close,
                                 contentDescription = "Clear A-B Repeat",
-                                tint = Color.White,
+                                tint = overlayInk,
                                 modifier = Modifier
                                     .size(16.dp)
                                     .clickable(onClick = onClearAbRepeat)
@@ -1959,7 +1956,7 @@ private fun ColorOsTheaterHudOverlay(
                 }
 
                 sleepRemainingMs?.let { rem ->
-                    Surface(shape = RoundedCornerShape(999.dp), color = Color(0x99121212)) {
+                    Surface(shape = RoundedCornerShape(999.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.75f)) {
                         Text(
                             text = "Sleep in ${formatPlaybackTime(rem)}",
                             style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
@@ -1971,7 +1968,7 @@ private fun ColorOsTheaterHudOverlay(
                 }
 
                 bluetoothSyncBannerMs?.let { btDelay ->
-                    Surface(shape = RoundedCornerShape(999.dp), color = Color(0x99121212)) {
+                    Surface(shape = RoundedCornerShape(999.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.75f)) {
                         Row(
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
                             verticalAlignment = Alignment.CenterVertically
@@ -1981,7 +1978,7 @@ private fun ColorOsTheaterHudOverlay(
                             Text(
                                 text = "BT Sync: ${if (btDelay >= 0) "+${btDelay}ms" else "${btDelay}ms"}",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = Color.White
+                                color = overlayInk
                             )
                         }
                     }
@@ -1995,7 +1992,7 @@ private fun ColorOsTheaterHudOverlay(
                 Text(
                     text = formatPlaybackTime(displayedPositionMs),
                     style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                    color = Color.White
+                    color = overlayInk
                 )
                 Slider(
                     value = sliderFraction,
@@ -2024,22 +2021,22 @@ private fun ColorOsTheaterHudOverlay(
                         .weight(1f)
                         .padding(horizontal = 8.dp),
                     colors = SliderDefaults.colors(
-                        thumbColor = Color.White,
+                        thumbColor = overlayInk,
                         activeTrackColor = MaterialTheme.colorScheme.primary,
-                        inactiveTrackColor = Color.White.copy(alpha = 0.28f)
+                        inactiveTrackColor = overlayInk.copy(alpha = 0.28f)
                     )
                 )
                 Text(
                     text = formatPlaybackTime(durationMs),
                     style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                    color = Color.White.copy(alpha = 0.8f)
+                    color = overlayInk.copy(alpha = 0.8f)
                 )
                 Spacer(modifier = Modifier.width(4.dp))
                 IconButton(onClick = onQuickRotate, modifier = Modifier.size(36.dp)) {
-                    Icon(Icons.Rounded.ScreenRotation, contentDescription = "Rotate", tint = Color.White, modifier = Modifier.size(20.dp))
+                    Icon(Icons.Rounded.ScreenRotation, contentDescription = "Rotate", tint = overlayInk, modifier = Modifier.size(20.dp))
                 }
                 IconButton(onClick = onBackExitFullscreen, modifier = Modifier.size(36.dp)) {
-                    Icon(Icons.Rounded.FullscreenExit, contentDescription = "Exit fullscreen", tint = Color.White, modifier = Modifier.size(21.dp))
+                    Icon(Icons.Rounded.FullscreenExit, contentDescription = "Exit fullscreen", tint = overlayInk, modifier = Modifier.size(21.dp))
                 }
             }
 
@@ -2056,9 +2053,9 @@ private fun ColorOsTheaterHudOverlay(
                             .padding(horizontal = 8.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(Icons.Rounded.AspectRatio, contentDescription = "Aspect Ratio", tint = Color.White, modifier = Modifier.size(20.dp))
+                        Icon(Icons.Rounded.AspectRatio, contentDescription = "Aspect Ratio", tint = overlayInk, modifier = Modifier.size(20.dp))
                         Spacer(modifier = Modifier.width(5.dp))
-                        Text(aspectRatioMode.label, style = MaterialTheme.typography.labelSmall, color = Color.White)
+                        Text(aspectRatioMode.label, style = MaterialTheme.typography.labelSmall, color = overlayInk)
                     }
                 } else {
                     Spacer(modifier = Modifier.width(64.dp))
@@ -2072,7 +2069,7 @@ private fun ColorOsTheaterHudOverlay(
                         Icon(
                             imageVector = Icons.Rounded.SkipPrevious,
                             contentDescription = "Previous",
-                            tint = if (hasPrevious) Color.White else Color.White.copy(alpha = 0.35f),
+                            tint = if (hasPrevious) overlayInk else overlayInk.copy(alpha = 0.35f),
                             modifier = Modifier.size(32.dp)
                         )
                     }
@@ -2080,7 +2077,7 @@ private fun ColorOsTheaterHudOverlay(
                         Icon(
                             imageVector = if (status == PlaybackStatus.PLAYING) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                             contentDescription = "Play/Pause",
-                            tint = Color.White,
+                            tint = overlayInk,
                             modifier = Modifier.size(42.dp)
                         )
                     }
@@ -2088,7 +2085,7 @@ private fun ColorOsTheaterHudOverlay(
                         Icon(
                             imageVector = Icons.Rounded.SkipNext,
                             contentDescription = "Next",
-                            tint = if (hasNext) Color.White else Color.White.copy(alpha = 0.35f),
+                            tint = if (hasNext) overlayInk else overlayInk.copy(alpha = 0.35f),
                             modifier = Modifier.size(32.dp)
                         )
                     }
@@ -2099,7 +2096,7 @@ private fun ColorOsTheaterHudOverlay(
                         Icon(
                             imageVector = if (isMuted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
                             contentDescription = "Mute",
-                            tint = if (isMuted) MaterialTheme.colorScheme.error else Color.White,
+                            tint = if (isMuted) MaterialTheme.colorScheme.error else overlayInk,
                             modifier = Modifier.size(21.dp)
                         )
                     }
@@ -2113,7 +2110,7 @@ private fun ColorOsTheaterHudOverlay(
                         Icon(
                             imageVector = Icons.Rounded.GraphicEq,
                             contentDescription = "Sound and EQ",
-                            tint = if (!isMuted && softwareVolumePercent > 100) MaterialTheme.colorScheme.primary else Color.White,
+                            tint = if (!isMuted && softwareVolumePercent > 100) MaterialTheme.colorScheme.primary else overlayInk,
                             modifier = Modifier.size(20.dp)
                         )
                         if (!isMuted && softwareVolumePercent > 100) {
@@ -2131,7 +2128,7 @@ private fun ColorOsTheaterHudOverlay(
 private fun SoftwareDecoderHudPill(onClick: () -> Unit) {
     Surface(
         shape = RoundedCornerShape(999.dp),
-        color = Color(0xCC0B0D12),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.85f),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)),
         modifier = Modifier
             .clip(RoundedCornerShape(999.dp))
@@ -2155,11 +2152,13 @@ private fun AdaptiveRightDrawerOrSheet(
     onDismiss: () -> Unit,
     content: @Composable ColumnScope.() -> Unit
 ) {
+    val drawerScrim = MaterialTheme.colorScheme.scrim.copy(alpha = 0.72f)
+    val drawerSurface = MaterialTheme.colorScheme.surfaceContainerHigh
     if (isLandscape) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(COLOROS_SHEET_SCRIM)
+                .background(drawerScrim)
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
@@ -2181,7 +2180,7 @@ private fun AdaptiveRightDrawerOrSheet(
                         onClick = {}
                     ),
                 shape = RoundedCornerShape(20.dp),
-                color = COLOROS_DRAWER_SURFACE
+                color = drawerSurface
             ) {
                 Column(
                     modifier = Modifier
@@ -2197,8 +2196,8 @@ private fun AdaptiveRightDrawerOrSheet(
                 onDismissRequest = onDismiss,
                 sheetState = sheetState,
                 shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
-                containerColor = COLOROS_DRAWER_SURFACE,
-                scrimColor = COLOROS_SHEET_SCRIM
+                containerColor = drawerSurface,
+                scrimColor = drawerScrim
             ) {
                 Column(
                     modifier = Modifier
@@ -2226,10 +2225,10 @@ private fun PlaylistQueueDrawerSheet(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text("Playlist (${media.queueList.size})", style = MaterialTheme.typography.titleLarge, color = Color.White)
-            IconButton(onClick = onDismiss) { Icon(Icons.Rounded.Close, contentDescription = "Close", tint = TEXT_SECONDARY) }
+            Text("Playlist (${media.queueList.size})", style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onSurface)
+            IconButton(onClick = onDismiss) { Icon(Icons.Rounded.Close, contentDescription = "Close", tint = MaterialTheme.colorScheme.onSurfaceVariant) }
         }
-        HorizontalDivider(color = COLOROS_DIVIDER)
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
         LazyColumn(
             modifier = Modifier
                 .fillMaxWidth()
@@ -2246,17 +2245,17 @@ private fun PlaylistQueueDrawerSheet(
                         .padding(horizontal = 18.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("${idx + 1}", style = MaterialTheme.typography.labelMedium, color = if (isPlaying) MaterialTheme.colorScheme.primary else TEXT_SECONDARY, modifier = Modifier.width(26.dp))
+                    Text("${idx + 1}", style = MaterialTheme.typography.labelMedium, color = if (isPlaying) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.width(26.dp))
                     Text(
                         text = qItem.title,
                         style = MaterialTheme.typography.bodyMedium.copy(fontWeight = if (isPlaying) FontWeight.SemiBold else FontWeight.Normal),
-                        color = if (isPlaying) MaterialTheme.colorScheme.primary else Color.White,
+                        color = if (isPlaying) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f)
                     )
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text(formatPlaybackTime(qItem.durationMs), style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"), color = TEXT_SECONDARY)
+                    Text(formatPlaybackTime(qItem.durationMs), style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"), color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
         }
@@ -2286,10 +2285,10 @@ private fun VolumeBoostDrawerSheet(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text("Audio, Boost & Profiles", style = MaterialTheme.typography.titleLarge, color = Color.White)
-            IconButton(onClick = onDismiss) { Icon(Icons.Rounded.Close, contentDescription = "Close", tint = TEXT_SECONDARY) }
+            Text("Audio, Boost & Profiles", style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onSurface)
+            IconButton(onClick = onDismiss) { Icon(Icons.Rounded.Close, contentDescription = "Close", tint = MaterialTheme.colorScheme.onSurfaceVariant) }
         }
-        HorizontalDivider(color = COLOROS_DIVIDER)
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -2303,7 +2302,7 @@ private fun VolumeBoostDrawerSheet(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("Software Boost", style = MaterialTheme.typography.titleMedium, color = Color.White)
+                Text("Software Boost", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         text = if (engineState.isMuted) "Muted" else if (boost > 100) "$boost% Boost" else "$boost%",
@@ -2316,9 +2315,9 @@ private fun VolumeBoostDrawerSheet(
             }
             Slider(value = boost.toFloat(), onValueChange = { onVolumeBoostChanged(it.roundToInt()) }, valueRange = 100f..200f)
 
-            HorizontalDivider(color = COLOROS_DIVIDER)
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Text("Channel & Profile", style = MaterialTheme.typography.titleSmall, color = Color.White)
+                Text("Channel & Profile", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
                 TextButton(onClick = onResetSoundSettings) { Text("Reset Sound") }
             }
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -2326,7 +2325,7 @@ private fun VolumeBoostDrawerSheet(
                     val selected = sound.channelMode == ch
                     Surface(
                         shape = RoundedCornerShape(999.dp),
-                        color = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.22f) else COLOROS_TILE_SURFACE,
+                        color = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.22f) else MaterialTheme.colorScheme.surfaceContainer,
                         modifier = Modifier
                             .weight(1f)
                             .clip(RoundedCornerShape(999.dp))
@@ -2335,7 +2334,7 @@ private fun VolumeBoostDrawerSheet(
                         Text(
                             text = ch.label,
                             style = MaterialTheme.typography.labelSmall,
-                            color = if (selected) MaterialTheme.colorScheme.primary else Color.White,
+                            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                             textAlign = TextAlign.Center,
                             modifier = Modifier.padding(vertical = 8.dp)
                         )
@@ -2348,8 +2347,8 @@ private fun VolumeBoostDrawerSheet(
                 }
             }
             if (engineState.audioTracks.isNotEmpty()) {
-                HorizontalDivider(color = COLOROS_DIVIDER)
-                Text("Audio Tracks", style = MaterialTheme.typography.labelMedium, color = TEXT_SECONDARY)
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                Text("Audio Tracks", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     engineState.audioTracks.forEach { track ->
                         FilterChip(selected = track.isSelected, onClick = { onAudioTrackSelected(track.id) }, label = { Text(track.displayLabel, maxLines = 1) })
@@ -2430,20 +2429,20 @@ private fun PlaybackSettingsDrawerSheet(
             Text(
                 text = media.title,
                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                color = Color.White,
+                color = MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
             )
             IconButton(onClick = onDismiss) {
-                Icon(Icons.Rounded.Close, contentDescription = "Close", tint = TEXT_SECONDARY)
+                Icon(Icons.Rounded.Close, contentDescription = "Close", tint = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
 
         // JioHotstar-style 4-category segmented switcher
         Surface(
             shape = RoundedCornerShape(14.dp),
-            color = COLOROS_TILE_SURFACE,
+            color = MaterialTheme.colorScheme.surfaceContainer,
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp, vertical = 4.dp)
@@ -2469,7 +2468,7 @@ private fun PlaybackSettingsDrawerSheet(
                             style = MaterialTheme.typography.labelMedium.copy(
                                 fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
                             ),
-                            color = if (selected) Color.White else TEXT_SECONDARY,
+                            color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
                             textAlign = TextAlign.Center,
                             maxLines = 1,
                             softWrap = false,
@@ -2480,7 +2479,7 @@ private fun PlaybackSettingsDrawerSheet(
             }
         }
         Spacer(modifier = Modifier.height(4.dp))
-        HorizontalDivider(color = COLOROS_DIVIDER)
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
         Column(
             modifier = Modifier
@@ -2492,13 +2491,13 @@ private fun PlaybackSettingsDrawerSheet(
         ) {
             when (currentPage) {
                 SettingsDrawerPage.PLAYBACK -> {
-                    Text("Speed", style = MaterialTheme.typography.titleSmall, color = Color.White)
+                    Text("Speed", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         SPEED_OPTIONS.forEach { spd ->
                             val selected = abs(engineState.speed - spd) < 0.01f
                             Surface(
                                 shape = RoundedCornerShape(12.dp),
-                                color = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.22f) else COLOROS_TILE_SURFACE,
+                                color = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.22f) else MaterialTheme.colorScheme.surfaceContainer,
                                 border = if (selected) BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)) else null,
                                 modifier = Modifier
                                     .weight(1f)
@@ -2510,7 +2509,7 @@ private fun PlaybackSettingsDrawerSheet(
                                     style = MaterialTheme.typography.labelSmall.copy(
                                         fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
                                     ),
-                                    color = if (selected) MaterialTheme.colorScheme.primary else Color.White,
+                                    color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                                     textAlign = TextAlign.Center,
                                     maxLines = 1,
                                     modifier = Modifier.padding(vertical = 9.dp)
@@ -2520,17 +2519,17 @@ private fun PlaybackSettingsDrawerSheet(
                     }
 
                     if (!media.isAudioOnly) {
-                        HorizontalDivider(color = COLOROS_DIVIDER)
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text("Decoder", style = MaterialTheme.typography.titleSmall, color = Color.White)
+                            Text("Decoder", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
                             Text(
                                 text = "Saved per file",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = TEXT_SECONDARY
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -2542,7 +2541,7 @@ private fun PlaybackSettingsDrawerSheet(
                                 val selected = engineState.decoderMode == mode
                                 Surface(
                                     shape = RoundedCornerShape(12.dp),
-                                    color = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.22f) else COLOROS_TILE_SURFACE,
+                                    color = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.22f) else MaterialTheme.colorScheme.surfaceContainer,
                                     border = if (selected) BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)) else null,
                                     modifier = Modifier
                                         .weight(1f)
@@ -2557,7 +2556,7 @@ private fun PlaybackSettingsDrawerSheet(
                                         style = MaterialTheme.typography.labelMedium.copy(
                                             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
                                         ),
-                                        color = if (selected) MaterialTheme.colorScheme.primary else Color.White,
+                                        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                                         textAlign = TextAlign.Center,
                                         modifier = Modifier.padding(vertical = 9.dp)
                                     )
@@ -2566,7 +2565,7 @@ private fun PlaybackSettingsDrawerSheet(
                         }
                     }
 
-                    HorizontalDivider(color = COLOROS_DIVIDER)
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         QuickActionTile(
                             icon = Icons.Rounded.Repeat,
@@ -2636,7 +2635,7 @@ private fun PlaybackSettingsDrawerSheet(
                             Text(
                                 text = "Custom: ${customTimerMinutes}m",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = TEXT_SECONDARY,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.width(82.dp)
                             )
                             Slider(
@@ -2649,13 +2648,13 @@ private fun PlaybackSettingsDrawerSheet(
                         }
                     }
 
-                    HorizontalDivider(color = COLOROS_DIVIDER)
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     DrawerSwitchRow("Background play", uiState.backgroundPlayEnabled, onBackgroundPlayToggled)
                 }
 
                 SettingsDrawerPage.AUDIO -> {
                     if (engineState.audioTracks.isNotEmpty()) {
-                        Text("Audio Track", style = MaterialTheme.typography.titleSmall, color = Color.White)
+                        Text("Audio Track", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             engineState.audioTracks.forEach { track ->
                                 FilterChip(
@@ -2665,7 +2664,7 @@ private fun PlaybackSettingsDrawerSheet(
                                 )
                             }
                         }
-                        HorizontalDivider(color = COLOROS_DIVIDER)
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     }
 
                     val boost = engineState.softwareVolumePercent
@@ -2677,7 +2676,7 @@ private fun PlaybackSettingsDrawerSheet(
                         Text(
                             text = "Volume Boost (${if (engineState.isMuted) "Muted" else "$boost%"})",
                             style = MaterialTheme.typography.titleSmall,
-                            color = Color.White
+                            color = MaterialTheme.colorScheme.onSurface
                         )
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             TextButton(onClick = onToggleMute) { Text(if (engineState.isMuted) "Unmute" else "Mute") }
@@ -2690,7 +2689,7 @@ private fun PlaybackSettingsDrawerSheet(
                         valueRange = 100f..200f
                     )
 
-                    HorizontalDivider(color = COLOROS_DIVIDER)
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     CompactDelayRow("Audio Delay", engineState.audioDelayMs, 100L, onAudioDelayChanged, onAudioDelayReset)
                     DrawerSwitchRow(
                         "Bluetooth Sync (${uiState.bluetoothAudioDelayMs}ms)",
@@ -2703,14 +2702,14 @@ private fun PlaybackSettingsDrawerSheet(
                         valueRange = -500f..500f
                     )
 
-                    HorizontalDivider(color = COLOROS_DIVIDER)
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     val sound = uiState.soundSettings
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("Channel & EQ", style = MaterialTheme.typography.titleSmall, color = Color.White)
+                        Text("Channel & EQ", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
                         TextButton(onClick = onResetSoundSettings) { Text("Reset") }
                     }
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -2718,7 +2717,7 @@ private fun PlaybackSettingsDrawerSheet(
                             val selected = sound.channelMode == ch
                             Surface(
                                 shape = RoundedCornerShape(12.dp),
-                                color = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.22f) else COLOROS_TILE_SURFACE,
+                                color = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.22f) else MaterialTheme.colorScheme.surfaceContainer,
                                 modifier = Modifier
                                     .weight(1f)
                                     .clip(RoundedCornerShape(12.dp))
@@ -2727,7 +2726,7 @@ private fun PlaybackSettingsDrawerSheet(
                                 Text(
                                     text = ch.label,
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = if (selected) MaterialTheme.colorScheme.primary else Color.White,
+                                    color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                                     textAlign = TextAlign.Center,
                                     modifier = Modifier.padding(vertical = 8.dp)
                                 )
@@ -2763,7 +2762,7 @@ private fun PlaybackSettingsDrawerSheet(
                         onSubtitlesMasterToggled
                     )
                     if (engineState.subtitleTracks.isNotEmpty()) {
-                        Text("Subtitle Track", style = MaterialTheme.typography.labelMedium, color = TEXT_SECONDARY)
+                        Text("Subtitle Track", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             engineState.subtitleTracks.forEach { track ->
                                 val label = track.language?.let { "${track.displayLabel} ($it)" } ?: track.displayLabel
@@ -2778,7 +2777,7 @@ private fun PlaybackSettingsDrawerSheet(
                         Text(
                             text = "No embedded subtitle tracks in this video.",
                             style = MaterialTheme.typography.bodySmall,
-                            color = TEXT_SECONDARY
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                     OutlinedButton(onClick = onPickExternalSubtitle, modifier = Modifier.fillMaxWidth()) {
@@ -2786,7 +2785,7 @@ private fun PlaybackSettingsDrawerSheet(
                         Spacer(modifier = Modifier.width(8.dp))
                         Text("Load External Subtitle (.srt / .ass)")
                     }
-                    HorizontalDivider(color = COLOROS_DIVIDER)
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     CompactDelayRow(
                         "Subtitle Delay",
                         engineState.subtitleDelayMs,
@@ -2798,7 +2797,7 @@ private fun PlaybackSettingsDrawerSheet(
 
                 SettingsDrawerPage.MORE -> {
                     if (!uiState.isEffectiveAudioOnly) {
-                        Text("Aspect Ratio", style = MaterialTheme.typography.titleSmall, color = Color.White)
+                        Text("Aspect Ratio", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             listOf(
                                 AspectRatioMode.FIT,
@@ -2809,7 +2808,7 @@ private fun PlaybackSettingsDrawerSheet(
                                 val selected = engineState.aspectRatioMode == mode
                                 Surface(
                                     shape = RoundedCornerShape(12.dp),
-                                    color = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.22f) else COLOROS_TILE_SURFACE,
+                                    color = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.22f) else MaterialTheme.colorScheme.surfaceContainer,
                                     border = if (selected) BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)) else null,
                                     modifier = Modifier
                                         .weight(1f)
@@ -2821,14 +2820,14 @@ private fun PlaybackSettingsDrawerSheet(
                                         style = MaterialTheme.typography.labelSmall.copy(
                                             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
                                         ),
-                                        color = if (selected) MaterialTheme.colorScheme.primary else Color.White,
+                                        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                                         textAlign = TextAlign.Center,
                                         modifier = Modifier.padding(vertical = 8.dp)
                                     )
                                 }
                             }
                         }
-                        HorizontalDivider(color = COLOROS_DIVIDER)
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     }
 
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -2879,7 +2878,7 @@ private fun PlaybackSettingsDrawerSheet(
                         }
                     }
 
-                    HorizontalDivider(color = COLOROS_DIVIDER)
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     DrawerSwitchRow("Auto floating window on exit", uiState.autoPipOnExit, onAutoPipOnExitToggled)
                     DrawerSwitchRow("Auto-rotate with device", uiState.autoRotateEnabled, onAutoRotateToggled)
                     DrawerSwitchRow("Resume automatically", uiState.resumePlaybackAutomatically, onAutoResumeToggled)
@@ -2888,7 +2887,7 @@ private fun PlaybackSettingsDrawerSheet(
                     DrawerSwitchRow("Brightness swipe", uiState.enableBrightnessGesture, onBrightnessGestureToggled)
                     DrawerSwitchRow("Volume swipe", uiState.enableVolumeGesture, onVolumeGestureToggled)
                     DrawerSwitchRow("Seek swipe", uiState.enableHorizontalSeekGesture, onHorizontalSeekGestureToggled)
-                    Text("Double-tap skip", style = MaterialTheme.typography.labelMedium, color = TEXT_SECONDARY)
+                    Text("Double-tap skip", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         listOf(5, 10, 15, 30).forEach { sec ->
                             FilterChip(
@@ -2899,8 +2898,8 @@ private fun PlaybackSettingsDrawerSheet(
                         }
                     }
 
-                    HorizontalDivider(color = COLOROS_DIVIDER)
-                    Text("Video Stats & File Info", style = MaterialTheme.typography.titleSmall, color = Color.White)
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    Text("Video Stats & File Info", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
                     val totalDuration = engineState.durationMs.takeIf { it > 0L } ?: media.durationMs
                     val width = engineState.videoWidth.takeIf { it > 0 } ?: media.width
                     val height = engineState.videoHeight.takeIf { it > 0 } ?: media.height
@@ -2911,7 +2910,7 @@ private fun PlaybackSettingsDrawerSheet(
                     ).joinToString(" • ")
                     Surface(
                         shape = RoundedCornerShape(14.dp),
-                        color = COLOROS_TILE_SURFACE,
+                        color = MaterialTheme.colorScheme.surfaceContainer,
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Column(
@@ -2957,12 +2956,12 @@ private fun PlaybackSettingsDrawerSheet(
         val sizeText = Formatter.formatFileSize(context, media.sizeBytes.coerceAtLeast(0L))
         AlertDialog(
             onDismissRequest = { showDeleteConfirm = false },
-            containerColor = COLOROS_TILE_SURFACE,
-            title = { Text("Delete file permanently?", color = Color.White) },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            title = { Text("Delete file permanently?", color = MaterialTheme.colorScheme.onSurface) },
             text = {
                 Text(
                     text = "\"${media.displayName}\" ($sizeText) will be permanently removed from storage.",
-                    color = TEXT_SECONDARY
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             },
             confirmButton = {
@@ -2974,7 +2973,7 @@ private fun PlaybackSettingsDrawerSheet(
                     },
                     colors = androidx.compose.material3.ButtonDefaults.buttonColors(
                         containerColor = MaterialTheme.colorScheme.error,
-                        contentColor = Color.White
+                        contentColor = MaterialTheme.colorScheme.onError
                     )
                 ) {
                     Text("Delete")
@@ -3012,14 +3011,14 @@ private fun JumpToTimeDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        containerColor = Color(0xFF141821),
-        title = { Text("Jump to time", color = Color.White) },
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+        title = { Text("Jump to time", color = MaterialTheme.colorScheme.onSurface) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
                     text = "Duration: ${formatPlaybackTime(durationMs)} (mm:ss or hh:mm:ss)",
                     style = MaterialTheme.typography.labelSmall,
-                    color = TEXT_SECONDARY
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 OutlinedTextField(
                     value = input,
@@ -3072,16 +3071,16 @@ private fun QuickActionTile(
             .clip(RoundedCornerShape(14.dp))
             .clickable(enabled = enabled, onClick = onClick),
         shape = RoundedCornerShape(14.dp),
-        color = if (active) MaterialTheme.colorScheme.primary.copy(alpha = 0.20f) else COLOROS_TILE_SURFACE
+        color = if (active) MaterialTheme.colorScheme.primary.copy(alpha = 0.20f) else MaterialTheme.colorScheme.surfaceContainer
     ) {
         Column(modifier = Modifier.padding(horizontal = 4.dp, vertical = 10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             Icon(
                 imageVector = icon,
                 contentDescription = label,
                 tint = when {
-                    !enabled -> TEXT_SECONDARY.copy(alpha = 0.4f)
+                    !enabled -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
                     active -> MaterialTheme.colorScheme.primary
-                    else -> Color.White
+                    else -> MaterialTheme.colorScheme.onSurface
                 },
                 modifier = Modifier.size(22.dp)
             )
@@ -3090,9 +3089,9 @@ private fun QuickActionTile(
                 text = label,
                 style = MaterialTheme.typography.labelSmall,
                 color = when {
-                    !enabled -> TEXT_SECONDARY.copy(alpha = 0.4f)
+                    !enabled -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
                     active -> MaterialTheme.colorScheme.primary
-                    else -> Color.White
+                    else -> MaterialTheme.colorScheme.onSurface
                 },
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
@@ -3105,7 +3104,7 @@ private fun QuickActionTile(
 @Composable
 private fun DrawerSwitchRow(label: String, checked: Boolean, onCheckedChange: (Boolean) -> Unit) {
     Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-        Text(label, style = MaterialTheme.typography.bodyMedium, color = Color.White, modifier = Modifier.weight(1f).padding(end = 8.dp))
+        Text(label, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.weight(1f).padding(end = 8.dp))
         Switch(checked = checked, onCheckedChange = onCheckedChange)
     }
 }
@@ -3113,9 +3112,9 @@ private fun DrawerSwitchRow(label: String, checked: Boolean, onCheckedChange: (B
 @Composable
 private fun CompactEqSlider(label: String, dbValue: Float, onValueChange: (Float) -> Unit) {
     Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text(label, style = MaterialTheme.typography.labelSmall, color = TEXT_SECONDARY, modifier = Modifier.width(54.dp))
+        Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.width(54.dp))
         Slider(value = dbValue.coerceIn(-12f, 12f), onValueChange = onValueChange, valueRange = -12f..12f, modifier = Modifier.weight(1f))
-        Text(String.format(Locale.US, "%+.0fdB", dbValue), style = MaterialTheme.typography.labelSmall, color = Color.White, textAlign = TextAlign.End, modifier = Modifier.width(42.dp))
+        Text(String.format(Locale.US, "%+.0fdB", dbValue), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurface, textAlign = TextAlign.End, modifier = Modifier.width(42.dp))
     }
 }
 
@@ -3123,7 +3122,7 @@ private fun CompactEqSlider(label: String, dbValue: Float, onValueChange: (Float
 private fun CompactDelayRow(label: String, delayMs: Long, stepMs: Long, onStep: (Long) -> Unit, onReset: () -> Unit) {
     Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
         Column {
-            Text(label, style = MaterialTheme.typography.bodyMedium, color = Color.White)
+            Text(label, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface)
             Text(if (delayMs >= 0L) "+$delayMs ms" else "$delayMs ms", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
         }
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -3137,8 +3136,8 @@ private fun CompactDelayRow(label: String, delayMs: Long, stepMs: Long, onStep: 
 @Composable
 private fun CompactInfoPair(label: String, value: String) {
     Column(modifier = Modifier.padding(vertical = 2.dp)) {
-        Text(label, style = MaterialTheme.typography.labelSmall, color = TEXT_SECONDARY)
-        Text(value, style = MaterialTheme.typography.bodyMedium, color = Color.White, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(value, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface, maxLines = 2, overflow = TextOverflow.Ellipsis)
     }
 }
 
@@ -3153,7 +3152,7 @@ private fun AudioOnlyModeOverlay(
 ) {
     Box(
         modifier = modifier
-            .background(Color.Black)
+            .background(MaterialTheme.colorScheme.background)
             .padding(horizontal = 32.dp),
         contentAlignment = Alignment.Center
     ) {
@@ -3168,11 +3167,11 @@ private fun AudioOnlyModeOverlay(
                 Icon(Icons.Rounded.AudioFile, contentDescription = "Audio-only mode", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(48.dp))
             }
             Spacer(modifier = Modifier.height(14.dp))
-            Text(title, style = MaterialTheme.typography.titleMedium, color = Color.White, textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(title, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onBackground, textAlign = TextAlign.Center, maxLines = 2, overflow = TextOverflow.Ellipsis)
             val meta = listOfNotNull(artist, album).joinToString(" • ")
             if (meta.isNotEmpty()) {
                 Spacer(modifier = Modifier.height(4.dp))
-                Text(meta, style = MaterialTheme.typography.bodySmall, color = TEXT_SECONDARY)
+                Text(meta, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             if (isVideoRestorable) {
                 Spacer(modifier = Modifier.height(12.dp))
@@ -3195,21 +3194,21 @@ private fun PlaybackErrorOverlay(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.90f))
+            .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.90f))
             .padding(24.dp),
         contentAlignment = Alignment.Center
     ) {
         Surface(
             shape = RoundedCornerShape(20.dp),
-            color = Color(0xFF121212),
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.5f))
         ) {
             Column(modifier = Modifier.padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 Icon(Icons.Rounded.ErrorOutline, contentDescription = null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(44.dp))
                 Spacer(modifier = Modifier.height(12.dp))
-                Text("Playback Error", style = MaterialTheme.typography.titleLarge, color = Color.White)
+                Text("Playback Error", style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onSurface)
                 Spacer(modifier = Modifier.height(8.dp))
-                Text(message, style = MaterialTheme.typography.bodyMedium, color = TEXT_SECONDARY, textAlign = TextAlign.Center)
+                Text(message, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
                 Spacer(modifier = Modifier.height(20.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     OutlinedButton(onClick = onClose) { Text("Close") }
@@ -3299,13 +3298,13 @@ private fun PlayerSubtitleOverlay(
     ) {
         Text(
             text = cues.joinToString("\n"),
-            color = Color.White,
+            color = MaterialTheme.colorScheme.onBackground,
             fontSize = fontSize,
             fontWeight = FontWeight.Medium,
             textAlign = TextAlign.Center,
             style = MaterialTheme.typography.bodyLarge.copy(
                 shadow = Shadow(
-                    color = Color.Black,
+                    color = MaterialTheme.colorScheme.scrim,
                     offset = Offset(0f, 1.5f),
                     blurRadius = 6f
                 )

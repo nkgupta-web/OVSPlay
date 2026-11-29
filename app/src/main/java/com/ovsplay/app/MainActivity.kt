@@ -34,6 +34,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
@@ -56,12 +57,15 @@ import com.ovsplay.app.playback.engine.PlaybackStatus
 import com.ovsplay.app.playback.model.PlaybackMedia
 import com.ovsplay.app.playback.model.PlaybackQueueItem
 import com.ovsplay.app.ui.screens.home.HomeScreen
+import com.ovsplay.app.ui.screens.home.HomeTab
 import com.ovsplay.app.ui.screens.home.HomeViewModel
 import com.ovsplay.app.ui.screens.player.AudioPlayerScreen
 import com.ovsplay.app.ui.screens.player.PlayerScreen
 import com.ovsplay.app.ui.screens.player.PlayerViewModel
 import com.ovsplay.app.ui.screens.settings.AboutScreen
 import com.ovsplay.app.ui.screens.settings.AppUpdateDialog
+import com.ovsplay.app.ui.screens.settings.AppearanceScreen
+import com.ovsplay.app.ui.theme.OVSPlayForcedDarkTheme
 import com.ovsplay.app.ui.theme.OVSPlayTheme
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -71,6 +75,7 @@ private object AppRoutes {
     const val HOME = "home"
     const val PLAYER = "player"
     const val AUDIO_PLAYER = "audio_player"
+    const val APPEARANCE = "appearance"
     const val ABOUT = "about"
 }
 
@@ -158,8 +163,14 @@ class MainActivity : FragmentActivity() {
 
         setContent {
             val view = LocalView.current
+            val bootSettings by produceState<UserSettings?>(initialValue = app.cachedInitialSettings) {
+                if (value == null) {
+                    value = app.initialSettingsDeferred.await()
+                }
+            }
+            val initialBootSettings = bootSettings ?: return@setContent
             val settings by app.preferencesRepository.settingsFlow.collectAsState(
-                initial = UserSettings()
+                initial = initialBootSettings
             )
 
             val homeUiState by homeViewModel.uiState.collectAsState()
@@ -271,8 +282,9 @@ class MainActivity : FragmentActivity() {
             }
 
             OVSPlayTheme(
-                themeMode = settings.themeMode,
-                accentColorHex = settings.accentColorHex
+                designPreset = settings.appearance.designPreset,
+                backgroundTheme = settings.appearance.backgroundTheme,
+                accentOption = settings.appearance.accentOption
             ) {
                 Box(modifier = Modifier.fillMaxSize()) {
                     NavHost(
@@ -343,6 +355,11 @@ class MainActivity : FragmentActivity() {
                                 onUndoHideUris = homeViewModel::onUndoHideUris,
                                 onCreatePlaylistAndAdd = homeViewModel::onCreatePlaylistAndAdd,
                                 onAddToPlaylist = homeViewModel::onAddToPlaylist,
+                                onOpenAppearance = {
+                                    navController.navigate(AppRoutes.APPEARANCE) {
+                                        launchSingleTop = true
+                                    }
+                                },
                                 onOpenAbout = {
                                     navController.navigate(AppRoutes.ABOUT) {
                                         launchSingleTop = true
@@ -418,7 +435,12 @@ class MainActivity : FragmentActivity() {
                         }
 
                         composable(AppRoutes.PLAYER) {
-                            PlayerScreen(
+                            OVSPlayForcedDarkTheme(
+                                accentOption = settings.appearance.accentOption,
+                                designPreset = settings.appearance.designPreset,
+                                updateSystemBars = true
+                            ) {
+                                PlayerScreen(
                                 uiState = playerUiState,
                                 frozenFrameOverlay = frozenFrameOverlay,
                                 events = playerViewModel.events,
@@ -587,6 +609,42 @@ class MainActivity : FragmentActivity() {
                                     playerViewModel.onExitPlayer()
                                     navController.popBackStack()
                                 }
+                            )
+                            }
+                        }
+
+                        composable(AppRoutes.APPEARANCE) {
+                            AppearanceScreen(
+                                appearance = settings.appearance,
+                                onDesignSelected = { preset ->
+                                    lifecycleScope.launch { app.preferencesRepository.updateDesignPreset(preset) }
+                                },
+                                onAccentSelected = { accent ->
+                                    lifecycleScope.launch { app.preferencesRepository.updateAccentOption(accent) }
+                                },
+                                onBackgroundSelected = { bg ->
+                                    lifecycleScope.launch { app.preferencesRepository.updateBackgroundTheme(bg) }
+                                },
+                                onTabLayoutSelected = { tab, layout ->
+                                    lifecycleScope.launch {
+                                        when (tab) {
+                                            HomeTab.VIDEOS -> app.preferencesRepository.updateVideosLayout(layout)
+                                            HomeTab.FOLDERS -> app.preferencesRepository.updateFoldersLayout(layout)
+                                            HomeTab.AUDIO -> app.preferencesRepository.updateAudioLayout(layout)
+                                            HomeTab.VAULT -> Unit
+                                        }
+                                    }
+                                },
+                                onThumbnailSizeSelected = { size ->
+                                    lifecycleScope.launch { app.preferencesRepository.updateThumbnailSize(size) }
+                                },
+                                onBadgesChanged = { badges ->
+                                    lifecycleScope.launch { app.preferencesRepository.updateBadgePreferences(badges) }
+                                },
+                                onResetToDefault = {
+                                    lifecycleScope.launch { app.preferencesRepository.resetAppearanceToDefault() }
+                                },
+                                onBack = { navController.popBackStack() }
                             )
                         }
 

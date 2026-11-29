@@ -49,6 +49,8 @@ import com.ovsplay.app.core.preferences.ResumePositionEntry
 import com.ovsplay.app.core.preferences.UserPreferencesRepository
 import com.ovsplay.app.domain.VideoSeriesGroup
 import com.ovsplay.app.domain.model.VideoItem
+import com.ovsplay.app.ui.theme.CardVisualStyle
+import com.ovsplay.app.ui.theme.LocalDesignStyle
 
 @Composable
 internal fun SeriesGroupCard(
@@ -56,30 +58,37 @@ internal fun SeriesGroupCard(
     onClick: () -> Unit
 ) {
     val context = LocalContext.current
+    val designStyle = LocalDesignStyle.current
     val cover = series.coverVideo
     val totalSize = Formatter.formatShortFileSize(context, series.totalSizeBytes)
+    val cardColor = when (designStyle.cardStyle) {
+        CardVisualStyle.FILLED -> MaterialTheme.colorScheme.surfaceContainer
+        CardVisualStyle.OUTLINED -> MaterialTheme.colorScheme.surface
+        CardVisualStyle.FLAT -> Color.Transparent
+    }
+    val cardBorder = if (designStyle.cardStyle == CardVisualStyle.FLAT) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
 
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
+            .clip(RoundedCornerShape(designStyle.cardCornerRadius))
             .clickable(onClick = onClick),
-        shape = RoundedCornerShape(16.dp),
-        color = Color(0xFF0B0D12),
-        border = BorderStroke(1.dp, Color(0xFF1A202E))
+        shape = RoundedCornerShape(designStyle.cardCornerRadius),
+        color = cardColor,
+        border = cardBorder
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(10.dp),
+                .padding(designStyle.cardPadding),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Box(
                 modifier = Modifier
                     .width(124.dp)
                     .aspectRatio(16f / 9f)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(Color(0xFF141821))
+                    .clip(RoundedCornerShape(designStyle.thumbnailCornerRadius))
+                    .background(MaterialTheme.colorScheme.surfaceContainerHigh)
             ) {
                 AsyncImage(
                     model = ImageRequest.Builder(context)
@@ -101,7 +110,7 @@ internal fun SeriesGroupCard(
                     Text(
                         text = "SERIES",
                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                        color = Color.Black
+                        color = MaterialTheme.colorScheme.onPrimary
                     )
                 }
                 Box(
@@ -109,13 +118,13 @@ internal fun SeriesGroupCard(
                         .align(Alignment.BottomEnd)
                         .padding(5.dp)
                         .clip(RoundedCornerShape(6.dp))
-                        .background(Color.Black.copy(alpha = 0.80f))
+                        .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.90f))
                         .padding(horizontal = 6.dp, vertical = 2.dp)
                 ) {
                     Text(
                         text = "${series.episodes.size} Ep",
                         style = MaterialTheme.typography.labelSmall,
-                        color = Color.White
+                        color = MaterialTheme.colorScheme.onSurface
                     )
                 }
             }
@@ -126,7 +135,7 @@ internal fun SeriesGroupCard(
                 Text(
                     text = series.title,
                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                    color = Color.White,
+                    color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -137,19 +146,19 @@ internal fun SeriesGroupCard(
                 ) {
                     Surface(
                         shape = RoundedCornerShape(6.dp),
-                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                        color = MaterialTheme.colorScheme.primaryContainer
                     ) {
                         Text(
                             text = series.badgeText,
                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                            color = MaterialTheme.colorScheme.primary,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                         )
                     }
                     Text(
                         text = totalSize,
                         style = MaterialTheme.typography.labelSmall,
-                        color = Color(0xFF98A1B3)
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }
@@ -200,21 +209,21 @@ internal fun SeriesDetailView(
                 Icon(
                     imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
                     contentDescription = "Back to Series",
-                    tint = Color.White
+                    tint = MaterialTheme.colorScheme.onBackground
                 )
             }
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = series.title,
                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                    color = Color.White,
+                    color = MaterialTheme.colorScheme.onBackground,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
                     text = "${series.badgeText} • $totalSize",
                     style = MaterialTheme.typography.labelSmall,
-                    color = Color(0xFF98A1B3)
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
         }

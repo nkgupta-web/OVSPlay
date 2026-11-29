@@ -72,7 +72,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -80,15 +80,15 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import com.ovsplay.app.BuildConfig
 import com.ovsplay.app.R
+import com.ovsplay.app.core.branding.BrandConfig
 import com.ovsplay.app.core.updater.UpdateCheckState
+import com.ovsplay.app.ui.components.BrandLogo
+import com.ovsplay.app.ui.theme.LocalDesignStyle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
-private val ABOUT_CARD_BG = Color(0xFF121212)
-private val ABOUT_CARD_BORDER = Color(0xFF1F2430)
-private val ABOUT_TEXT_MUTED = Color(0xFFA0A0A8)
 private const val FEEDBACK_EMAIL = "nkapksupport@gmail.com"
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -209,7 +209,7 @@ fun AboutScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black)
+            .background(MaterialTheme.colorScheme.background)
             .statusBarsPadding()
             .navigationBarsPadding()
     ) {
@@ -222,21 +222,22 @@ fun AboutScreen(
             IconButton(onClick = onBack) {
                 Icon(
                     imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                    contentDescription = "Back",
-                    tint = Color.White
+                    contentDescription = stringResource(R.string.cd_back),
+                    tint = MaterialTheme.colorScheme.onBackground
                 )
             }
             Spacer(modifier = Modifier.width(4.dp))
             Text(
-                text = "About OVSPlay",
+                text = stringResource(R.string.about_title),
                 style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
-                color = Color.White,
+                color = MaterialTheme.colorScheme.onBackground,
                 maxLines = 1,
                 softWrap = false,
                 overflow = TextOverflow.Ellipsis
             )
         }
 
+        val designStyle = LocalDesignStyle.current
         Column(
             modifier = Modifier
                 .weight(1f)
@@ -248,9 +249,9 @@ fun AboutScreen(
             // 1. Hero Card
             Surface(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(20.dp),
-                color = ABOUT_CARD_BG,
-                border = BorderStroke(1.dp, ABOUT_CARD_BORDER)
+                shape = RoundedCornerShape(designStyle.cardCornerRadius),
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
             ) {
                 Column(
                     modifier = Modifier
@@ -258,28 +259,24 @@ fun AboutScreen(
                         .padding(horizontal = 20.dp, vertical = 22.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    Image(
-                        painter = painterResource(id = R.drawable.ovsplay_logo),
-                        contentDescription = "OVSPlay Logo",
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier
-                            .size(76.dp)
-                            .clip(RoundedCornerShape(20.dp))
+                    BrandLogo(
+                        size = 76.dp,
+                        cornerRadius = 20.dp
                     )
 
                     Spacer(modifier = Modifier.height(14.dp))
                     Text(
-                        text = "OVSPlay",
+                        text = BrandConfig.APP_NAME,
                         style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
-                        color = Color.White,
+                        color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
                         softWrap = false
                     )
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = "Your Media. Your Space.",
+                        text = BrandConfig.TAGLINE,
                         style = MaterialTheme.typography.bodyMedium,
-                        color = ABOUT_TEXT_MUTED,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                         textAlign = TextAlign.Center
                     )
 
@@ -361,7 +358,7 @@ fun AboutScreen(
                                 Text(
                                     text = "Update Available (v${latestRel.versionName})",
                                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                                    color = Color.White
+                                    color = MaterialTheme.colorScheme.onSurface
                                 )
                             }
                             Surface(
@@ -371,7 +368,7 @@ fun AboutScreen(
                                 Text(
                                     text = "NEW",
                                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                    color = Color.Black,
+                                    color = MaterialTheme.colorScheme.onPrimary,
                                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                                 )
                             }
@@ -380,7 +377,7 @@ fun AboutScreen(
                             Text(
                                 text = latestRel.releaseNotes,
                                 style = MaterialTheme.typography.bodySmall,
-                                color = Color(0xFFD8DEE9)
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                         Button(
@@ -396,18 +393,18 @@ fun AboutScreen(
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(20.dp))
+                    .clip(RoundedCornerShape(designStyle.cardCornerRadius))
                     .clickable {
                         onCheckForUpdates()
                     },
-                shape = RoundedCornerShape(20.dp),
-                color = ABOUT_CARD_BG,
+                shape = RoundedCornerShape(designStyle.cardCornerRadius),
+                color = MaterialTheme.colorScheme.surfaceContainer,
                 border = BorderStroke(
                     width = 1.dp,
                     color = when {
                         hasUpdate -> MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)
                         updateState.lastCheckFailed -> MaterialTheme.colorScheme.error.copy(alpha = 0.55f)
-                        else -> ABOUT_CARD_BORDER
+                        else -> MaterialTheme.colorScheme.outline
                     }
                 )
             ) {
@@ -451,7 +448,7 @@ fun AboutScreen(
                             Text(
                                 text = "Check for updates",
                                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                                color = Color.White
+                                color = MaterialTheme.colorScheme.onSurface
                             )
                             if (updateState.isUpdateAvailable) {
                                 Spacer(modifier = Modifier.width(8.dp))
@@ -470,7 +467,7 @@ fun AboutScreen(
                             color = when {
                                 updateState.isUpdateAvailable -> MaterialTheme.colorScheme.primary
                                 updateState.lastCheckFailed -> MaterialTheme.colorScheme.error
-                                else -> ABOUT_TEXT_MUTED
+                                else -> MaterialTheme.colorScheme.onSurfaceVariant
                             }
                         )
                     }
@@ -478,7 +475,7 @@ fun AboutScreen(
                     Icon(
                         imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
                         contentDescription = null,
-                        tint = ABOUT_TEXT_MUTED
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }
@@ -486,9 +483,9 @@ fun AboutScreen(
             // 3. Why OVSPlay Card
             Surface(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(20.dp),
-                color = ABOUT_CARD_BG,
-                border = BorderStroke(1.dp, ABOUT_CARD_BORDER)
+                shape = RoundedCornerShape(designStyle.cardCornerRadius),
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
             ) {
                 Column(
                     modifier = Modifier.padding(16.dp),
@@ -502,7 +499,7 @@ fun AboutScreen(
                     Text(
                         text = "Built for smooth offline 4K HEVC & legacy MKV/AVI playback, a full music library with 5-band EQ, automatic series grouping, and a zero-wipe Private Vault — all inside a pure AMOLED #000000 interface.",
                         style = MaterialTheme.typography.bodyMedium,
-                        color = ABOUT_TEXT_MUTED
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }
@@ -539,8 +536,8 @@ fun AboutScreen(
             Surface(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(20.dp),
-                color = ABOUT_CARD_BG,
-                border = BorderStroke(1.dp, ABOUT_CARD_BORDER)
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
             ) {
                 Column(
                     modifier = Modifier.padding(16.dp),
@@ -565,13 +562,13 @@ fun AboutScreen(
                         ).forEach { tech ->
                             Surface(
                                 shape = RoundedCornerShape(999.dp),
-                                color = Color(0xFF171920),
-                                border = BorderStroke(1.dp, ABOUT_CARD_BORDER)
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
                             ) {
                                 Text(
                                     text = tech,
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = Color.White,
+                                    color = MaterialTheme.colorScheme.onSurface,
                                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
                                 )
                             }
@@ -583,9 +580,9 @@ fun AboutScreen(
             // 6. Privacy-First Card
             Surface(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(20.dp),
-                color = ABOUT_CARD_BG,
-                border = BorderStroke(1.dp, ABOUT_CARD_BORDER)
+                shape = RoundedCornerShape(designStyle.cardCornerRadius),
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
             ) {
                 Row(
                     modifier = Modifier.padding(16.dp),
@@ -593,14 +590,14 @@ fun AboutScreen(
                 ) {
                     Surface(
                         shape = RoundedCornerShape(10.dp),
-                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                        color = MaterialTheme.colorScheme.primaryContainer,
                         modifier = Modifier.size(36.dp)
                     ) {
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
                                 imageVector = Icons.Rounded.Shield,
                                 contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
+                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
                                 modifier = Modifier.size(20.dp)
                             )
                         }
@@ -616,9 +613,9 @@ fun AboutScreen(
                             color = MaterialTheme.colorScheme.primary
                         )
                         Text(
-                            text = "No ads, no tracking, no login. Internet is used only to check for app updates.",
+                            text = stringResource(R.string.about_privacy_summary),
                             style = MaterialTheme.typography.bodySmall,
-                            color = ABOUT_TEXT_MUTED
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 }
@@ -627,9 +624,9 @@ fun AboutScreen(
             // 7. Support & Feedback Card
             Surface(
                 modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(20.dp),
-                color = ABOUT_CARD_BG,
-                border = BorderStroke(1.dp, ABOUT_CARD_BORDER)
+                shape = RoundedCornerShape(designStyle.cardCornerRadius),
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
             ) {
                 Column(modifier = Modifier.fillMaxWidth()) {
                     Text(
@@ -650,14 +647,14 @@ fun AboutScreen(
                         isLoading = isPreparingApkShare,
                         onClick = ::shareInstalledApk
                     )
-                    HorizontalDivider(color = ABOUT_CARD_BORDER)
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline)
                     SupportActionRow(
                         icon = Icons.Rounded.Email,
                         title = "Feedback & Bug Report",
                         subtitle = FEEDBACK_EMAIL,
                         onClick = ::sendFeedbackEmail
                     )
-                    HorizontalDivider(color = ABOUT_CARD_BORDER)
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline)
                     SupportActionRow(
                         icon = Icons.Rounded.Description,
                         title = "Open Source & Privacy",
@@ -670,8 +667,8 @@ fun AboutScreen(
             if (playerDebugOptionsUnlocked) {
                 Surface(
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(20.dp),
-                    color = ABOUT_CARD_BG,
+                    shape = RoundedCornerShape(designStyle.cardCornerRadius),
+                    color = MaterialTheme.colorScheme.surfaceContainer,
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f))
                 ) {
                     Column(
@@ -701,7 +698,7 @@ fun AboutScreen(
                                 Text(
                                     text = "Use TextureView video output",
                                     style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                                    color = Color.White
+                                    color = MaterialTheme.colorScheme.onSurface
                                 )
                                 Text(
                                     text = if (useTextureViewDebug) {
@@ -710,7 +707,7 @@ fun AboutScreen(
                                         "Active: SurfaceView (Recommended default for 4K HEVC)"
                                     },
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = ABOUT_TEXT_MUTED
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
                             Switch(
@@ -742,19 +739,19 @@ fun AboutScreen(
                 verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
                 Text(
-                    text = "OVSPlay",
+                    text = BrandConfig.APP_NAME,
                     style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                    color = Color.White
+                    color = MaterialTheme.colorScheme.onBackground
                 )
                 Text(
-                    text = "Your Media. Your Space.",
+                    text = BrandConfig.TAGLINE,
                     style = MaterialTheme.typography.labelSmall,
-                    color = ABOUT_TEXT_MUTED
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Text(
-                    text = "© 2026 OVSPlay",
+                    text = "© 2026 ${BrandConfig.APP_NAME}",
                     style = MaterialTheme.typography.labelSmall,
-                    color = Color(0xFF6E717C)
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
         }
@@ -763,7 +760,7 @@ fun AboutScreen(
     if (showLicensesDialog) {
         AlertDialog(
             onDismissRequest = { showLicensesDialog = false },
-            containerColor = ABOUT_CARD_BG,
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
             title = { Text("Open Source & Privacy") },
             text = {
                 Column(
@@ -777,61 +774,61 @@ fun AboutScreen(
                             color = MaterialTheme.colorScheme.primary
                         )
                         Text(
-                            text = "OVSPlay indexes media locally on your device, encrypts Private Vault PINs offline in AndroidKeyStore (AES-256-GCM), and never uploads telemetry or usage data. Network access is strictly limited to user-triggered or manual update checks.",
+                            text = "OVSPlay indexes media locally on your device, encrypts Private Vault PINs offline in AndroidKeyStore (AES-256-GCM), and never uploads telemetry or usage data. Network access is strictly limited to update checks.",
                             style = MaterialTheme.typography.bodySmall,
-                            color = ABOUT_TEXT_MUTED
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                    HorizontalDivider(color = ABOUT_CARD_BORDER)
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline)
                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(
                             text = "AndroidX Media3",
                             style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                            color = Color.White
+                            color = MaterialTheme.colorScheme.onSurface
                         )
                         Text(
                             text = "AndroidX Media3 (ExoPlayer & Extractors) — Apache License 2.0",
                             style = MaterialTheme.typography.bodySmall,
-                            color = ABOUT_TEXT_MUTED
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                    HorizontalDivider(color = ABOUT_CARD_BORDER)
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline)
                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(
                             text = "NextLib & FFmpeg",
                             style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                            color = Color.White
+                            color = MaterialTheme.colorScheme.onSurface
                         )
                         Text(
                             text = "FFmpeg native libraries built under GNU LGPL v3.0+ (without --enable-gpl); NextLib Media3 extension wrapper published under GNU GPL v3.0",
                             style = MaterialTheme.typography.bodySmall,
-                            color = ABOUT_TEXT_MUTED
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                    HorizontalDivider(color = ABOUT_CARD_BORDER)
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline)
                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(
                             text = "Jetpack Compose & AndroidX",
                             style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                            color = Color.White
+                            color = MaterialTheme.colorScheme.onSurface
                         )
                         Text(
                             text = "Jetpack Compose & AndroidX — Apache License 2.0",
                             style = MaterialTheme.typography.bodySmall,
-                            color = ABOUT_TEXT_MUTED
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                    HorizontalDivider(color = ABOUT_CARD_BORDER)
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outline)
                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(
                             text = "Kotlin Coroutines",
                             style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                            color = Color.White
+                            color = MaterialTheme.colorScheme.onSurface
                         )
                         Text(
                             text = "Kotlin Coroutines — Apache License 2.0",
                             style = MaterialTheme.typography.bodySmall,
-                            color = ABOUT_TEXT_MUTED
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 }
@@ -873,7 +870,7 @@ fun AppUpdateDialog(
                 onDismiss()
             }
         },
-        containerColor = ABOUT_CARD_BG,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
         title = {
             Text("Update Available: v${latest.versionName}")
         },
@@ -882,7 +879,7 @@ fun AppUpdateDialog(
                 Text(
                     text = latest.releaseNotes,
                     style = MaterialTheme.typography.bodySmall,
-                    color = ABOUT_TEXT_MUTED
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 if (updateState.isDownloading) {
                     val pct = updateState.downloadProgressPercent ?: 0
@@ -937,11 +934,12 @@ private fun AboutFeatureCard(
     subtitle: String,
     modifier: Modifier = Modifier
 ) {
+    val designStyle = LocalDesignStyle.current
     Surface(
         modifier = modifier,
-        shape = RoundedCornerShape(20.dp),
-        color = ABOUT_CARD_BG,
-        border = BorderStroke(1.dp, ABOUT_CARD_BORDER)
+        shape = RoundedCornerShape(designStyle.cardCornerRadius),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
     ) {
         Column(
             modifier = Modifier.padding(14.dp),
@@ -949,14 +947,14 @@ private fun AboutFeatureCard(
         ) {
             Surface(
                 shape = RoundedCornerShape(10.dp),
-                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                color = MaterialTheme.colorScheme.primaryContainer,
                 modifier = Modifier.size(34.dp)
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Icon(
                         imageVector = icon,
                         contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
+                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
                         modifier = Modifier.size(18.dp)
                     )
                 }
@@ -964,12 +962,12 @@ private fun AboutFeatureCard(
             Text(
                 text = title,
                 style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                color = Color.White
+                color = MaterialTheme.colorScheme.onSurface
             )
             Text(
                 text = subtitle,
                 style = MaterialTheme.typography.bodySmall,
-                color = ABOUT_TEXT_MUTED
+                color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
     }
@@ -992,7 +990,7 @@ private fun SupportActionRow(
     ) {
         Surface(
             shape = RoundedCornerShape(10.dp),
-            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+            color = MaterialTheme.colorScheme.primaryContainer,
             modifier = Modifier.size(36.dp)
         ) {
             Box(contentAlignment = Alignment.Center) {
@@ -1000,13 +998,13 @@ private fun SupportActionRow(
                     CircularProgressIndicator(
                         modifier = Modifier.size(16.dp),
                         strokeWidth = 2.dp,
-                        color = MaterialTheme.colorScheme.primary
+                        color = MaterialTheme.colorScheme.onPrimaryContainer
                     )
                 } else {
                     Icon(
                         imageVector = icon,
                         contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
+                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
                         modifier = Modifier.size(18.dp)
                     )
                 }
@@ -1017,14 +1015,14 @@ private fun SupportActionRow(
             Text(
                 text = title,
                 style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
-                color = Color.White,
+                color = MaterialTheme.colorScheme.onSurface,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
             Text(
                 text = subtitle,
                 style = MaterialTheme.typography.labelSmall,
-                color = ABOUT_TEXT_MUTED,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
@@ -1032,7 +1030,7 @@ private fun SupportActionRow(
         Icon(
             imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
             contentDescription = null,
-            tint = ABOUT_TEXT_MUTED
+            tint = MaterialTheme.colorScheme.onSurfaceVariant
         )
     }
 }

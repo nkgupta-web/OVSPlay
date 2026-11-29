@@ -57,6 +57,7 @@ import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
@@ -117,6 +118,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -146,8 +148,15 @@ import com.ovsplay.app.playback.engine.PlaybackStatus
 import com.ovsplay.app.playback.model.PlaybackMedia
 import com.ovsplay.app.playback.model.toPlaybackQueueItem
 import com.ovsplay.app.ui.components.AudioArtworkBox
+import com.ovsplay.app.ui.components.BrandLogo
 import com.ovsplay.app.ui.screens.lock.PrivateFolderPinScreen
 import com.ovsplay.app.ui.screens.lock.PrivatePinSetupScreen
+import com.ovsplay.app.ui.theme.CardVisualStyle
+import com.ovsplay.app.ui.theme.LocalDesignStyle
+import com.ovsplay.app.ui.theme.LocalSemanticColors
+import com.ovsplay.app.ui.theme.NavVisualStyle
+import com.ovsplay.app.ui.theme.OVSPlayForcedDarkTheme
+import com.ovsplay.app.core.branding.BrandConfig
 import kotlinx.coroutines.flow.SharedFlow
 import java.util.Date
 import java.util.Locale
@@ -225,6 +234,7 @@ fun HomeScreen(
     onUndoHideUris: (Set<String>) -> Unit = {},
     onCreatePlaylistAndAdd: (String, List<MediaEntry>) -> Unit = { _, _ -> },
     onAddToPlaylist: (String, List<MediaEntry>) -> Unit = { _, _ -> },
+    onOpenAppearance: () -> Unit = {},
     onOpenAbout: () -> Unit,
     onSearchQueryChanged: (String) -> Unit,
     onSortFieldSelected: (SortField) -> Unit,
@@ -563,7 +573,7 @@ fun HomeScreen(
 
     Scaffold(
         modifier = Modifier.fillMaxSize(),
-        containerColor = Color(0xFF000000),
+        containerColor = MaterialTheme.colorScheme.background,
         snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
         bottomBar = {
             if (isSelectionMode) {
@@ -627,14 +637,18 @@ fun HomeScreen(
             } else {
                 Column(modifier = Modifier.fillMaxWidth()) {
                     if (miniPlayerMedia != null && !uiState.isPrivateVaultUnlocked && !miniPlayerMedia.isPrivate) {
-                        FloatingMiniPlayerDock(
-                            media = miniPlayerMedia,
-                            engineState = miniPlayerEngineState,
-                            onExpand = onExpandMiniPlayer,
-                            onTogglePlayPause = onToggleMiniPlayerPlayPause,
-                            onNext = onNextMiniPlayer,
-                            onClose = onCloseMiniPlayer
-                        )
+                        OVSPlayForcedDarkTheme(
+                            accentOption = uiState.userSettings.appearance.accentOption
+                        ) {
+                            FloatingMiniPlayerDock(
+                                media = miniPlayerMedia,
+                                engineState = miniPlayerEngineState,
+                                onExpand = onExpandMiniPlayer,
+                                onTogglePlayPause = onToggleMiniPlayerPlayPause,
+                                onNext = onNextMiniPlayer,
+                                onClose = onCloseMiniPlayer
+                            )
+                        }
                     }
                     if (!uiState.isPrivateVaultUnlocked || uiState.privateVaultFolder == null) {
                         HomeBottomNavigationBar(
@@ -659,7 +673,20 @@ fun HomeScreen(
             }
         },
         topBar = {
-            Surface(color = MaterialTheme.colorScheme.background) {
+            val designStyle = LocalDesignStyle.current
+            val headerModifier = if (designStyle.hasHeaderGlow) {
+                Modifier.background(
+                    Brush.verticalGradient(
+                        listOf(
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
+                            MaterialTheme.colorScheme.background
+                        )
+                    )
+                )
+            } else {
+                Modifier.background(MaterialTheme.colorScheme.background)
+            }
+            Box(modifier = Modifier.fillMaxWidth().then(headerModifier)) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -745,8 +772,8 @@ fun HomeScreen(
                             ) {
                                 Icon(
                                     imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
-                                    contentDescription = "Back",
-                                    tint = Color.White
+                                    contentDescription = stringResource(R.string.cd_back),
+                                    tint = MaterialTheme.colorScheme.onBackground
                                 )
                             }
                             Column(
@@ -759,7 +786,7 @@ fun HomeScreen(
                                     style = MaterialTheme.typography.titleLarge.copy(
                                         fontWeight = FontWeight.SemiBold
                                     ),
-                                    color = Color.White,
+                                    color = MaterialTheme.colorScheme.onBackground,
                                     maxLines = 1,
                                     softWrap = false,
                                     overflow = TextOverflow.Ellipsis
@@ -779,13 +806,13 @@ fun HomeScreen(
                                     Icon(
                                         imageVector = Icons.Rounded.MoreVert,
                                         contentDescription = "Private Folder options",
-                                        tint = Color.White
+                                        tint = MaterialTheme.colorScheme.onBackground
                                     )
                                 }
                                 DropdownMenu(
                                     expanded = showVaultOverflowMenu,
                                     onDismissRequest = { showVaultOverflowMenu = false },
-                                    containerColor = Color(0xFF16161B)
+                                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
                                 ) {
                                     DropdownMenuItem(
                                         text = { Text("Change PIN") },
@@ -809,7 +836,7 @@ fun HomeScreen(
                                             Icon(
                                                 imageVector = Icons.Rounded.Fingerprint,
                                                 contentDescription = null,
-                                                tint = if (bioOn) MaterialTheme.colorScheme.primary else Color(0xFFA0A0A0)
+                                                tint = if (bioOn) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                                             )
                                         },
                                         onClick = {
@@ -852,7 +879,7 @@ fun HomeScreen(
                                 Icon(
                                     imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
                                     contentDescription = "Back to Folders",
-                                    tint = Color.White
+                                    tint = MaterialTheme.colorScheme.onBackground
                                 )
                             }
                             Column(
@@ -863,7 +890,7 @@ fun HomeScreen(
                                 Text(
                                     text = uiState.activeFolder.name,
                                     style = MaterialTheme.typography.titleLarge,
-                                    color = Color.White,
+                                    color = MaterialTheme.colorScheme.onBackground,
                                     maxLines = 1,
                                     softWrap = false,
                                     overflow = TextOverflow.Ellipsis
@@ -905,7 +932,7 @@ fun HomeScreen(
                                                     .align(Alignment.TopEnd)
                                                     .size(8.dp)
                                                     .clip(CircleShape)
-                                                    .background(Color.Black)
+                                                    .background(MaterialTheme.colorScheme.background)
                                                     .padding(1.dp)
                                                     .clip(CircleShape)
                                                     .background(MaterialTheme.colorScheme.primary)
@@ -964,21 +991,17 @@ fun HomeScreen(
                         }
 
                         else -> {
-                            Image(
-                                painter = painterResource(id = R.drawable.ovsplay_logo),
-                                contentDescription = "OVSPlay",
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier
-                                    .padding(start = 10.dp)
-                                    .size(28.dp)
-                                    .clip(RoundedCornerShape(8.dp))
+                            BrandLogo(
+                                size = 28.dp,
+                                cornerRadius = 8.dp,
+                                modifier = Modifier.padding(start = 10.dp)
                             )
                             Text(
-                                text = "OVSPlay",
+                                text = BrandConfig.APP_NAME,
                                 style = MaterialTheme.typography.headlineMedium.copy(
                                     fontWeight = FontWeight.Bold
                                 ),
-                                color = Color.White,
+                                color = MaterialTheme.colorScheme.onBackground,
                                 maxLines = 1,
                                 softWrap = false,
                                 overflow = TextOverflow.Clip,
@@ -1036,7 +1059,7 @@ fun HomeScreen(
                                                     .align(Alignment.TopEnd)
                                                     .size(8.dp)
                                                     .clip(CircleShape)
-                                                    .background(Color.Black)
+                                                    .background(MaterialTheme.colorScheme.background)
                                                     .padding(1.dp)
                                                     .clip(CircleShape)
                                                     .background(MaterialTheme.colorScheme.primary)
@@ -1281,6 +1304,8 @@ fun HomeScreen(
                                 verticalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
                                 item(key = "video_filter_chips") {
+                                    val designStyle = LocalDesignStyle.current
+                                    val chipShape = RoundedCornerShape(designStyle.chipCornerRadius)
                                     LazyRow(
                                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                                         modifier = Modifier.fillMaxWidth()
@@ -1288,11 +1313,18 @@ fun HomeScreen(
                                         items(VideoFilterPreset.entries.size, key = { VideoFilterPreset.entries[it].name }) { idx ->
                                             val preset = VideoFilterPreset.entries[idx]
                                             val selected = uiState.videoFilter == preset
+                                            val unselectedFill = when (designStyle.cardStyle) {
+                                                CardVisualStyle.OUTLINED -> Color.Transparent
+                                                else -> MaterialTheme.colorScheme.surfaceContainer
+                                            }
                                             Surface(
-                                                shape = RoundedCornerShape(14.dp),
-                                                color = if (selected) MaterialTheme.colorScheme.primary else Color(0xFF141821),
+                                                shape = chipShape,
+                                                color = if (selected) MaterialTheme.colorScheme.primary else unselectedFill,
+                                                border = if (!selected && designStyle.cardStyle == CardVisualStyle.OUTLINED) {
+                                                    androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                                                } else null,
                                                 modifier = Modifier
-                                                    .clip(RoundedCornerShape(14.dp))
+                                                    .clip(chipShape)
                                                     .clickable { onVideoFilterSelected(preset) }
                                             ) {
                                                 Text(
@@ -1300,7 +1332,7 @@ fun HomeScreen(
                                                     style = MaterialTheme.typography.labelMedium.copy(
                                                         fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
                                                     ),
-                                                    color = if (selected) Color.White else Color(0xFF98A1B3),
+                                                    color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
                                                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
                                                 )
                                             }
@@ -1611,7 +1643,7 @@ fun HomeScreen(
                     },
                     colors = ButtonDefaults.buttonColors(
                         containerColor = MaterialTheme.colorScheme.error,
-                        contentColor = Color.White
+                        contentColor = MaterialTheme.colorScheme.onError
                     )
                 ) {
                     Text("Delete ($sizeText)")
@@ -1763,6 +1795,10 @@ fun HomeScreen(
             onRebuildVaultIndex = {
                 onRebuildVaultIndex()
             },
+            onOpenAppearance = {
+                showAppSettingsSheet = false
+                onOpenAppearance()
+            },
             onOpenAbout = {
                 showAppSettingsSheet = false
                 onOpenAbout()
@@ -1793,7 +1829,7 @@ fun HomeScreen(
                     Text(
                         text = summary?.vaultPath ?: "/storage/emulated/0/.OVSPlayVault",
                         style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
-                        color = Color.White
+                        color = MaterialTheme.colorScheme.onSurface
                     )
                     Text(
                         text = "Files indexed: $fileCount • Total size: $totalSizeText",
@@ -1947,60 +1983,67 @@ fun HomeScreen(
         VaultTransferProgressDialog(progress = transfer)
     }
 
+    val activeAccent = uiState.userSettings.appearance.accentOption
     if (showPrivateVaultAuthGate) {
-        PrivateFolderPinScreen(
-            title = "Private Folder",
-            biometricEnabled = uiState.userSettings.appLockBiometricEnabled,
-            lockoutUntilEpochMs = uiState.userSettings.vaultLockoutUntilEpochMs,
-            onVerifyPin = { pin ->
-                if (onVerifyPin(pin)) {
+        OVSPlayForcedDarkTheme(accentOption = activeAccent, updateSystemBars = true) {
+            PrivateFolderPinScreen(
+                title = "Private Folder",
+                biometricEnabled = uiState.userSettings.appLockBiometricEnabled,
+                lockoutUntilEpochMs = uiState.userSettings.vaultLockoutUntilEpochMs,
+                onVerifyPin = { pin ->
+                    if (onVerifyPin(pin)) {
+                        showPrivateVaultAuthGate = false
+                        onEnterPrivateVault()
+                        true
+                    } else {
+                        false
+                    }
+                },
+                onBiometricSuccess = {
                     showPrivateVaultAuthGate = false
                     onEnterPrivateVault()
-                    true
-                } else {
-                    false
-                }
-            },
-            onBiometricSuccess = {
-                showPrivateVaultAuthGate = false
-                onEnterPrivateVault()
-            },
-            onForgotPinAuthenticated = {
-                showPrivateVaultAuthGate = false
-                showForgotPinResetScreen = true
-            },
-            onDismiss = { showPrivateVaultAuthGate = false }
-        )
+                },
+                onForgotPinAuthenticated = {
+                    showPrivateVaultAuthGate = false
+                    showForgotPinResetScreen = true
+                },
+                onDismiss = { showPrivateVaultAuthGate = false }
+            )
+        }
     }
 
     if (showForgotPinResetScreen) {
-        PrivatePinSetupScreen(
-            isChangePin = true,
-            initialBiometricEnabled = uiState.userSettings.appLockBiometricEnabled,
-            showBiometricToggle = true,
-            titleOverride = "Set New Vault PIN",
-            onDismiss = {
-                showForgotPinResetScreen = false
-                onExitPrivateVault()
-            },
-            onPinConfirmed = { newPin, enableBio ->
-                onResetPinAfterDeviceAuth(newPin, enableBio)
-                showForgotPinResetScreen = false
-                onEnterPrivateVault()
-            }
-        )
+        OVSPlayForcedDarkTheme(accentOption = activeAccent, updateSystemBars = true) {
+            PrivatePinSetupScreen(
+                isChangePin = true,
+                initialBiometricEnabled = uiState.userSettings.appLockBiometricEnabled,
+                showBiometricToggle = true,
+                titleOverride = "Set New Vault PIN",
+                onDismiss = {
+                    showForgotPinResetScreen = false
+                    onExitPrivateVault()
+                },
+                onPinConfirmed = { newPin, enableBio ->
+                    onResetPinAfterDeviceAuth(newPin, enableBio)
+                    showForgotPinResetScreen = false
+                    onEnterPrivateVault()
+                }
+            )
+        }
     }
 
     if (showVaultChangePin) {
-        PrivatePinSetupScreen(
-            isChangePin = true,
-            showBiometricToggle = false,
-            onDismiss = { showVaultChangePin = false },
-            onPinConfirmed = { newPin, _ ->
-                onSavePrivatePin(newPin, "Private Folder PIN updated.")
-                showVaultChangePin = false
-            }
-        )
+        OVSPlayForcedDarkTheme(accentOption = activeAccent, updateSystemBars = true) {
+            PrivatePinSetupScreen(
+                isChangePin = true,
+                showBiometricToggle = false,
+                onDismiss = { showVaultChangePin = false },
+                onPinConfirmed = { newPin, _ ->
+                    onSavePrivatePin(newPin, "Private Folder PIN updated.")
+                    showVaultChangePin = false
+                }
+            )
+        }
     }
 
     if (showVaultAutoLockDialog) {
@@ -2008,14 +2051,14 @@ fun HomeScreen(
             .fromDelayMs(uiState.userSettings.vaultAutoLockDelayMs)
         AlertDialog(
             onDismissRequest = { showVaultAutoLockDialog = false },
-            containerColor = Color(0xFF141418),
-            title = { Text("Vault Auto-Lock Delay", color = Color.White) },
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+            title = { Text("Vault Auto-Lock Delay", color = MaterialTheme.colorScheme.onSurface) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
                         text = "Choose how long Private Vault stays unlocked when leaving OVSPlay.",
                         style = MaterialTheme.typography.bodySmall,
-                        color = Color(0xFFA0A0A8)
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Spacer(modifier = Modifier.height(8.dp))
                     com.ovsplay.app.core.preferences.VaultAutoLockDelay.entries.forEach { option ->
@@ -2038,7 +2081,7 @@ fun HomeScreen(
                         ) {
                             Text(
                                 text = option.label,
-                                color = if (selected) MaterialTheme.colorScheme.primary else Color.White,
+                                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                                 style = MaterialTheme.typography.bodyMedium
                             )
                             if (selected) {
@@ -2062,39 +2105,41 @@ fun HomeScreen(
     }
 
     pendingPinSetupAction?.let { action ->
-        PrivatePinSetupScreen(
-            isChangePin = false,
-            initialBiometricEnabled = true,
-            showBiometricToggle = true,
-            onDismiss = { pendingPinSetupAction = null },
-            onPinConfirmed = { pin, enableBiometric ->
-                onSavePrivatePin(pin, "Private Folder PIN saved.")
-                if (enableBiometric != null) {
-                    onBiometricLockToggled(enableBiometric)
-                }
-                pendingPinSetupAction = null
-                when (action) {
-                    PendingPinSetupAction.EnterPrivateVault -> onEnterPrivateVault()
-                    is PendingPinSetupAction.LockFolder -> {
-                        if (!uiState.userSettings.hasAcknowledgedVaultWarning) {
-                            pendingVaultWarningAction = PendingVaultMoveAction.LockFolder(
-                                action.folderKey,
-                                action.folderName
-                            )
-                        } else {
-                            onLockFolderToPrivate(action.folderKey, action.folderName)
+        OVSPlayForcedDarkTheme(accentOption = activeAccent, updateSystemBars = true) {
+            PrivatePinSetupScreen(
+                isChangePin = false,
+                initialBiometricEnabled = true,
+                showBiometricToggle = true,
+                onDismiss = { pendingPinSetupAction = null },
+                onPinConfirmed = { pin, enableBiometric ->
+                    onSavePrivatePin(pin, "Private Folder PIN saved.")
+                    if (enableBiometric != null) {
+                        onBiometricLockToggled(enableBiometric)
+                    }
+                    pendingPinSetupAction = null
+                    when (action) {
+                        PendingPinSetupAction.EnterPrivateVault -> onEnterPrivateVault()
+                        is PendingPinSetupAction.LockFolder -> {
+                            if (!uiState.userSettings.hasAcknowledgedVaultWarning) {
+                                pendingVaultWarningAction = PendingVaultMoveAction.LockFolder(
+                                    action.folderKey,
+                                    action.folderName
+                                )
+                            } else {
+                                onLockFolderToPrivate(action.folderKey, action.folderName)
+                            }
+                        }
+                        is PendingPinSetupAction.LockMedia -> {
+                            if (!uiState.userSettings.hasAcknowledgedVaultWarning) {
+                                pendingVaultWarningAction = PendingVaultMoveAction.LockMedia(action.entry)
+                            } else {
+                                onLockMediaToPrivate(action.entry)
+                            }
                         }
                     }
-                    is PendingPinSetupAction.LockMedia -> {
-                        if (!uiState.userSettings.hasAcknowledgedVaultWarning) {
-                            pendingVaultWarningAction = PendingVaultMoveAction.LockMedia(action.entry)
-                        } else {
-                            onLockMediaToPrivate(action.entry)
-                        }
-                    }
                 }
-            }
-        )
+            )
+        }
     }
 }
 
@@ -2186,7 +2231,7 @@ private fun HomeOverflowMenus(
     DropdownMenu(
         expanded = showOverflowMenu,
         onDismissRequest = onDismissOverflow,
-        containerColor = Color(0xFF0B0D12)
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
     ) {
         if (uiState.isUpdateAvailable && latestRelease != null) {
             DropdownMenuItem(
@@ -2205,7 +2250,7 @@ private fun HomeOverflowMenus(
                             Text(
                                 text = "NEW",
                                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                color = Color.Black,
+                                color = MaterialTheme.colorScheme.onPrimary,
                                 modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
                             )
                         }
@@ -2220,7 +2265,7 @@ private fun HomeOverflowMenus(
                 },
                 onClick = onOpenUpdateRelease
             )
-            HorizontalDivider(color = Color(0xFF1A202E))
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
         }
         DropdownMenuItem(
             text = { Text("Add Folder") },
@@ -2296,13 +2341,9 @@ private fun HomeOverflowMenus(
                 }
             },
             leadingIcon = {
-                Image(
-                    painter = painterResource(id = R.drawable.ovsplay_logo),
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .size(22.dp)
-                        .clip(RoundedCornerShape(6.dp))
+                BrandLogo(
+                    size = 22.dp,
+                    cornerRadius = 6.dp
                 )
             },
             onClick = onOpenAbout
@@ -2405,12 +2446,15 @@ private fun HomeBottomNavigationBar(
             listOf(HomeTab.VIDEOS, HomeTab.FOLDERS, HomeTab.AUDIO)
         }
     }
+    val designStyle = LocalDesignStyle.current
+    val usePillNav = designStyle.navStyle == NavVisualStyle.BOTTOM_PILL
+    val pillRadius = if (usePillNav) 999.dp else 14.dp
     Surface(
-        color = Color(0xFF000000),
+        color = MaterialTheme.colorScheme.surface,
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(modifier = Modifier.navigationBarsPadding()) {
-            HorizontalDivider(color = Color(0xFF1C2230))
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -2427,12 +2471,16 @@ private fun HomeBottomNavigationBar(
                         HomeTab.VAULT -> Icons.Rounded.Lock
                     }
                     Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f) else Color.Transparent,
+                        shape = RoundedCornerShape(pillRadius),
+                        color = if (selected && usePillNav) {
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+                        } else {
+                            Color.Transparent
+                        },
                         modifier = Modifier
                             .weight(1f)
                             .padding(horizontal = 4.dp)
-                            .clip(RoundedCornerShape(14.dp))
+                            .clip(RoundedCornerShape(pillRadius))
                             .clickable { onSelectTab(tab) }
                     ) {
                         Column(
@@ -2442,7 +2490,7 @@ private fun HomeBottomNavigationBar(
                             Icon(
                                 imageVector = icon,
                                 contentDescription = tab.label,
-                                tint = if (selected) MaterialTheme.colorScheme.primary else Color(0xFF8892A6),
+                                tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.size(21.dp)
                             )
                             Spacer(modifier = Modifier.height(2.dp))
@@ -2451,7 +2499,7 @@ private fun HomeBottomNavigationBar(
                                 style = MaterialTheme.typography.labelSmall.copy(
                                     fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
                                 ),
-                                color = if (selected) MaterialTheme.colorScheme.primary else Color(0xFF8892A6),
+                                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
                                 softWrap = false
                             )
@@ -2472,7 +2520,7 @@ private fun SearchBarField(
     Surface(
         modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(24.dp),
-        color = Color(0xFF121212)
+        color = MaterialTheme.colorScheme.surfaceContainer
     ) {
         TextField(
             value = query,
@@ -2487,21 +2535,21 @@ private fun SearchBarField(
                 focusedIndicatorColor = Color.Transparent,
                 unfocusedIndicatorColor = Color.Transparent,
                 cursorColor = MaterialTheme.colorScheme.primary,
-                focusedTextColor = Color.White,
-                unfocusedTextColor = Color.White
+                focusedTextColor = MaterialTheme.colorScheme.onSurface,
+                unfocusedTextColor = MaterialTheme.colorScheme.onSurface
             ),
             placeholder = {
                 Text(
                     text = "Search library...",
                     style = MaterialTheme.typography.bodyMedium,
-                    color = Color(0xFF888890)
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             },
             leadingIcon = {
                 Icon(
                     imageVector = Icons.Rounded.Search,
                     contentDescription = null,
-                    tint = Color(0xFF888890),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(20.dp)
                 )
             },
@@ -2511,7 +2559,7 @@ private fun SearchBarField(
                         Icon(
                             imageVector = Icons.Rounded.Close,
                             contentDescription = "Clear search",
-                            tint = Color(0xFFA0A0A0),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(18.dp)
                         )
                     }
@@ -2602,8 +2650,8 @@ private fun FloatingMiniPlayerDock(
                 .clip(RoundedCornerShape(16.dp))
                 .clickable(onClick = onExpand),
             shape = RoundedCornerShape(16.dp),
-            color = Color(0xFF121212),
-            border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF242424))
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
         ) {
             Column {
                 Row(
@@ -2616,7 +2664,7 @@ private fun FloatingMiniPlayerDock(
                         modifier = Modifier
                             .size(48.dp)
                             .clip(RoundedCornerShape(10.dp))
-                            .background(Color(0xFF1C1C20)),
+                            .background(MaterialTheme.colorScheme.surfaceContainer),
                         contentAlignment = Alignment.Center
                     ) {
                         if (media.isAudioOnly) {
@@ -2647,7 +2695,7 @@ private fun FloatingMiniPlayerDock(
                         Text(
                             text = media.title,
                             style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
-                            color = Color.White,
+                            color = MaterialTheme.colorScheme.onSurface,
                             maxLines = 1,
                             modifier = Modifier.basicMarquee()
                         )
@@ -2656,7 +2704,7 @@ private fun FloatingMiniPlayerDock(
                         Text(
                             text = "$artistPrefix${formatDuration(engineState.positionMs)} / ${formatDuration(totalDuration)}",
                             style = MaterialTheme.typography.labelSmall,
-                            color = Color(0xFFA0A0A0),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -2669,7 +2717,7 @@ private fun FloatingMiniPlayerDock(
                         Icon(
                             imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                             contentDescription = if (isPlaying) "Pause" else "Play",
-                            tint = Color.White
+                            tint = MaterialTheme.colorScheme.onSurface
                         )
                     }
 
@@ -2681,7 +2729,7 @@ private fun FloatingMiniPlayerDock(
                             Icon(
                                 imageVector = Icons.Rounded.SkipNext,
                                 contentDescription = "Next track",
-                                tint = Color.White
+                                tint = MaterialTheme.colorScheme.onSurface
                             )
                         }
                     }
@@ -2693,7 +2741,7 @@ private fun FloatingMiniPlayerDock(
                         Icon(
                             imageVector = Icons.Rounded.Close,
                             contentDescription = "Close mini-player",
-                            tint = Color(0xFFA0A0A0)
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 }
@@ -2704,7 +2752,7 @@ private fun FloatingMiniPlayerDock(
                         .fillMaxWidth()
                         .height(2.5.dp),
                     color = MaterialTheme.colorScheme.primary,
-                    trackColor = Color(0xFF242424)
+                    trackColor = MaterialTheme.colorScheme.surfaceContainerHighest
                 )
             }
         }
@@ -2970,11 +3018,24 @@ internal fun VideoItemCard(
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     var menuExpanded by remember { mutableStateOf(false) }
+    val designStyle = LocalDesignStyle.current
+    val cardShape = RoundedCornerShape(designStyle.cardCornerRadius)
+    val cardContainer = when {
+        isSelected -> MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+        designStyle.cardStyle == CardVisualStyle.OUTLINED -> MaterialTheme.colorScheme.surfaceContainerLow
+        designStyle.cardStyle == CardVisualStyle.FLAT -> Color.Transparent
+        else -> MaterialTheme.colorScheme.surfaceContainer
+    }
+    val cardBorder = when {
+        isSelected -> androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.7f))
+        designStyle.cardStyle == CardVisualStyle.OUTLINED -> androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+        else -> null
+    }
 
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
+            .clip(cardShape)
             .combinedClickable(
                 onClick = onClick,
                 onLongClick = {
@@ -2984,24 +3045,22 @@ internal fun VideoItemCard(
                     }
                 }
             ),
-        color = if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f) else Color(0xFF0B0D12),
-        border = if (isSelected) {
-            androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.7f))
-        } else null,
-        shape = RoundedCornerShape(14.dp)
+        color = cardContainer,
+        border = cardBorder,
+        shape = cardShape
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(10.dp),
+                .padding(designStyle.cardPadding),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Box(
                 modifier = Modifier
                     .width(124.dp)
                     .aspectRatio(16f / 9f)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(Color(0xFF141821)),
+                    .clip(RoundedCornerShape(designStyle.thumbnailCornerRadius))
+                    .background(MaterialTheme.colorScheme.surfaceContainerHigh),
                 contentAlignment = Alignment.Center
             ) {
                 AsyncImage(
@@ -3020,7 +3079,7 @@ internal fun VideoItemCard(
                             .align(Alignment.TopStart)
                             .padding(5.dp)
                             .clip(RoundedCornerShape(6.dp))
-                            .background(Color(0xCC0B0D12))
+                            .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.88f))
                             .padding(horizontal = 5.dp, vertical = 2.dp)
                     ) {
                         Text(
@@ -3043,7 +3102,7 @@ internal fun VideoItemCard(
                             .align(Alignment.BottomStart)
                             .padding(5.dp)
                             .clip(CircleShape)
-                            .background(Color(0xCC0B0D12))
+                            .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.88f))
                             .padding(2.dp)
                     ) {
                         Icon(
@@ -3059,13 +3118,13 @@ internal fun VideoItemCard(
                         .align(Alignment.BottomEnd)
                         .padding(start = 5.dp, end = 5.dp, bottom = if (progressFraction > 0f && !isWatched) 7.dp else 5.dp)
                         .clip(RoundedCornerShape(6.dp))
-                        .background(Color.Black.copy(alpha = 0.80f))
+                        .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.90f))
                         .padding(horizontal = 6.dp, vertical = 2.dp)
                 ) {
                     Text(
                         text = formatDuration(video.durationMs),
                         style = MaterialTheme.typography.labelSmall,
-                        color = Color.White
+                        color = MaterialTheme.colorScheme.onSurface
                     )
                 }
                 if (progressFraction > 0f && !isWatched) {
@@ -3076,7 +3135,7 @@ internal fun VideoItemCard(
                             .height(3.dp)
                             .align(Alignment.BottomCenter),
                         color = MaterialTheme.colorScheme.primary,
-                        trackColor = Color.Black.copy(alpha = 0.60f)
+                        trackColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f)
                     )
                 }
             }
@@ -3088,7 +3147,7 @@ internal fun VideoItemCard(
                 Text(
                     text = cleanTitle,
                     style = MaterialTheme.typography.titleMedium,
-                    color = Color.White,
+                    color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -3105,7 +3164,7 @@ internal fun VideoItemCard(
                     color = if (remainingLabel != null && subtitleOverride == null) {
                         MaterialTheme.colorScheme.primary
                     } else {
-                        Color(0xFFA0A0A0)
+                        MaterialTheme.colorScheme.onSurfaceVariant
                     },
                     maxLines = 1,
                     softWrap = false,
@@ -3127,7 +3186,7 @@ internal fun VideoItemCard(
                         Icon(
                             imageVector = Icons.Rounded.MoreVert,
                             contentDescription = "Actions for ${video.displayName}",
-                            tint = Color(0xFFA0A0A0)
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                     ItemActionsMenu(
@@ -3194,10 +3253,23 @@ private fun VideoGridItemCard(
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
     var menuExpanded by remember { mutableStateOf(false) }
+    val designStyle = LocalDesignStyle.current
+    val cardShape = RoundedCornerShape(designStyle.cardCornerRadius)
+    val cardContainer = when {
+        isSelected -> MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+        designStyle.cardStyle == CardVisualStyle.OUTLINED -> MaterialTheme.colorScheme.surfaceContainerLow
+        designStyle.cardStyle == CardVisualStyle.FLAT -> Color.Transparent
+        else -> MaterialTheme.colorScheme.surfaceContainer
+    }
+    val cardBorder = when {
+        isSelected -> androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.7f))
+        designStyle.cardStyle == CardVisualStyle.OUTLINED -> androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+        else -> null
+    }
 
     Surface(
         modifier = modifier
-            .clip(RoundedCornerShape(16.dp))
+            .clip(cardShape)
             .combinedClickable(
                 onClick = onClick,
                 onLongClick = {
@@ -3207,18 +3279,16 @@ private fun VideoGridItemCard(
                     }
                 }
             ),
-        shape = RoundedCornerShape(14.dp),
-        color = if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f) else Color(0xFF0B0D12),
-        border = if (isSelected) {
-            androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.7f))
-        } else null
+        shape = cardShape,
+        color = cardContainer,
+        border = cardBorder
     ) {
         Column {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .aspectRatio(16f / 9f)
-                    .background(Color(0xFF141821))
+                    .background(MaterialTheme.colorScheme.surfaceContainerHigh)
             ) {
                 AsyncImage(
                     model = ImageRequest.Builder(context)
@@ -3236,7 +3306,7 @@ private fun VideoGridItemCard(
                             .align(Alignment.TopStart)
                             .padding(6.dp)
                             .clip(RoundedCornerShape(6.dp))
-                            .background(Color(0xCC0B0D12))
+                            .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.88f))
                             .padding(horizontal = 6.dp, vertical = 2.dp)
                     ) {
                         Text(
@@ -3259,7 +3329,7 @@ private fun VideoGridItemCard(
                             .align(Alignment.BottomStart)
                             .padding(6.dp)
                             .clip(CircleShape)
-                            .background(Color(0xCC0B0D12))
+                            .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.88f))
                             .padding(2.dp)
                     ) {
                         Icon(
@@ -3275,13 +3345,13 @@ private fun VideoGridItemCard(
                         .align(Alignment.BottomEnd)
                         .padding(start = 6.dp, end = 6.dp, bottom = if (progressFraction > 0f && !isWatched) 8.dp else 6.dp)
                         .clip(RoundedCornerShape(6.dp))
-                        .background(Color.Black.copy(alpha = 0.80f))
+                        .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.90f))
                         .padding(horizontal = 6.dp, vertical = 2.dp)
                 ) {
                     Text(
                         text = formatDuration(video.durationMs),
                         style = MaterialTheme.typography.labelSmall,
-                        color = Color.White
+                        color = MaterialTheme.colorScheme.onSurface
                     )
                 }
                 if (progressFraction > 0f && !isWatched) {
@@ -3292,7 +3362,7 @@ private fun VideoGridItemCard(
                             .height(3.dp)
                             .align(Alignment.BottomCenter),
                         color = MaterialTheme.colorScheme.primary,
-                        trackColor = Color.Black.copy(alpha = 0.60f)
+                        trackColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f)
                     )
                 }
             }
@@ -3306,7 +3376,7 @@ private fun VideoGridItemCard(
                     Text(
                         text = VideoSeriesParser.formatCleanVideoTitle(video.title),
                         style = MaterialTheme.typography.titleSmall,
-                        color = Color.White,
+                        color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -3316,7 +3386,7 @@ private fun VideoGridItemCard(
                     Text(
                         text = listOfNotNull(remainingLabel, resTag, sizeLabel).joinToString(" · "),
                         style = MaterialTheme.typography.labelSmall,
-                        color = if (remainingLabel != null) MaterialTheme.colorScheme.primary else Color(0xFFA0A0A0),
+                        color = if (remainingLabel != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         softWrap = false,
                         overflow = TextOverflow.Ellipsis
@@ -3331,7 +3401,7 @@ private fun VideoGridItemCard(
                             Icon(
                                 imageVector = Icons.Rounded.MoreVert,
                                 contentDescription = "Actions",
-                                tint = Color(0xFFA0A0A0),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.size(18.dp)
                             )
                         }
@@ -3364,6 +3434,7 @@ private fun AppSettingsBottomSheet(
     onShowVaultInBottomBarToggled: (Boolean) -> Unit,
     onWhereAreVaultFiles: () -> Unit,
     onRebuildVaultIndex: () -> Unit,
+    onOpenAppearance: () -> Unit,
     onOpenAbout: () -> Unit,
     onManagePermissions: () -> Unit,
     onOpenSystemSettings: () -> Unit
@@ -3371,7 +3442,7 @@ private fun AppSettingsBottomSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = Color(0xFF121212)
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
     ) {
         Column(
             modifier = Modifier
@@ -3381,18 +3452,54 @@ private fun AppSettingsBottomSheet(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             Text(
-                text = "App Settings",
+                text = stringResource(R.string.settings_title),
                 style = MaterialTheme.typography.titleLarge,
-                color = Color.White
+                color = MaterialTheme.colorScheme.onSurface
             )
-            HorizontalDivider(color = Color(0xFF242424))
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .clickable(onClick = onOpenAppearance)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Palette,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = stringResource(R.string.appearance_entry_title),
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = stringResource(R.string.appearance_entry_subtitle),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("Auto floating window on exit", color = Color.White, modifier = Modifier.weight(1f))
+                Text("Auto floating window on exit", color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.weight(1f))
                 Switch(checked = uiState.autoPipOnExit, onCheckedChange = onAutoPipOnExitToggled)
             }
             Row(
@@ -3400,11 +3507,11 @@ private fun AppSettingsBottomSheet(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("Resume playback automatically", color = Color.White, modifier = Modifier.weight(1f))
+                Text("Resume playback automatically", color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.weight(1f))
                 Switch(checked = uiState.resumePlaybackAutomatically, onCheckedChange = onAutoResumeToggled)
             }
 
-            HorizontalDivider(color = Color(0xFF242424))
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             Text(
                 text = "VAULT",
                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
@@ -3415,7 +3522,7 @@ private fun AppSettingsBottomSheet(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("Show Vault tab in bottom bar", color = Color.White, modifier = Modifier.weight(1f))
+                Text("Show Vault tab in bottom bar", color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.weight(1f))
                 Switch(checked = uiState.showVaultInBottomBar, onCheckedChange = onShowVaultInBottomBarToggled)
             }
             Row(
@@ -3432,7 +3539,7 @@ private fun AppSettingsBottomSheet(
                 ) { Text("Rebuild index") }
             }
 
-            HorizontalDivider(color = Color(0xFF242424))
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             OutlinedButton(
                 onClick = onOpenAbout,
                 modifier = Modifier.fillMaxWidth()
@@ -3478,10 +3585,12 @@ private fun AudioItemCard(
     val haptic = LocalHapticFeedback.current
     var menuExpanded by remember { mutableStateOf(false) }
 
+    val designStyle = LocalDesignStyle.current
+    val cardShape = RoundedCornerShape(designStyle.cardCornerRadius)
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
+            .clip(cardShape)
             .combinedClickable(
                 onClick = onClick,
                 onLongClick = {
@@ -3491,11 +3600,18 @@ private fun AudioItemCard(
                     }
                 }
             ),
-        color = if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f) else Color(0xFF121212),
-        border = if (isSelected) {
-            androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.7f))
-        } else null,
-        shape = RoundedCornerShape(16.dp)
+        color = when {
+            isSelected -> MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+            designStyle.cardStyle == CardVisualStyle.OUTLINED -> MaterialTheme.colorScheme.surfaceContainerLow
+            designStyle.cardStyle == CardVisualStyle.FLAT -> Color.Transparent
+            else -> MaterialTheme.colorScheme.surfaceContainer
+        },
+        border = when {
+            isSelected -> androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.7f))
+            designStyle.cardStyle == CardVisualStyle.OUTLINED -> androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+            else -> null
+        },
+        shape = cardShape
     ) {
         Row(
             modifier = Modifier
@@ -3591,10 +3707,12 @@ private fun FolderGroupCard(
 ) {
     val haptic = LocalHapticFeedback.current
     var menuExpanded by remember { mutableStateOf(false) }
+    val designStyle = LocalDesignStyle.current
+    val cardShape = RoundedCornerShape(designStyle.cardCornerRadius)
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
+            .clip(cardShape)
             .combinedClickable(
                 enabled = !folder.isSafUnavailable || isSelectionMode,
                 onClick = onClick,
@@ -3605,8 +3723,13 @@ private fun FolderGroupCard(
                     }
                 }
             ),
-        color = if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f) else Color(0xFF121212),
-        shape = RoundedCornerShape(16.dp),
+        color = when {
+            isSelected -> MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+            designStyle.cardStyle == CardVisualStyle.OUTLINED -> MaterialTheme.colorScheme.surfaceContainerLow
+            designStyle.cardStyle == CardVisualStyle.FLAT -> Color.Transparent
+            else -> MaterialTheme.colorScheme.surfaceContainer
+        },
+        shape = cardShape,
         border = when {
             isSelected -> androidx.compose.foundation.BorderStroke(
                 1.dp,
@@ -3615,6 +3738,10 @@ private fun FolderGroupCard(
             folder.isSafUnavailable -> androidx.compose.foundation.BorderStroke(
                 1.dp,
                 MaterialTheme.colorScheme.error.copy(alpha = 0.5f)
+            )
+            designStyle.cardStyle == CardVisualStyle.OUTLINED -> androidx.compose.foundation.BorderStroke(
+                1.dp,
+                MaterialTheme.colorScheme.outlineVariant
             )
             else -> null
         }
@@ -3670,7 +3797,7 @@ private fun FolderGroupCard(
                     Text(
                         text = folder.name,
                         style = MaterialTheme.typography.titleMedium,
-                        color = Color.White,
+                        color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false)
@@ -3679,7 +3806,7 @@ private fun FolderGroupCard(
                         Spacer(modifier = Modifier.width(6.dp))
                         Surface(
                             shape = RoundedCornerShape(6.dp),
-                            color = Color(0xFF1E1E24)
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh
                         ) {
                             Text(
                                 text = "SAF",
@@ -3713,12 +3840,12 @@ private fun FolderGroupCard(
                 }
                 Surface(
                     shape = RoundedCornerShape(999.dp),
-                    color = if (isLocked) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f) else Color(0xFF1D1D22)
+                    color = if (isLocked) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceContainerHigh
                 ) {
                     Text(
                         text = countLabel,
                         style = MaterialTheme.typography.labelSmall,
-                        color = if (isLocked) MaterialTheme.colorScheme.primary else Color(0xFFA8A8B2),
+                        color = if (isLocked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                     )
                 }
@@ -3733,14 +3860,14 @@ private fun FolderGroupCard(
                         Icon(
                             imageVector = Icons.Rounded.MoreVert,
                             contentDescription = "Folder actions",
-                            tint = Color(0xFFA0A0A0),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(18.dp)
                         )
                     }
                     DropdownMenu(
                         expanded = menuExpanded,
                         onDismissRequest = { menuExpanded = false },
-                        containerColor = Color(0xFF16161B)
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
                     ) {
                         onLockToPrivate?.let { lockAction ->
                             DropdownMenuItem(
@@ -3784,7 +3911,7 @@ private fun FolderGroupCard(
                                         tint = if (folder.isSafUnavailable) {
                                             MaterialTheme.colorScheme.error
                                         } else {
-                                            Color(0xFFA0A0A0)
+                                            MaterialTheme.colorScheme.onSurfaceVariant
                                         }
                                     )
                                 },
@@ -3882,7 +4009,7 @@ private fun FolderDetailList(
 
 @Composable
 private fun LikelyDuplicateBadge() {
-    val badgeColor = Color(0xFFFFB300)
+    val badgeColor = LocalSemanticColors.current.warning
     Surface(
         shape = RoundedCornerShape(999.dp),
         color = badgeColor.copy(alpha = 0.14f),
@@ -3921,7 +4048,11 @@ private fun ItemActionsMenu(
     isWatched: Boolean = false,
     onToggleWatched: ((Boolean) -> Unit)? = null
 ) {
-    DropdownMenu(expanded = expanded, onDismissRequest = onDismiss) {
+    DropdownMenu(
+        expanded = expanded,
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
+    ) {
         onToggleWatched?.let { toggle ->
             DropdownMenuItem(
                 text = { Text(if (isWatched) "Mark as unwatched" else "Mark as watched") },
@@ -3929,7 +4060,7 @@ private fun ItemActionsMenu(
                     Icon(
                         Icons.Rounded.CheckCircle,
                         contentDescription = null,
-                        tint = if (isWatched) Color(0xFF98A1B3) else MaterialTheme.colorScheme.primary
+                        tint = if (isWatched) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.primary
                     )
                 },
                 onClick = {
@@ -4091,7 +4222,7 @@ private fun HiddenMediaBottomSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = MaterialTheme.colorScheme.surfaceContainer
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
     ) {
         Column(
             modifier = Modifier
@@ -4250,7 +4381,7 @@ private fun FileInfoBottomSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = MaterialTheme.colorScheme.surfaceContainer
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
     ) {
         Column(
             modifier = Modifier

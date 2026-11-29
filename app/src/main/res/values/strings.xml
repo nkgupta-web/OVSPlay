@@ -1,6 +1,99 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">OVSPlay</string>
+    <string name="app_tagline">Your Media. Your Space.</string>
     <string name="shortcut_lock_vault_short">Lock vault now</string>
     <string name="shortcut_lock_vault_long">Lock Private Vault immediately</string>
+
+    <!-- Accessibility Content Descriptions -->
+    <string name="cd_brand_logo">%1$s logo</string>
+    <string name="cd_back">Back</string>
+    <string name="cd_accent_swatch">%1$s accent</string>
+    <string name="cd_accent_swatch_selected">%1$s accent, selected</string>
+    <string name="cd_design_option">%1$s design</string>
+    <string name="cd_design_option_selected">%1$s design, selected</string>
+    <string name="cd_background_option">%1$s background</string>
+    <string name="cd_background_option_selected">%1$s background, selected</string>
+    <string name="cd_layout_option">%1$s layout</string>
+    <string name="cd_layout_option_selected">%1$s layout, selected</string>
+    <string name="cd_thumb_size_option">%1$s thumbnail size</string>
+    <string name="cd_thumb_size_selected">%1$s thumbnail size, selected</string>
+
+    <!-- Appearance Screen -->
+    <string name="appearance_title">Appearance</string>
+    <string name="appearance_entry_title">Appearance &amp; Theme</string>
+    <string name="appearance_entry_subtitle">Design style, accent colours, and library layout</string>
+    <string name="appearance_live_preview">LIVE PREVIEW</string>
+    <string name="appearance_preview_sample_title">Severance S01E01 • 4K HDR</string>
+    <string name="appearance_preview_sample_meta">Today • 4K • 1.8 GB</string>
+    <string name="appearance_preview_chip_all">All</string>
+    <string name="appearance_preview_chip_continue">Continue</string>
+    <string name="appearance_preview_badge_new">NEW</string>
+    <string name="appearance_preview_badge_hdr">4K HDR</string>
+    <string name="appearance_preview_badge_dur">48:12</string>
+    <string name="appearance_preview_badge_size">1.8 GB</string>
+    <string name="appearance_section_design">1. Design</string>
+    <string name="appearance_section_colours">2. Colours</string>
+    <string name="appearance_section_layout">3. Layout</string>
+    <string name="appearance_accent_label">Accent Colour</string>
+    <string name="appearance_background_label">Background Palette</string>
+    <string name="appearance_layout_tab_label">Apply Layout To Tab</string>
+    <string name="appearance_thumb_size_label">Thumbnail Size</string>
+    <string name="appearance_badges_label">Visible Badges</string>
+    <string name="appearance_badge_res_hdr">Resolution / HDR</string>
+    <string name="appearance_badge_duration">Duration</string>
+    <string name="appearance_badge_new">NEW badge</string>
+    <string name="appearance_badge_size">File size</string>
+    <string name="appearance_reset_default">Reset to default</string>
+    <string name="appearance_reset_confirm">Appearance reset to Modern defaults</string>
+
+    <!-- 5 Design Styles -->
+    <string name="design_classic_title">Classic</string>
+    <string name="design_classic_desc">Balanced AMOLED cards, clean list density, familiar bottom bar</string>
+    <string name="design_modern_title">Modern</string>
+    <string name="design_modern_desc">Rounded outlined cards, pill chips, glow headers, pill-tab sheets</string>
+    <string name="design_minimal_title">Minimal</string>
+    <string name="design_minimal_desc">Flat text-first rows, thin dividers, crisp radii, open spacing</string>
+    <string name="design_cinema_title">Cinema</string>
+    <string name="design_cinema_desc">Widescreen streaming cards with gradient titles and large player controls</string>
+    <string name="design_compact_title">Compact</string>
+    <string name="design_compact_desc">High-density MX-style rows, compact metadata, and top tabs</string>
+
+    <!-- 8 Accent Colours -->
+    <string name="accent_violet">Violet</string>
+    <string name="accent_blue">Blue</string>
+    <string name="accent_magenta">Magenta</string>
+    <string name="accent_green">Green</string>
+    <string name="accent_orange">Orange</string>
+    <string name="accent_red">Red</string>
+    <string name="accent_teal">Teal</string>
+    <string name="accent_yellow">Yellow</string>
+
+    <!-- 7 Backgrounds -->
+    <string name="bg_amoled_black">AMOLED Black</string>
+    <string name="bg_dark_grey">Dark Grey</string>
+    <string name="bg_midnight_blue">Midnight Blue</string>
+    <string name="bg_accent_tinted_dark">Accent-Tinted Dark</string>
+    <string name="bg_light">Light</string>
+    <string name="bg_system">System</string>
+    <string name="bg_material_you">Material You</string>
+
+    <!-- 5 Layouts & Thumbnail Sizes -->
+    <string name="layout_dashboard">Dashboard</string>
+    <string name="layout_list">List</string>
+    <string name="layout_compact_list">Compact list</string>
+    <string name="layout_grid">Grid</string>
+    <string name="layout_large_cards">Large cards</string>
+    <string name="thumb_small">Small</string>
+    <string name="thumb_medium">Medium</string>
+    <string name="thumb_large">Large</string>
+
+    <!-- Navigation & Core Common Strings -->
+    <string name="nav_videos">Videos</string>
+    <string name="nav_folders">Folders</string>
+    <string name="nav_audio">Audio</string>
+    <string name="nav_vault">Vault</string>
+    <string name="settings_title">App Settings</string>
+    <string name="about_title">About OVSPlay</string>
+    <string name="about_privacy_summary">No ads, no tracking, no login. Internet is used only to check for app updates.</string>
 </resources>

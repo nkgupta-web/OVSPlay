@@ -1,6 +1,8 @@
 package com.ovsplay.app.core.preferences
 
 import android.content.Context
+import android.os.Build
+import android.os.Environment
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
@@ -12,6 +14,12 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.ovsplay.app.playback.model.AspectRatioMode
+import com.ovsplay.app.ui.theme.AccentOption
+import com.ovsplay.app.ui.theme.BackgroundTheme
+import com.ovsplay.app.ui.theme.DesignPreset
+import com.ovsplay.app.ui.theme.LayoutPreset
+import com.ovsplay.app.ui.theme.ThumbnailSize
+import java.io.File
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -130,14 +138,34 @@ data class UserPlaylist(
 enum class AccentPreset(val label: String, val colorHex: Long) {
     ELECTRIC_BLUE("Electric Blue", 0xFF2F80FF),
     CYBER_CYAN("Cyan", 0xFF00E5FF),
-    VIOLET_PULSE("Violet", 0xFF7C4DFF),
-    SOLAR_AMBER("Warm Amber", 0xFFFF9100),
-    EMERALD_MINT("Emerald", 0xFF00E676)
+    VIOLET_PULSE("Violet", 0xFF8B5CF6),
+    SOLAR_AMBER("Warm Amber", 0xFFFF8A3D),
+    EMERALD_MINT("Emerald", 0xFF22C55E)
 }
+
+data class BadgePreferences(
+    val showResHdr: Boolean = true,
+    val showDuration: Boolean = true,
+    val showNew: Boolean = true,
+    val showSize: Boolean = true
+)
+
+data class AppearanceSettings(
+    val designPreset: DesignPreset = DesignPreset.CLASSIC,
+    val accentOption: AccentOption = AccentOption.BLUE,
+    val backgroundTheme: BackgroundTheme = BackgroundTheme.AMOLED_BLACK,
+    val videosLayout: LayoutPreset = LayoutPreset.LIST,
+    val foldersLayout: LayoutPreset = LayoutPreset.LIST,
+    val audioLayout: LayoutPreset = LayoutPreset.LIST,
+    val thumbnailSize: ThumbnailSize = ThumbnailSize.MEDIUM,
+    val badges: BadgePreferences = BadgePreferences(),
+    val isInitialized: Boolean = false
+)
 
 data class UserSettings(
     val themeMode: AppThemeMode = AppThemeMode.AMOLED,
     val accentColorHex: Long = AccentPreset.ELECTRIC_BLUE.colorHex,
+    val appearance: AppearanceSettings = AppearanceSettings(),
     val doubleTapSeekSeconds: Int = 10,
     val liveScrubEnabled: Boolean = false,
     val resumePlaybackAfterReturn: Boolean = false,
@@ -231,20 +259,91 @@ class UserPreferencesRepository(private val context: Context) {
         val RESUME_POSITIONS_JSON = stringPreferencesKey("playback_resume_positions_json")
         val PER_FILE_PLAYBACK_PREFS_JSON = stringPreferencesKey("per_file_playback_prefs_json")
         val ACTIVE_PLAYBACK_SNAPSHOT_JSON = stringPreferencesKey("active_playback_snapshot_json")
+
+        // Appearance system (T1 Foundation)
+        val APPEARANCE_INITIALIZED = booleanPreferencesKey("appearance_initialized")
+        val DESIGN_PRESET = stringPreferencesKey("appearance_design_preset")
+        val ACCENT_OPTION = stringPreferencesKey("appearance_accent_option")
+        val BACKGROUND_THEME = stringPreferencesKey("appearance_background_theme")
+        val VIDEOS_LAYOUT = stringPreferencesKey("appearance_videos_layout")
+        val FOLDERS_LAYOUT = stringPreferencesKey("appearance_folders_layout")
+        val AUDIO_LAYOUT = stringPreferencesKey("appearance_audio_layout")
+        val THUMBNAIL_SIZE = stringPreferencesKey("appearance_thumbnail_size")
+        val BADGE_RES_HDR = booleanPreferencesKey("appearance_badge_res_hdr")
+        val BADGE_DURATION = booleanPreferencesKey("appearance_badge_duration")
+        val BADGE_NEW = booleanPreferencesKey("appearance_badge_new")
+        val BADGE_SIZE = booleanPreferencesKey("appearance_badge_size")
     }
 
-    val settingsFlow: Flow<UserSettings> = context.dataStore.data.map { prefs ->
+    val settingsFlow: Flow<UserSettings> = context.dataStore.data.map(::parseUserSettings)
+
+    private fun parseUserSettings(prefs: Preferences): UserSettings {
         val rawBands = prefs[Keys.SOUND_BANDS_CSV]
             ?.split(',')
             ?.mapNotNull { it.toFloatOrNull() }
             ?.takeIf { it.size == 5 }
             ?: listOf(0f, 0f, 0f, 0f, 0f)
 
-        UserSettings(
-            themeMode = prefs[Keys.THEME_MODE]?.let {
-                runCatching { AppThemeMode.valueOf(it) }.getOrDefault(AppThemeMode.AMOLED)
-            } ?: AppThemeMode.AMOLED,
-            accentColorHex = prefs[Keys.ACCENT_COLOR] ?: AccentPreset.ELECTRIC_BLUE.colorHex,
+        val legacyThemeMode = prefs[Keys.THEME_MODE]?.let {
+            runCatching { AppThemeMode.valueOf(it) }.getOrDefault(AppThemeMode.AMOLED)
+        } ?: AppThemeMode.AMOLED
+        val legacyAccentHex = prefs[Keys.ACCENT_COLOR] ?: AccentPreset.ELECTRIC_BLUE.colorHex
+
+        val designPreset = prefs[Keys.DESIGN_PRESET]?.let {
+            runCatching { DesignPreset.valueOf(it) }.getOrNull()
+        } ?: DesignPreset.CLASSIC
+
+        val accentOption = prefs[Keys.ACCENT_OPTION]?.let {
+            runCatching { AccentOption.valueOf(it) }.getOrNull()
+        } ?: mapLegacyAccentHex(legacyAccentHex)
+
+        val rawBg = prefs[Keys.BACKGROUND_THEME]?.let {
+            runCatching { BackgroundTheme.valueOf(it) }.getOrNull()
+        } ?: when (legacyThemeMode) {
+            AppThemeMode.AMOLED -> BackgroundTheme.AMOLED_BLACK
+            AppThemeMode.DARK -> BackgroundTheme.DARK_GREY
+            AppThemeMode.LIGHT -> BackgroundTheme.LIGHT
+        }
+        val backgroundTheme = if (rawBg == BackgroundTheme.MATERIAL_YOU && Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+            BackgroundTheme.AMOLED_BLACK
+        } else {
+            rawBg
+        }
+
+        val videosLayout = prefs[Keys.VIDEOS_LAYOUT]?.let {
+            runCatching { LayoutPreset.valueOf(it) }.getOrNull()
+        } ?: designPreset.let { com.ovsplay.app.ui.theme.designStyleFor(it).defaultLayout }
+        val foldersLayout = prefs[Keys.FOLDERS_LAYOUT]?.let {
+            runCatching { LayoutPreset.valueOf(it) }.getOrNull()
+        } ?: LayoutPreset.LIST
+        val audioLayout = prefs[Keys.AUDIO_LAYOUT]?.let {
+            runCatching { LayoutPreset.valueOf(it) }.getOrNull()
+        } ?: LayoutPreset.LIST
+        val thumbnailSize = prefs[Keys.THUMBNAIL_SIZE]?.let {
+            runCatching { ThumbnailSize.valueOf(it) }.getOrNull()
+        } ?: ThumbnailSize.MEDIUM
+
+        val appearance = AppearanceSettings(
+            designPreset = designPreset,
+            accentOption = accentOption,
+            backgroundTheme = backgroundTheme,
+            videosLayout = videosLayout,
+            foldersLayout = foldersLayout,
+            audioLayout = audioLayout,
+            thumbnailSize = thumbnailSize,
+            badges = BadgePreferences(
+                showResHdr = prefs[Keys.BADGE_RES_HDR] ?: true,
+                showDuration = prefs[Keys.BADGE_DURATION] ?: true,
+                showNew = prefs[Keys.BADGE_NEW] ?: true,
+                showSize = prefs[Keys.BADGE_SIZE] ?: true
+            ),
+            isInitialized = prefs[Keys.APPEARANCE_INITIALIZED] ?: false
+        )
+
+        return UserSettings(
+            themeMode = legacyThemeMode,
+            accentColorHex = accentOption.colorHex,
+            appearance = appearance,
             doubleTapSeekSeconds = prefs[Keys.DOUBLE_TAP_SEEK] ?: 10,
             liveScrubEnabled = prefs[Keys.LIVE_SCRUB_ENABLED] ?: false,
             resumePlaybackAfterReturn = prefs[Keys.RESUME_AFTER_RETURN] ?: false,
@@ -319,7 +418,148 @@ class UserPreferencesRepository(private val context: Context) {
     }
 
     suspend fun updateAccentColor(colorHex: Long) {
-        context.dataStore.edit { it[Keys.ACCENT_COLOR] = colorHex }
+        context.dataStore.edit {
+            it[Keys.ACCENT_COLOR] = colorHex
+            it[Keys.ACCENT_OPTION] = mapLegacyAccentHex(colorHex).name
+        }
+    }
+
+    suspend fun resolveInitialSettings(appContext: Context): UserSettings {
+        val currentPrefs = context.dataStore.data.first()
+        if (currentPrefs[Keys.APPEARANCE_INITIALIZED] == true) {
+            return parseUserSettings(currentPrefs)
+        }
+
+        val isUpgradeByPackage = runCatching {
+            val info = appContext.packageManager.getPackageInfo(appContext.packageName, 0)
+            info.firstInstallTime < info.lastUpdateTime
+        }.getOrDefault(false)
+
+        val hasExistingPrefsData = currentPrefs[Keys.ENCRYPTED_PIN_PAYLOAD] != null ||
+            currentPrefs[Keys.RESUME_POSITIONS_JSON] != null ||
+            currentPrefs[Keys.PLAYLISTS_JSON] != null ||
+            currentPrefs[Keys.THEME_MODE] != null ||
+            currentPrefs[Keys.ACCENT_COLOR] != null ||
+            !currentPrefs[Keys.LOCKED_FOLDER_KEYS].isNullOrEmpty() ||
+            !currentPrefs[Keys.LOCKED_MEDIA_URIS].isNullOrEmpty() ||
+            !currentPrefs[Keys.SAF_TREE_URIS].isNullOrEmpty()
+
+        val hasExistingVaultFiles = runCatching {
+            val sharedVault = File(Environment.getExternalStorageDirectory(), ".OVSPlayVault")
+            val internalVault = File(appContext.filesDir, "vault")
+            (sharedVault.exists() && (sharedVault.listFiles()?.isNotEmpty() == true)) ||
+                (internalVault.exists() && (internalVault.listFiles()?.isNotEmpty() == true))
+        }.getOrDefault(false)
+
+        val defaults = computeInitialAppearanceDefaults(
+            isExistingInstall = isUpgradeByPackage || hasExistingPrefsData || hasExistingVaultFiles,
+            legacyThemeModeName = currentPrefs[Keys.THEME_MODE],
+            legacyAccentHex = currentPrefs[Keys.ACCENT_COLOR]
+        )
+
+        var resolved = parseUserSettings(currentPrefs)
+        context.dataStore.edit { prefs ->
+            if (prefs[Keys.APPEARANCE_INITIALIZED] != true) {
+                prefs[Keys.APPEARANCE_INITIALIZED] = true
+                prefs[Keys.DESIGN_PRESET] = defaults.designPreset.name
+                prefs[Keys.ACCENT_OPTION] = defaults.accentOption.name
+                prefs[Keys.ACCENT_COLOR] = defaults.accentOption.colorHex
+                prefs[Keys.BACKGROUND_THEME] = defaults.backgroundTheme.name
+                prefs[Keys.VIDEOS_LAYOUT] = defaults.videosLayout.name
+                prefs[Keys.FOLDERS_LAYOUT] = defaults.foldersLayout.name
+                prefs[Keys.AUDIO_LAYOUT] = defaults.audioLayout.name
+                prefs[Keys.THUMBNAIL_SIZE] = defaults.thumbnailSize.name
+                prefs[Keys.BADGE_RES_HDR] = defaults.badges.showResHdr
+                prefs[Keys.BADGE_DURATION] = defaults.badges.showDuration
+                prefs[Keys.BADGE_NEW] = defaults.badges.showNew
+                prefs[Keys.BADGE_SIZE] = defaults.badges.showSize
+            }
+            resolved = parseUserSettings(prefs)
+        }
+        return resolved
+    }
+
+    suspend fun updateDesignPreset(preset: DesignPreset) {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.APPEARANCE_INITIALIZED] = true
+            prefs[Keys.DESIGN_PRESET] = preset.name
+        }
+    }
+
+    suspend fun updateAccentOption(accent: AccentOption) {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.APPEARANCE_INITIALIZED] = true
+            prefs[Keys.ACCENT_OPTION] = accent.name
+            prefs[Keys.ACCENT_COLOR] = accent.colorHex
+        }
+    }
+
+    suspend fun updateBackgroundTheme(theme: BackgroundTheme) {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.APPEARANCE_INITIALIZED] = true
+            prefs[Keys.BACKGROUND_THEME] = theme.name
+        }
+    }
+
+    suspend fun updateVideosLayout(layout: LayoutPreset) {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.APPEARANCE_INITIALIZED] = true
+            prefs[Keys.VIDEOS_LAYOUT] = layout.name
+        }
+    }
+
+    suspend fun updateFoldersLayout(layout: LayoutPreset) {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.APPEARANCE_INITIALIZED] = true
+            prefs[Keys.FOLDERS_LAYOUT] = layout.name
+        }
+    }
+
+    suspend fun updateAudioLayout(layout: LayoutPreset) {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.APPEARANCE_INITIALIZED] = true
+            prefs[Keys.AUDIO_LAYOUT] = layout.name
+        }
+    }
+
+    suspend fun updateThumbnailSize(size: ThumbnailSize) {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.APPEARANCE_INITIALIZED] = true
+            prefs[Keys.THUMBNAIL_SIZE] = size.name
+        }
+    }
+
+    suspend fun updateBadgePreferences(badges: BadgePreferences) {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.APPEARANCE_INITIALIZED] = true
+            prefs[Keys.BADGE_RES_HDR] = badges.showResHdr
+            prefs[Keys.BADGE_DURATION] = badges.showDuration
+            prefs[Keys.BADGE_NEW] = badges.showNew
+            prefs[Keys.BADGE_SIZE] = badges.showSize
+        }
+    }
+
+    suspend fun resetAppearanceToDefault() {
+        val freshDefaults = computeInitialAppearanceDefaults(
+            isExistingInstall = false,
+            legacyThemeModeName = null,
+            legacyAccentHex = null
+        )
+        context.dataStore.edit { prefs ->
+            prefs[Keys.APPEARANCE_INITIALIZED] = true
+            prefs[Keys.DESIGN_PRESET] = freshDefaults.designPreset.name
+            prefs[Keys.ACCENT_OPTION] = freshDefaults.accentOption.name
+            prefs[Keys.ACCENT_COLOR] = freshDefaults.accentOption.colorHex
+            prefs[Keys.BACKGROUND_THEME] = freshDefaults.backgroundTheme.name
+            prefs[Keys.VIDEOS_LAYOUT] = freshDefaults.videosLayout.name
+            prefs[Keys.FOLDERS_LAYOUT] = freshDefaults.foldersLayout.name
+            prefs[Keys.AUDIO_LAYOUT] = freshDefaults.audioLayout.name
+            prefs[Keys.THUMBNAIL_SIZE] = freshDefaults.thumbnailSize.name
+            prefs[Keys.BADGE_RES_HDR] = true
+            prefs[Keys.BADGE_DURATION] = true
+            prefs[Keys.BADGE_NEW] = true
+            prefs[Keys.BADGE_SIZE] = true
+        }
     }
 
     suspend fun addSafTreeUri(uriString: String) {
@@ -933,6 +1173,53 @@ class UserPreferencesRepository(private val context: Context) {
             if (durationMs <= 0L) return false
             return positionMs >= (durationMs - COMPLETION_THRESHOLD_MS).coerceAtLeast(0L) ||
                 positionMs * 100L >= durationMs * 90L
+        }
+
+        internal fun mapLegacyAccentHex(hex: Long?): AccentOption = when (hex) {
+            0xFF8B5CF6, 0xFF7C4DFF -> AccentOption.VIOLET
+            0xFF22C55E, 0xFF00E676 -> AccentOption.GREEN
+            0xFFFF8A3D, 0xFFFF9100 -> AccentOption.ORANGE
+            0xFFD946EF -> AccentOption.MAGENTA
+            0xFFFF5A5F -> AccentOption.RED
+            0xFF14B8A6, 0xFF00E5FF -> AccentOption.TEAL
+            0xFFFACC15 -> AccentOption.YELLOW
+            else -> AccentOption.BLUE
+        }
+
+        internal fun computeInitialAppearanceDefaults(
+            isExistingInstall: Boolean,
+            legacyThemeModeName: String?,
+            legacyAccentHex: Long?
+        ): AppearanceSettings {
+            if (isExistingInstall) {
+                val bg = when (legacyThemeModeName?.let { runCatching { AppThemeMode.valueOf(it) }.getOrNull() }) {
+                    AppThemeMode.DARK -> BackgroundTheme.DARK_GREY
+                    AppThemeMode.LIGHT -> BackgroundTheme.LIGHT
+                    else -> BackgroundTheme.AMOLED_BLACK
+                }
+                return AppearanceSettings(
+                    designPreset = DesignPreset.CLASSIC,
+                    accentOption = if (legacyAccentHex != null) mapLegacyAccentHex(legacyAccentHex) else AccentOption.BLUE,
+                    backgroundTheme = bg,
+                    videosLayout = LayoutPreset.LIST,
+                    foldersLayout = LayoutPreset.LIST,
+                    audioLayout = LayoutPreset.LIST,
+                    thumbnailSize = ThumbnailSize.MEDIUM,
+                    badges = BadgePreferences(),
+                    isInitialized = true
+                )
+            }
+            return AppearanceSettings(
+                designPreset = DesignPreset.MODERN,
+                accentOption = AccentOption.VIOLET,
+                backgroundTheme = BackgroundTheme.ACCENT_TINTED_DARK,
+                videosLayout = LayoutPreset.DASHBOARD,
+                foldersLayout = LayoutPreset.LIST,
+                audioLayout = LayoutPreset.LIST,
+                thumbnailSize = ThumbnailSize.MEDIUM,
+                badges = BadgePreferences(),
+                isInitialized = true
+            )
         }
 
         internal fun mergePerFilePlaybackPrefs(
