@@ -40,24 +40,25 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalView
 import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.lifecycleScope
 import androidx.navigation.compose.NavHost
-import com.ovsplay.app.playback.model.toPlaybackQueueItem
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.ovsplay.app.core.permissions.MediaPermissionHelper
 import com.ovsplay.app.core.permissions.MediaPermissionState
 import com.ovsplay.app.core.preferences.UserSettings
-import com.ovsplay.app.domain.model.MediaOrigin
 import com.ovsplay.app.domain.model.MediaSourceInfo
 import com.ovsplay.app.playback.debug.PlaybackDiagnosticLog
 import com.ovsplay.app.playback.engine.PlaybackStatus
 import com.ovsplay.app.playback.model.PlaybackMedia
 import com.ovsplay.app.playback.model.PlaybackQueueItem
+import com.ovsplay.app.playback.model.toPlaybackQueueItem
 import com.ovsplay.app.ui.screens.home.HomeScreen
-import com.ovsplay.app.ui.screens.home.HomeTab
 import com.ovsplay.app.ui.screens.home.HomeViewModel
 import com.ovsplay.app.ui.screens.player.AudioPlayerScreen
 import com.ovsplay.app.ui.screens.player.PlayerScreen
@@ -65,7 +66,7 @@ import com.ovsplay.app.ui.screens.player.PlayerViewModel
 import com.ovsplay.app.ui.screens.settings.AboutScreen
 import com.ovsplay.app.ui.screens.settings.AppUpdateDialog
 import com.ovsplay.app.ui.screens.settings.AppearanceScreen
-import com.ovsplay.app.ui.theme.OVSPlayForcedDarkTheme
+import com.ovsplay.app.ui.theme.OVSPlayPlayerTheme
 import com.ovsplay.app.ui.theme.OVSPlayTheme
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -132,6 +133,7 @@ class MainActivity : FragmentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        WindowCompat.setDecorFitsSystemWindows(window, false)
 
         lifecycle.addObserver(app.mediaRepository)
 
@@ -184,10 +186,10 @@ class MainActivity : FragmentActivity() {
             isPlayerRouteVisible = backStackEntry?.destination?.route == AppRoutes.PLAYER
 
             val isPrivateMediaActive = (isPlayerRouteVisible || playerUiState.isMinimized) &&
-                playerUiState.media != null &&
-                (playerUiState.isCurrentMediaPrivate ||
-                    playerUiState.media?.isPrivate == true ||
-                    homeViewModel.isMediaUriInPrivateVault(playerUiState.media?.uri?.toString()))
+                    playerUiState.media != null &&
+                    (playerUiState.isCurrentMediaPrivate ||
+                            playerUiState.media?.isPrivate == true ||
+                            homeViewModel.isMediaUriInPrivateVault(playerUiState.media?.uri?.toString()))
             val shouldSecureWindow = isHomeVaultUiVisible || isPrivateMediaActive
 
             LaunchedEffect(shouldSecureWindow) {
@@ -271,8 +273,8 @@ class MainActivity : FragmentActivity() {
                 playerUiState.media?.uri
             ) {
                 val isPrivate = playerUiState.isCurrentMediaPrivate ||
-                    playerUiState.media?.isPrivate == true ||
-                    homeViewModel.isMediaUriInPrivateVault(playerUiState.media?.uri?.toString())
+                        playerUiState.media?.isPrivate == true ||
+                        homeViewModel.isMediaUriInPrivateVault(playerUiState.media?.uri?.toString())
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
                     !isPrivate &&
                     (playerUiState.isInPictureInPictureMode || isPlayerRouteVisible)
@@ -282,9 +284,7 @@ class MainActivity : FragmentActivity() {
             }
 
             OVSPlayTheme(
-                designPreset = settings.appearance.designPreset,
-                backgroundTheme = settings.appearance.backgroundTheme,
-                accentOption = settings.appearance.accentOption
+                appearance = settings.appearance
             ) {
                 Box(modifier = Modifier.fillMaxSize()) {
                     NavHost(
@@ -297,6 +297,13 @@ class MainActivity : FragmentActivity() {
                                 events = homeViewModel.events,
                                 onTabSelected = homeViewModel::onTabSelected,
                                 onToggleViewMode = homeViewModel::onToggleViewMode,
+                                onVideosLayoutSelected = homeViewModel::onVideosLayoutSelected,
+                                onFoldersLayoutSelected = homeViewModel::onFoldersLayoutSelected,
+                                onAudioLayoutSelected = homeViewModel::onAudioLayoutSelected,
+                                onThumbnailSizeSelected = homeViewModel::onThumbnailSizeSelected,
+                                onBadgePreferencesChanged = homeViewModel::onBadgePreferencesChanged,
+                                onShowTopBarLogoChanged = homeViewModel::updateShowTopBarLogo,
+                                onShowTopBarBrandNameChanged = homeViewModel::updateShowTopBarBrandName,
                                 onAutoPipOnExitToggled = homeViewModel::onAutoPipOnExitToggled,
                                 onShowContinueWatchingToggled = homeViewModel::onShowContinueWatchingToggled,
                                 onAutoResumeToggled = homeViewModel::onAutoResumeToggled,
@@ -435,181 +442,180 @@ class MainActivity : FragmentActivity() {
                         }
 
                         composable(AppRoutes.PLAYER) {
-                            OVSPlayForcedDarkTheme(
-                                accentOption = settings.appearance.accentOption,
-                                designPreset = settings.appearance.designPreset,
-                                updateSystemBars = true
+                            OVSPlayPlayerTheme(
+                                appearance = settings.appearance
                             ) {
                                 PlayerScreen(
-                                uiState = playerUiState,
-                                frozenFrameOverlay = frozenFrameOverlay,
-                                events = playerViewModel.events,
-                                onPlayPauseClicked = playerViewModel::onPlayPauseClicked,
-                                onSeekTo = playerViewModel::onSeekTo,
-                                onJumpToTime = playerViewModel::onJumpToTime,
-                                onScrubTo = playerViewModel::onScrubTo,
-                                onDoubleTapSkip = playerViewModel::onDoubleTapSkip,
-                                onStartHold2x = playerViewModel::onStartHold2x,
-                                onStopHold2x = playerViewModel::onStopHold2x,
-                                onNextClicked = playerViewModel::onNextClicked,
-                                onPreviousClicked = playerViewModel::onPreviousClicked,
-                                onPlayQueueIndex = playerViewModel::onPlayQueueIndex,
-                                onRetryClicked = playerViewModel::onRetryClicked,
-                                onRetryWithSoftwareDecoder = playerViewModel::onRetryWithSoftwareDecoder,
-                                onSwitchDecoderMode = playerViewModel::onSwitchDecoderMode,
-                                onSwitchDecoderForFile = playerViewModel::onSwitchDecoderForFile,
-                                onSpeedSelected = playerViewModel::onSpeedSelected,
-                                onToggleMute = playerViewModel::onToggleMute,
-                                onSoftwareVolumeBoostChanged = playerViewModel::onSoftwareVolumeBoostChanged,
-                                onBluetoothAutoSyncToggled = playerViewModel::onBluetoothAutoSyncToggled,
-                                onBluetoothDelayChanged = playerViewModel::onBluetoothDelayChanged,
-                                onSoundProfileSelected = playerViewModel::onSoundProfileSelected,
-                                onAudioChannelModeSelected = playerViewModel::onAudioChannelModeSelected,
-                                onSoundEqualizerBandChanged = playerViewModel::onSoundEqualizerBandChanged,
-                                onSoundPreampChanged = playerViewModel::onSoundPreampChanged,
-                                onResetSoundSettings = playerViewModel::onResetSoundSettings,
-                                onAspectRatioSelected = playerViewModel::onAspectRatioSelected,
-                                onCycleAspectRatio = playerViewModel::onCycleAspectRatio,
-                                onBackgroundPlayToggled = { enabled ->
-                                    if (enabled &&
-                                        Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                                        ContextCompat.checkSelfPermission(
-                                            this@MainActivity,
-                                            android.Manifest.permission.POST_NOTIFICATIONS
-                                        ) != PackageManager.PERMISSION_GRANTED
-                                    ) {
-                                        permissionLauncher.launch(
-                                            arrayOf(android.Manifest.permission.POST_NOTIFICATIONS)
-                                        )
-                                    }
-                                    playerViewModel.onBackgroundPlayToggled(enabled)
-                                },
-                                onAudioTrackSelected = playerViewModel::onAudioTrackSelected,
-                                onSubtitlesMasterToggled = playerViewModel::onSubtitlesMasterToggled,
-                                onSubtitleTrackSelected = playerViewModel::onSubtitleTrackSelected,
-                                onPickExternalSubtitle = {
-                                    runCatching {
-                                        subtitlePickerLauncher.launch(arrayOf("*/*"))
-                                    }
-                                },
-                                onAudioDelayChanged = playerViewModel::onAudioDelayChanged,
-                                onAudioDelayReset = playerViewModel::onAudioDelayReset,
-                                onSubtitleDelayChanged = playerViewModel::onSubtitleDelayChanged,
-                                onSubtitleDelayReset = playerViewModel::onSubtitleDelayReset,
-                                onCaptureScreenshot = playerViewModel::onCaptureScreenshot,
-                                onSleepTimerSelected = playerViewModel::onSleepTimerSelected,
-                                onCustomSleepTimerSelected = playerViewModel::onCustomSleepTimerSelected,
-                                onCycleAbRepeat = playerViewModel::onCycleAbRepeat,
-                                onClearAbRepeat = playerViewModel::onClearAbRepeat,
-                                onToggleAudioOnlyMode = playerViewModel::onToggleAudioOnlyMode,
-                                onAutoPipOnExitToggled = playerViewModel::onAutoPipOnExitToggled,
-                                onAutoRotateToggled = playerViewModel::onAutoRotateToggled,
-                                onQuickRotate = playerViewModel::onQuickRotate,
-                                onToggleFullscreen = playerViewModel::onToggleFullscreen,
-                                onEnterPipMode = ::enterPipMode,
-                                onLockControls = playerViewModel::onLockControls,
-                                onUnlockControls = playerViewModel::onUnlockControls,
-                                onToggleLockOverlay = playerViewModel::onToggleLockOverlay,
-                                onHideLockOverlay = playerViewModel::onHideLockOverlay,
-                                onDoubleTapSeekSecondsSelected = playerViewModel::onDoubleTapSeekSecondsSelected,
-                                onLiveScrubToggled = playerViewModel::onLiveScrubToggled,
-                                onResumeAfterReturnToggled = playerViewModel::onResumeAfterReturnToggled,
-                                onBrightnessGestureToggled = playerViewModel::onBrightnessGestureToggled,
-                                onVolumeGestureToggled = playerViewModel::onVolumeGestureToggled,
-                                onHorizontalSeekGestureToggled = playerViewModel::onHorizontalSeekGestureToggled,
-                                onAutoResumeToggled = playerViewModel::onAutoResumeToggled,
-                                onAcceptResumePrompt = playerViewModel::onAcceptResumePrompt,
-                                onDismissResumePrompt = playerViewModel::onDismissResumePrompt,
-                                onResumeFromBeginning = playerViewModel::onResumeFromBeginning,
-                                onToggleControls = playerViewModel::onToggleControls,
-                                onHideControls = playerViewModel::onHideControls,
-                                onOpenPanel = playerViewModel::onOpenPanel,
-                                onDismissPanel = playerViewModel::onDismissPanel,
-                                onRegisterSurfaceView = playerViewModel::onRegisterSurfaceView,
-                                onUnregisterSurfaceView = playerViewModel::onUnregisterSurfaceView,
-                                onSurfaceViewCreated = playerViewModel::onSurfaceViewCreated,
-                                onSurfaceViewChanged = playerViewModel::onSurfaceViewChanged,
-                                onSurfaceViewDestroyed = playerViewModel::onSurfaceViewDestroyed,
-                                onSyncSurfaceSizeAndAspect = playerViewModel::syncSurfaceSizeAndAspect,
-                                onCycleRepeatMode = playerViewModel::onCycleRepeatMode,
-                                onShareCurrentMedia = {
-                                    val active = app.playbackRepository.currentMedia.value ?: playerUiState.media
-                                    if (active != null && !isPrivatePlaybackActive()) {
-                                        val shareUri = when {
-                                            active.uri.scheme == "content" -> active.uri
-                                            active.directFilePath != null -> runCatching {
-                                                androidx.core.content.FileProvider.getUriForFile(
-                                                    this@MainActivity,
-                                                    "${packageName}.fileprovider",
-                                                    File(active.directFilePath)
-                                                )
-                                            }.getOrNull()
-                                            else -> null
-                                        }
-                                        if (shareUri != null) {
-                                            val intent = Intent(Intent.ACTION_SEND).apply {
-                                                type = active.mimeType ?: "video/*"
-                                                putExtra(Intent.EXTRA_STREAM, shareUri)
-                                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                            }
-                                            runCatching {
-                                                startActivity(Intent.createChooser(intent, "Share video"))
-                                            }
-                                        }
-                                    }
-                                },
-                                onDeleteCurrentMedia = {
-                                    val active = app.playbackRepository.currentMedia.value ?: playerUiState.media
-                                    if (active != null) {
-                                        val homeState = homeViewModel.uiState.value
-                                        val allVideos = homeState.videos +
-                                            homeState.lockedVideosInVault +
-                                            homeState.lockedFoldersInVault.flatMap { it.videos }
-                                        val matchedVideo = allVideos.firstOrNull {
-                                            it.contentUri == active.uri
-                                        }
-                                        val matchedAudio = homeState.audios.firstOrNull {
-                                            it.contentUri == active.uri
-                                        }
-                                        val targetEntry = matchedVideo?.let {
-                                            com.ovsplay.app.ui.screens.home.MediaEntry.Video(it)
-                                        } ?: matchedAudio?.let {
-                                            com.ovsplay.app.ui.screens.home.MediaEntry.Audio(it)
-                                        } ?: com.ovsplay.app.ui.screens.home.MediaEntry.Video(
-                                            com.ovsplay.app.domain.model.VideoItem(
-                                                id = active.uri.toString(),
-                                                mediaStoreId = null,
-                                                contentUri = active.uri,
-                                                title = active.title,
-                                                displayName = active.displayName,
-                                                mimeType = active.mimeType,
-                                                durationMs = active.durationMs,
-                                                sizeBytes = active.sizeBytes,
-                                                width = active.width,
-                                                height = active.height,
-                                                bitrate = active.bitrate,
-                                                dateAddedSec = 0L,
-                                                dateModifiedSec = 0L,
-                                                folderKey = "external",
-                                                folderName = active.sourceInfo.bucketDisplayName ?: "Storage",
-                                                directFilePath = active.directFilePath,
-                                                sourceInfo = active.sourceInfo
+                                    uiState = playerUiState,
+                                    frozenFrameOverlay = frozenFrameOverlay,
+                                    events = playerViewModel.events,
+                                    onPlayPauseClicked = playerViewModel::onPlayPauseClicked,
+                                    onSeekTo = playerViewModel::onSeekTo,
+                                    onJumpToTime = playerViewModel::onJumpToTime,
+                                    onScrubTo = playerViewModel::onScrubTo,
+                                    onScrubbingChanged = playerViewModel::onScrubbingChanged,
+                                    onDoubleTapSkip = playerViewModel::onDoubleTapSkip,
+                                    onStartHold2x = playerViewModel::onStartHold2x,
+                                    onStopHold2x = playerViewModel::onStopHold2x,
+                                    onNextClicked = playerViewModel::onNextClicked,
+                                    onPreviousClicked = playerViewModel::onPreviousClicked,
+                                    onPlayQueueIndex = playerViewModel::onPlayQueueIndex,
+                                    onRetryClicked = playerViewModel::onRetryClicked,
+                                    onRetryWithSoftwareDecoder = playerViewModel::onRetryWithSoftwareDecoder,
+                                    onSwitchDecoderMode = playerViewModel::onSwitchDecoderMode,
+                                    onSwitchDecoderForFile = playerViewModel::onSwitchDecoderForFile,
+                                    onSpeedSelected = playerViewModel::onSpeedSelected,
+                                    onToggleMute = playerViewModel::onToggleMute,
+                                    onSoftwareVolumeBoostChanged = playerViewModel::onSoftwareVolumeBoostChanged,
+                                    onBluetoothAutoSyncToggled = playerViewModel::onBluetoothAutoSyncToggled,
+                                    onBluetoothDelayChanged = playerViewModel::onBluetoothDelayChanged,
+                                    onSoundProfileSelected = playerViewModel::onSoundProfileSelected,
+                                    onAudioChannelModeSelected = playerViewModel::onAudioChannelModeSelected,
+                                    onSoundEqualizerBandChanged = playerViewModel::onSoundEqualizerBandChanged,
+                                    onSoundPreampChanged = playerViewModel::onSoundPreampChanged,
+                                    onResetSoundSettings = playerViewModel::onResetSoundSettings,
+                                    onAspectRatioSelected = playerViewModel::onAspectRatioSelected,
+                                    onCycleAspectRatio = playerViewModel::onCycleAspectRatio,
+                                    onBackgroundPlayToggled = { enabled ->
+                                        if (enabled &&
+                                            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                            ContextCompat.checkSelfPermission(
+                                                this@MainActivity,
+                                                android.Manifest.permission.POST_NOTIFICATIONS
+                                            ) != PackageManager.PERMISSION_GRANTED
+                                        ) {
+                                            permissionLauncher.launch(
+                                                arrayOf(android.Manifest.permission.POST_NOTIFICATIONS)
                                             )
-                                        )
+                                        }
+                                        playerViewModel.onBackgroundPlayToggled(enabled)
+                                    },
+                                    onAudioTrackSelected = playerViewModel::onAudioTrackSelected,
+                                    onSubtitlesMasterToggled = playerViewModel::onSubtitlesMasterToggled,
+                                    onSubtitleTrackSelected = playerViewModel::onSubtitleTrackSelected,
+                                    onPickExternalSubtitle = {
+                                        runCatching {
+                                            subtitlePickerLauncher.launch(arrayOf("*/*"))
+                                        }
+                                    },
+                                    onAudioDelayChanged = playerViewModel::onAudioDelayChanged,
+                                    onAudioDelayReset = playerViewModel::onAudioDelayReset,
+                                    onSubtitleDelayChanged = playerViewModel::onSubtitleDelayChanged,
+                                    onSubtitleDelayReset = playerViewModel::onSubtitleDelayReset,
+                                    onCaptureScreenshot = playerViewModel::onCaptureScreenshot,
+                                    onSleepTimerSelected = playerViewModel::onSleepTimerSelected,
+                                    onCustomSleepTimerSelected = playerViewModel::onCustomSleepTimerSelected,
+                                    onCycleAbRepeat = playerViewModel::onCycleAbRepeat,
+                                    onClearAbRepeat = playerViewModel::onClearAbRepeat,
+                                    onToggleAudioOnlyMode = playerViewModel::onToggleAudioOnlyMode,
+                                    onAutoPipOnExitToggled = playerViewModel::onAutoPipOnExitToggled,
+                                    onAutoRotateToggled = playerViewModel::onAutoRotateToggled,
+                                    onQuickRotate = playerViewModel::onQuickRotate,
+                                    onToggleFullscreen = playerViewModel::onToggleFullscreen,
+                                    onEnterPipMode = ::enterPipMode,
+                                    onLockControls = playerViewModel::onLockControls,
+                                    onUnlockControls = playerViewModel::onUnlockControls,
+                                    onToggleLockOverlay = playerViewModel::onToggleLockOverlay,
+                                    onHideLockOverlay = playerViewModel::onHideLockOverlay,
+                                    onDoubleTapSeekSecondsSelected = playerViewModel::onDoubleTapSeekSecondsSelected,
+                                    onLiveScrubToggled = playerViewModel::onLiveScrubToggled,
+                                    onResumeAfterReturnToggled = playerViewModel::onResumeAfterReturnToggled,
+                                    onBrightnessGestureToggled = playerViewModel::onBrightnessGestureToggled,
+                                    onVolumeGestureToggled = playerViewModel::onVolumeGestureToggled,
+                                    onHorizontalSeekGestureToggled = playerViewModel::onHorizontalSeekGestureToggled,
+                                    onAutoResumeToggled = playerViewModel::onAutoResumeToggled,
+                                    onAcceptResumePrompt = playerViewModel::onAcceptResumePrompt,
+                                    onDismissResumePrompt = playerViewModel::onDismissResumePrompt,
+                                    onResumeFromBeginning = playerViewModel::onResumeFromBeginning,
+                                    onToggleControls = playerViewModel::onToggleControls,
+                                    onHideControls = playerViewModel::onHideControls,
+                                    onOpenPanel = playerViewModel::onOpenPanel,
+                                    onDismissPanel = playerViewModel::onDismissPanel,
+                                    onRegisterSurfaceView = playerViewModel::onRegisterSurfaceView,
+                                    onUnregisterSurfaceView = playerViewModel::onUnregisterSurfaceView,
+                                    onSurfaceViewCreated = playerViewModel::onSurfaceViewCreated,
+                                    onSurfaceViewChanged = playerViewModel::onSurfaceViewChanged,
+                                    onSurfaceViewDestroyed = playerViewModel::onSurfaceViewDestroyed,
+                                    onSyncSurfaceSizeAndAspect = playerViewModel::syncSurfaceSizeAndAspect,
+                                    onCycleRepeatMode = playerViewModel::onCycleRepeatMode,
+                                    onShareCurrentMedia = {
+                                        val active = app.playbackRepository.currentMedia.value ?: playerUiState.media
+                                        if (active != null && !isPrivatePlaybackActive()) {
+                                            val shareUri = when {
+                                                active.uri.scheme == "content" -> active.uri
+                                                active.directFilePath != null -> runCatching {
+                                                    androidx.core.content.FileProvider.getUriForFile(
+                                                        this@MainActivity,
+                                                        "${packageName}.fileprovider",
+                                                        File(active.directFilePath)
+                                                    )
+                                                }.getOrNull()
+                                                else -> null
+                                            }
+                                            if (shareUri != null) {
+                                                val intent = Intent(Intent.ACTION_SEND).apply {
+                                                    type = active.mimeType ?: "video/*"
+                                                    putExtra(Intent.EXTRA_STREAM, shareUri)
+                                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                                }
+                                                runCatching {
+                                                    startActivity(Intent.createChooser(intent, "Share video"))
+                                                }
+                                            }
+                                        }
+                                    },
+                                    onDeleteCurrentMedia = {
+                                        val active = app.playbackRepository.currentMedia.value ?: playerUiState.media
+                                        if (active != null) {
+                                            val homeState = homeViewModel.uiState.value
+                                            val allVideos = homeState.videos +
+                                                    homeState.lockedVideosInVault +
+                                                    homeState.lockedFoldersInVault.flatMap { it.videos }
+                                            val matchedVideo = allVideos.firstOrNull {
+                                                it.contentUri == active.uri
+                                            }
+                                            val matchedAudio = homeState.audios.firstOrNull {
+                                                it.contentUri == active.uri
+                                            }
+                                            val targetEntry = matchedVideo?.let {
+                                                com.ovsplay.app.ui.screens.home.MediaEntry.Video(it)
+                                            } ?: matchedAudio?.let {
+                                                com.ovsplay.app.ui.screens.home.MediaEntry.Audio(it)
+                                            } ?: com.ovsplay.app.ui.screens.home.MediaEntry.Video(
+                                                com.ovsplay.app.domain.model.VideoItem(
+                                                    id = active.uri.toString(),
+                                                    mediaStoreId = null,
+                                                    contentUri = active.uri,
+                                                    title = active.title,
+                                                    displayName = active.displayName,
+                                                    mimeType = active.mimeType,
+                                                    durationMs = active.durationMs,
+                                                    sizeBytes = active.sizeBytes,
+                                                    width = active.width,
+                                                    height = active.height,
+                                                    bitrate = active.bitrate,
+                                                    dateAddedSec = 0L,
+                                                    dateModifiedSec = 0L,
+                                                    folderKey = "external",
+                                                    folderName = active.sourceInfo.bucketDisplayName ?: "Storage",
+                                                    directFilePath = active.directFilePath,
+                                                    sourceInfo = active.sourceInfo
+                                                )
+                                            )
+                                            playerViewModel.onExitPlayer()
+                                            navController.popBackStack()
+                                            homeViewModel.onDeleteRequested(targetEntry)
+                                        }
+                                    },
+                                    onMinimize = {
+                                        playerViewModel.onMinimizePlayer()
+                                        navController.popBackStack()
+                                    },
+                                    onCloseSession = {
                                         playerViewModel.onExitPlayer()
                                         navController.popBackStack()
-                                        homeViewModel.onDeleteRequested(targetEntry)
                                     }
-                                },
-                                onMinimize = {
-                                    playerViewModel.onMinimizePlayer()
-                                    navController.popBackStack()
-                                },
-                                onCloseSession = {
-                                    playerViewModel.onExitPlayer()
-                                    navController.popBackStack()
-                                }
-                            )
+                                )
                             }
                         }
 
@@ -619,27 +625,50 @@ class MainActivity : FragmentActivity() {
                                 onDesignSelected = { preset ->
                                     lifecycleScope.launch { app.preferencesRepository.updateDesignPreset(preset) }
                                 },
-                                onAccentSelected = { accent ->
-                                    lifecycleScope.launch { app.preferencesRepository.updateAccentOption(accent) }
+                                onAccentHexSelected = { hex ->
+                                    lifecycleScope.launch { app.preferencesRepository.updateAccentHex(hex) }
+                                },
+                                onResetAccentColor = {
+                                    lifecycleScope.launch { app.preferencesRepository.resetAccentColor() }
+                                },
+                                onUseDynamicColorChanged = { enabled ->
+                                    lifecycleScope.launch { app.preferencesRepository.updateUseDynamicColor(enabled) }
                                 },
                                 onBackgroundSelected = { bg ->
                                     lifecycleScope.launch { app.preferencesRepository.updateBackgroundTheme(bg) }
                                 },
-                                onTabLayoutSelected = { tab, layout ->
-                                    lifecycleScope.launch {
-                                        when (tab) {
-                                            HomeTab.VIDEOS -> app.preferencesRepository.updateVideosLayout(layout)
-                                            HomeTab.FOLDERS -> app.preferencesRepository.updateFoldersLayout(layout)
-                                            HomeTab.AUDIO -> app.preferencesRepository.updateAudioLayout(layout)
-                                            HomeTab.VAULT -> Unit
-                                        }
-                                    }
+                                onCardCornerRadiusSelected = { radius ->
+                                    lifecycleScope.launch { app.preferencesRepository.updateCardCornerRadiusDp(radius) }
                                 },
-                                onThumbnailSizeSelected = { size ->
-                                    lifecycleScope.launch { app.preferencesRepository.updateThumbnailSize(size) }
+                                onUiDensitySelected = { density ->
+                                    lifecycleScope.launch { app.preferencesRepository.updateUiDensity(density) }
                                 },
-                                onBadgesChanged = { badges ->
-                                    lifecycleScope.launch { app.preferencesRepository.updateBadgePreferences(badges) }
+                                onIconStyleSelected = { style ->
+                                    lifecycleScope.launch { app.preferencesRepository.updateIconStyle(style) }
+                                },
+                                onNavStyleSelected = { nav ->
+                                    lifecycleScope.launch { app.preferencesRepository.updateNavStylePreference(nav) }
+                                },
+                                onThumbnailShapeSelected = { shape ->
+                                    lifecycleScope.launch { app.preferencesRepository.updateThumbnailShape(shape) }
+                                },
+                                onFontScaleSelected = { scale ->
+                                    lifecycleScope.launch { app.preferencesRepository.updateFontScale(scale) }
+                                },
+                                onShowLivePreviewChanged = { show ->
+                                    lifecycleScope.launch { app.preferencesRepository.updateShowLivePreview(show) }
+                                },
+                                onPlayerSeekbarStyleSelected = { style ->
+                                    lifecycleScope.launch { app.preferencesRepository.updatePlayerSeekbarStyle(style) }
+                                },
+                                onPlayerControlStyleSelected = { style ->
+                                    lifecycleScope.launch { app.preferencesRepository.updatePlayerControlStyle(style) }
+                                },
+                                onPlayerSeekbarThumbStyleSelected = { style ->
+                                    lifecycleScope.launch { app.preferencesRepository.updatePlayerSeekbarThumbStyle(style) }
+                                },
+                                onPlayerMoreButtonStyleSelected = { style ->
+                                    lifecycleScope.launch { app.preferencesRepository.updatePlayerMoreButtonStyle(style) }
                                 },
                                 onResetToDefault = {
                                     lifecycleScope.launch { app.preferencesRepository.resetAppearanceToDefault() }
@@ -762,8 +791,8 @@ class MainActivity : FragmentActivity() {
         val st = playerViewModel.uiState.value
         val media = st.media ?: return
         val isPrivate = st.isCurrentMediaPrivate ||
-            media.isPrivate ||
-            homeViewModel.isMediaUriInPrivateVault(media.uri.toString())
+                media.isPrivate ||
+                homeViewModel.isMediaUriInPrivateVault(media.uri.toString())
         if (media.isAudioOnly || isPrivate) return
         playerViewModel.onPictureInPictureChanged(true)
         runCatching {
@@ -834,16 +863,16 @@ class MainActivity : FragmentActivity() {
         super.onUserLeaveHint()
         val st = playerViewModel.uiState.value
         val isPrivate = st.isCurrentMediaPrivate ||
-            st.media?.isPrivate == true ||
-            homeViewModel.isMediaUriInPrivateVault(st.media?.uri?.toString())
+                st.media?.isPrivate == true ||
+                homeViewModel.isMediaUriInPrivateVault(st.media?.uri?.toString())
         val shouldEnterPip = st.autoPipOnExit &&
-            !isPrivate &&
-            isPlayerRouteVisible &&
-            !isInPictureInPictureMode &&
-            !st.isMinimized &&
-            st.media != null &&
-            !st.isEffectiveAudioOnly &&
-            st.engineState.status == PlaybackStatus.PLAYING
+                !isPrivate &&
+                isPlayerRouteVisible &&
+                !isInPictureInPictureMode &&
+                !st.isMinimized &&
+                st.media != null &&
+                !st.isEffectiveAudioOnly &&
+                st.engineState.status == PlaybackStatus.PLAYING
         if (shouldEnterPip) {
             enterPipMode()
         }
@@ -936,7 +965,7 @@ class MainActivity : FragmentActivity() {
         val resolvedMime = rawMimeType?.takeIf { it.isNotBlank() }
         val ext = resolvedName.substringAfterLast('.', "").lowercase()
         val isAudio = resolvedMime?.startsWith("audio/", ignoreCase = true) == true ||
-            ext in setOf("mp3", "m4a", "aac", "flac", "wav", "ogg", "opus", "wma", "ac3", "dts", "amr", "mka", "alac", "aiff")
+                ext in setOf("mp3", "m4a", "aac", "flac", "wav", "ogg", "opus", "wma", "ac3", "dts", "amr", "mka", "alac", "aiff")
         val title = resolvedName.substringBeforeLast('.').ifBlank { resolvedName }
         val sourceInfo = MediaSourceInfo.fromMediaStore(
             uri = uri,
@@ -992,14 +1021,16 @@ class MainActivity : FragmentActivity() {
 
         val activeMedia = app.playbackRepository.currentMedia.value
         val isPrivatePlayback = activeMedia?.isPrivate == true ||
-            homeViewModel.isMediaUriInPrivateVault(activeMedia?.uri?.toString())
+                homeViewModel.isMediaUriInPrivateVault(activeMedia?.uri?.toString())
         val locked = isKeyguardCurrentlyLocked()
-        if (activeMedia != null && !isPrivatePlayback) {
+        if (!isPrivatePlayback) {
             applyDesiredOrientationBeforeLayout()
-            PlaybackDiagnosticLog.record(
-                "LIFECYCLE",
-                "Activity.onStart (keyguardLocked=$locked, pip=$isInPictureInPictureMode)"
-            )
+            if (activeMedia != null) {
+                PlaybackDiagnosticLog.record(
+                    "LIFECYCLE",
+                    "Activity.onStart (keyguardLocked=$locked, pip=$isInPictureInPictureMode)"
+                )
+            }
             app.playbackRepository.onForegroundResume(isKeyguardLocked = locked)
         }
     }
@@ -1016,10 +1047,10 @@ class MainActivity : FragmentActivity() {
         val st = playerViewModel.uiState.value
         val activeMedia = app.playbackRepository.currentMedia.value ?: st.media
         return activeMedia != null && (
-            st.isCurrentMediaPrivate ||
-                activeMedia.isPrivate ||
-                homeViewModel.isMediaUriInPrivateVault(activeMedia.uri.toString())
-            )
+                st.isCurrentMediaPrivate ||
+                        activeMedia.isPrivate ||
+                        homeViewModel.isMediaUriInPrivateVault(activeMedia.uri.toString())
+                )
     }
 
     override fun onPause() {
@@ -1041,15 +1072,27 @@ class MainActivity : FragmentActivity() {
         if (!hasFocus) return
         val activeMedia = app.playbackRepository.currentMedia.value ?: return
         val isPrivatePlayback = activeMedia.isPrivate ||
-            homeViewModel.isMediaUriInPrivateVault(activeMedia.uri.toString())
+                homeViewModel.isMediaUriInPrivateVault(activeMedia.uri.toString())
         if (!isPrivatePlayback && !isKeyguardCurrentlyLocked()) {
             applyDesiredOrientationBeforeLayout()
             app.playbackRepository.onKeyguardUnlocked()
         }
     }
 
+    private fun preserveEdgeToEdgeInsets() {
+        enableEdgeToEdge()
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        ViewCompat.requestApplyInsets(window.decorView)
+        window.decorView.post {
+            if (!isDestroyed) {
+                ViewCompat.requestApplyInsets(window.decorView)
+            }
+        }
+    }
+
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
+        preserveEdgeToEdgeInsets()
         if (app.playbackRepository.currentMedia.value != null) {
             app.playbackRepository.syncSurfaceSizeAndAspect(
                 "Activity.onConfigurationChanged(ori=${newConfig.orientation})"
@@ -1078,6 +1121,13 @@ class MainActivity : FragmentActivity() {
             playerViewModel.onExitPlayer()
             stealthPopToHomeAction?.invoke()
         }
+        if (!isInPictureInPictureMode) {
+            preserveEdgeToEdgeInsets()
+            if (!isPlayerRouteVisible) {
+                WindowCompat.getInsetsController(window, window.decorView)
+                    .show(WindowInsetsCompat.Type.systemBars())
+            }
+        }
     }
 
     override fun onStop() {
@@ -1086,8 +1136,8 @@ class MainActivity : FragmentActivity() {
             val st = playerViewModel.uiState.value
             val activeMedia = app.playbackRepository.currentMedia.value ?: st.media
             val isPrivatePlayback = st.isCurrentMediaPrivate ||
-                activeMedia?.isPrivate == true ||
-                homeViewModel.isMediaUriInPrivateVault(activeMedia?.uri?.toString())
+                    activeMedia?.isPrivate == true ||
+                    homeViewModel.isMediaUriInPrivateVault(activeMedia?.uri?.toString())
             val wasVaultOpen = homeViewModel.uiState.value.isPrivateVaultUnlocked
             val autoLockDelayMs = homeViewModel.uiState.value.userSettings.vaultAutoLockDelayMs
 
@@ -1107,7 +1157,7 @@ class MainActivity : FragmentActivity() {
                 )
                 playerViewModel.onStopHold2x()
                 val keepAudioBg = st.backgroundPlayEnabled ||
-                    (st.isEffectiveAudioOnly && app.playbackRepository.isMinimized.value)
+                        (st.isEffectiveAudioOnly && app.playbackRepository.isMinimized.value)
                 app.playbackRepository.onBackgroundedAsync(keepAudioInBackground = keepAudioBg)
             }
             if (wasVaultOpen || (isPrivatePlayback && !st.backgroundPlayEnabled)) {

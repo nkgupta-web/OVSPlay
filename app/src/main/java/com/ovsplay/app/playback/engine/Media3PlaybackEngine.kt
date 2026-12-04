@@ -1,8 +1,10 @@
-package com.ovsplay.app.playback.engine
+﻿package com.ovsplay.app.playback.engine
 
+import android.content.ContentResolver
 import android.content.ContentValues
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.SurfaceTexture
 import android.media.MediaCodecInfo
 import android.media.MediaMetadataRetriever
 import android.media.MediaScannerConnection
@@ -13,18 +15,21 @@ import android.os.Build
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
+import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.provider.MediaStore
+import android.system.ErrnoException
+import android.system.Os
+import android.system.OsConstants
 import android.util.Log
-import android.view.PixelCopy
-import android.view.Surface
-import android.view.SurfaceView
+import android.view.TextureView
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.MimeTypes
+import androidx.media3.common.ParserException
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
@@ -35,6 +40,11 @@ import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.audio.BaseAudioProcessor
 import androidx.media3.common.text.CueGroup
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.BaseDataSource
+import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.DataSourceException
+import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.exoplayer.DecoderCounters
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
@@ -56,6 +66,15 @@ import androidx.media3.exoplayer.source.MediaLoadData
 import androidx.media3.exoplayer.text.TextOutput
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.extractor.DefaultExtractorsFactory
+import androidx.media3.extractor.Extractor
+import androidx.media3.extractor.ExtractorInput
+import androidx.media3.extractor.ExtractorOutput
+import androidx.media3.extractor.ExtractorsFactory
+import androidx.media3.extractor.PositionHolder
+import androidx.media3.extractor.SeekMap
+import androidx.media3.extractor.SeekPoint
+import androidx.media3.extractor.TrackOutput
+import androidx.media3.extractor.mkv.MatroskaExtractor
 import io.github.anilbeesetti.nextlib.media3ext.ffdecoder.FfmpegAudioRenderer
 import com.ovsplay.app.core.preferences.AudioChannelMode
 import com.ovsplay.app.core.preferences.SoundSettings
@@ -81,7 +100,6 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -93,14 +111,14 @@ import java.nio.ByteOrder
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.TreeMap
 import java.util.concurrent.atomic.AtomicBoolean
-import kotlin.coroutines.resume
 import kotlin.math.abs
 import kotlin.math.ln
 import kotlin.math.roundToInt
 
 /**
- * Media3 (ExoPlayer) + NextLib FFmpeg playback engine backed by direct SurfaceView rendering.
+ * Media3 (ExoPlayer) + NextLib FFmpeg playback engine backed by direct TextureView rendering.
  *
  * Designed to eliminate 4K HEVC 10-bit MKV seek freezes and lifecycle surface loss while keeping
  * OVSPlay's SeekController, Private Vault security, track switching, external subtitles,
@@ -199,13 +217,13 @@ class Media3PlaybackEngine(context: Context) : PlaybackEngine {
     @Volatile
     private var forceFfmpegAudioForUri: String? = null
 
-    private var surfaceViewRef: WeakReference<SurfaceView>? = null
+    private var textureViewRef: WeakReference<TextureView>? = null
     private var surfaceValid: Boolean = false
     private var surfaceWidth: Int = 0
     private var surfaceHeight: Int = 0
     private var attachedPlayerRef: WeakReference<ExoPlayer>? = null
-    private var attachedSurfaceViewRef: WeakReference<SurfaceView>? = null
-    private var attachedSurfaceObj: Surface? = null
+    private var attachedTextureViewRef: WeakReference<TextureView>? = null
+    private var attachedSurfaceObj: SurfaceTexture? = null
     @Volatile
     private var renderedFrameOnCurrentSurface: Boolean = false
     @Volatile
@@ -214,12 +232,21 @@ class Media3PlaybackEngine(context: Context) : PlaybackEngine {
     private var pendingInitialSpeed: Float? = null
     private var resumeDecoderBounceAttempts: Int = 0
     private var resumeFrameWatchdogJob: Job? = null
+    private var lastPipTransitionWallMs: Long = 0L
+    private var lastSurfaceResyncWallMs: Long = 0L
+    private var lastSurfaceResyncPosMs: Long = -1L
+    @Volatile
+    private var pendingDeferredInitialSeekMs: Long = -1L
+    private var lastWatchdogSeekPosMs: Long = -1L
 
     @Volatile
     private var lastValidPlaybackPosMs: Long = 0L
 
     @Volatile
     private var lastKnownPositionMs: Long = 0L
+
+    @Volatile
+    private var lastKnownGoodPositionMs: Long = 0L
 
     @Volatile
     private var lastCapturedFrameBitmap: Bitmap? = null
@@ -233,9 +260,15 @@ class Media3PlaybackEngine(context: Context) : PlaybackEngine {
     private var lastSeekStartElapsedMs: Long = 0L
     private var lastSeekTargetMs: Long = -1L
     private var isSeekInFlight: Boolean = false
+    @Volatile
+    private var awaitingPostSeekVideoFrame: Boolean = false
+    @Volatile
+    private var holdingPlayWhenReadyForSeek: Boolean = false
+    private var preSeekRenderedFrameCount: Int = -1
     private var autoSwFallbackAttemptedForCurrentMedia: Boolean = false
     private var audioTrackDisabledByStallGuard: Boolean = false
     private var stallRecoveryStage: Int = 0
+    private var videoCodecResetAttemptedForStall: Boolean = false
     private var mediaOpenSeq: Long = 0L
     private var openStartElapsedMs: Long = 0L
     private var playerRebuildDurationMs: Long = 0L
@@ -270,8 +303,12 @@ class Media3PlaybackEngine(context: Context) : PlaybackEngine {
         readIsSeekable = { _state.value.isSeekable },
         readDurationMs = { _state.value.durationMs },
         readCurrentPositionMs = {
-            val playerPos = exoPlayer?.currentPosition?.takeIf { it != C.TIME_UNSET && it >= 0L }
-            playerPos ?: lastKnownPositionMs.coerceAtLeast(_state.value.positionMs)
+            if (isSeekInFlight && lastSeekTargetMs >= 0L) {
+                lastSeekTargetMs
+            } else {
+                val playerPos = exoPlayer?.currentPosition?.takeIf { it != C.TIME_UNSET && it >= 0L }
+                playerPos ?: lastKnownPositionMs.coerceAtLeast(_state.value.positionMs)
+            }
         },
         readUserWantsPlaying = { userWantsPlaying },
         onPreviewPosition = { previewMs ->
@@ -293,15 +330,21 @@ class Media3PlaybackEngine(context: Context) : PlaybackEngine {
                 )
             }
         },
-        onExecuteSeek = { targetMs, fastSeek ->
-            executeSeekOnPlayer(targetMs = targetMs, fastSeek = fastSeek)
-        }
+        onExecuteSeek = { targetMs, fastSeek, preferPreviousSync ->
+            executeSeekOnPlayer(
+                targetMs = targetMs,
+                fastSeek = fastSeek,
+                preferPreviousSync = preferPreviousSync
+            )
+        },
+        readIsSeekInFlight = { isSeekInFlight }
     )
 
     private val playerListener = object : Player.Listener {
         override fun onPlaybackStateChanged(playbackState: Int) {
             val player = exoPlayer ?: return
             updateDurationFromPlayer(player)
+            maybeExecuteDeferredInitialSeek(player)
             val prevStatus = _state.value.status
             val newStatus = mapPlaybackStatus(player, playbackState)
 
@@ -316,18 +359,22 @@ class Media3PlaybackEngine(context: Context) : PlaybackEngine {
                     Log.i(DIAG_TAG, "PERF $msg")
                 }
                 if (isSeekInFlight) {
-                    val latencyMs = (SystemClock.elapsedRealtime() - lastSeekStartElapsedMs).coerceAtLeast(0L)
-                    PlaybackDiagnosticLog.record(
-                        "SEEK",
-                        "Media3 settled READY in ${latencyMs}ms target=${lastSeekTargetMs}ms pos=${player.currentPosition}ms"
-                    )
-                    isSeekInFlight = false
-                    seekController.markSeekSettled()
+                    if (!awaitingPostSeekVideoFrame || _state.value.isAudioOnlyMode) {
+                        val latencyMs = (SystemClock.elapsedRealtime() - lastSeekStartElapsedMs).coerceAtLeast(0L)
+                        PlaybackDiagnosticLog.record(
+                            "SEEK",
+                            "Media3 settled READY in ${latencyMs}ms target=${lastSeekTargetMs}ms pos=${player.currentPosition}ms"
+                        )
+                        isSeekInFlight = false
+                        seekController.markSeekSettled()
+                    }
                 }
-                if (seekController.hasQueuedSeek && player.isCurrentMediaItemSeekable) {
+                if (!isSeekInFlight && seekController.hasQueuedSeek && (player.isCurrentMediaItemSeekable || _state.value.durationMs > 0L)) {
                     seekController.flushQueuedSeekIfReady()
                 }
-                if (userWantsPlaying && isForegroundActive && !isKeyguardBlocked && !player.playWhenReady) {
+                if (userWantsPlaying && isForegroundActive && !isKeyguardBlocked && !player.playWhenReady &&
+                    !isSeekInFlight && !awaitingPostSeekVideoFrame
+                ) {
                     player.playWhenReady = true
                 }
                 if (_state.value.isAudioOnlyMode || currentMimeType?.startsWith("audio/") == true) {
@@ -438,6 +485,7 @@ class Media3PlaybackEngine(context: Context) : PlaybackEngine {
         override fun onTimelineChanged(timeline: androidx.media3.common.Timeline, reason: Int) {
             val player = exoPlayer ?: return
             updateDurationFromPlayer(player)
+            maybeExecuteDeferredInitialSeek(player)
         }
 
         override fun onPositionDiscontinuity(
@@ -450,15 +498,31 @@ class Media3PlaybackEngine(context: Context) : PlaybackEngine {
             ) {
                 val now = SystemClock.elapsedRealtime()
                 val latency = (now - lastSeekStartElapsedMs).coerceAtLeast(0L)
+                val actualPosMs = newPosition.positionMs.coerceAtLeast(0L)
                 PlaybackDiagnosticLog.record(
                     "SEEK",
-                    "Discontinuity reason=$reason old=${oldPosition.positionMs}ms new=${newPosition.positionMs}ms latency=${latency}ms"
+                    "Discontinuity reason=$reason old=${oldPosition.positionMs}ms new=${actualPosMs}ms latency=${latency}ms"
                 )
-                lastKnownPositionMs = newPosition.positionMs.coerceAtLeast(0L)
-                lastValidPlaybackPosMs = lastKnownPositionMs
-                if (exoPlayer?.playbackState == Player.STATE_READY) {
-                    isSeekInFlight = false
-                    seekController.markSeekSettled()
+                val player = exoPlayer
+                if (awaitingPostSeekVideoFrame && !_state.value.isAudioOnlyMode) {
+                    val targetOrActual = lastSeekTargetMs.takeIf { it >= 0L } ?: actualPosMs
+                    lastKnownPositionMs = targetOrActual
+                    if (targetOrActual > 0L) lastKnownGoodPositionMs = targetOrActual
+                } else {
+                    if (actualPosMs > 0L || lastSeekTargetMs <= 0L) {
+                        lastKnownPositionMs = actualPosMs
+                        lastValidPlaybackPosMs = actualPosMs
+                    }
+                    if (actualPosMs > 0L) lastKnownGoodPositionMs = actualPosMs
+                    if (player?.playbackState == Player.STATE_READY) {
+                        isSeekInFlight = false
+                        seekController.markSeekSettled()
+                        if (seekController.hasQueuedSeek &&
+                            (player.isCurrentMediaItemSeekable || _state.value.durationMs > 0L)
+                        ) {
+                            seekController.flushQueuedSeekIfReady()
+                        }
+                    }
                 }
             }
         }
@@ -498,8 +562,34 @@ class Media3PlaybackEngine(context: Context) : PlaybackEngine {
             firstFrameRenderedForCurrentMedia = true
             renderedFrameOnCurrentSurface = true
             resumeDecoderBounceAttempts = 0
+            videoCodecResetAttemptedForStall = false
             resumeFrameWatchdogJob?.cancel()
             resumeFrameWatchdogJob = null
+            val wasAwaitingPostSeekFrame = awaitingPostSeekVideoFrame
+            val p = exoPlayer
+            awaitingPostSeekVideoFrame = false
+            val shouldResumeAfterSeekHold = holdingPlayWhenReadyForSeek
+            holdingPlayWhenReadyForSeek = false
+            if (shouldResumeAfterSeekHold && p != null && userWantsPlaying && isForegroundActive && !isKeyguardBlocked) {
+                if (!p.playWhenReady) {
+                    p.playWhenReady = true
+                }
+                p.play()
+            }
+            if (isSeekInFlight && wasAwaitingPostSeekFrame) {
+                val latencyMs = (SystemClock.elapsedRealtime() - lastSeekStartElapsedMs).coerceAtLeast(0L)
+                PlaybackDiagnosticLog.record(
+                    "SEEK",
+                    "Post-seek first video frame rendered in ${latencyMs}ms target=${lastSeekTargetMs}ms pos=${p?.currentPosition ?: -1L}ms"
+                )
+                isSeekInFlight = false
+                seekController.markSeekSettled()
+                if (p != null && seekController.hasQueuedSeek &&
+                    (p.isCurrentMediaItemSeekable || _state.value.durationMs > 0L)
+                ) {
+                    seekController.flushQueuedSeekIfReady()
+                }
+            }
             val deferredSpeed = pendingInitialSpeed
             if (deferredSpeed != null) {
                 pendingInitialSpeed = null
@@ -521,10 +611,18 @@ class Media3PlaybackEngine(context: Context) : PlaybackEngine {
                 "onRenderedFirstFrame decoder=${activeVideoDecoderName ?: "?"} openToFrame=${elapsed}ms"
             )
             _state.update { it.copy(hasVideoOut = true) }
+            exoPlayer?.let { p ->
+                val mapped = mapPlaybackStatus(p, p.playbackState)
+                if (_state.value.status != mapped) {
+                    _state.update { it.copy(status = mapped) }
+                    syncLoopsForState(mapped)
+                }
+            }
         }
 
         override fun onTracksChanged(tracks: Tracks) {
             refreshTracksFromMedia3(tracks)
+            exoPlayer?.let { maybeExecuteDeferredInitialSeek(it) }
         }
 
         override fun onCues(cueGroup: CueGroup) {
@@ -551,6 +649,17 @@ class Media3PlaybackEngine(context: Context) : PlaybackEngine {
             val errMsg = "Media3 error code=${error.errorCodeName} (${error.errorCode}) msg=${error.message} dec=${_state.value.decoderMode.label} cause=$causeChain"
             PlaybackDiagnosticLog.record("ERROR", errMsg)
             Log.e(DIAG_TAG, "ERROR $errMsg", error)
+
+            val preservedPos = lastKnownGoodPositionMs
+                .coerceAtLeast(lastKnownPositionMs)
+                .coerceAtLeast(lastValidPlaybackPosMs)
+                .coerceAtLeast(_state.value.positionMs)
+                .coerceAtLeast(0L)
+            lastKnownGoodPositionMs = preservedPos
+            lastKnownPositionMs = preservedPos
+            lastValidPlaybackPosMs = preservedPos
+            lastSeekTargetMs = -1L
+
             val isDecoderError = error.errorCode == PlaybackException.ERROR_CODE_DECODER_INIT_FAILED ||
                 error.errorCode == PlaybackException.ERROR_CODE_DECODING_FAILED ||
                 error.errorCode == PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED ||
@@ -579,6 +688,7 @@ class Media3PlaybackEngine(context: Context) : PlaybackEngine {
             _state.update {
                 it.copy(
                     status = PlaybackStatus.ERROR,
+                    positionMs = preservedPos,
                     userWantsPlaying = false,
                     isSeeking = false,
                     error = mappedError
@@ -869,6 +979,7 @@ class Media3PlaybackEngine(context: Context) : PlaybackEngine {
             autoSwFallbackAttemptedForCurrentMedia = false
             audioTrackDisabledByStallGuard = false
             stallRecoveryStage = 0
+            videoCodecResetAttemptedForStall = false
             if (forceFfmpegAudioForUri != uriStr) {
                 forceFfmpegAudioForUri = null
             }
@@ -887,14 +998,35 @@ class Media3PlaybackEngine(context: Context) : PlaybackEngine {
         pendingInitialAudioTrackId = initialAudioTrackId
         pendingInitialSubtitleTrackId = initialSubtitleTrackId
 
+        if (isNewMedia || caller == "OpenMedia" || caller.startsWith("User")) {
+            isForegroundActive = true
+            isKeyguardBlocked = false
+        }
+
         if (isPrivate) {
             clearPrivateSnapshots("OpenPrivate:$caller")
         }
 
-        val effectiveStartMs = startPositionMs.coerceAtLeast(0L)
+        val effectiveStartMs = if (!isNewMedia && startPositionMs <= 0L && lastKnownGoodPositionMs > 0L) {
+            lastKnownGoodPositionMs
+        } else {
+            startPositionMs.coerceAtLeast(0L)
+        }
         lastKnownPositionMs = effectiveStartMs
         lastValidPlaybackPosMs = effectiveStartMs
+        if (isNewMedia || effectiveStartMs > 0L) {
+            lastKnownGoodPositionMs = effectiveStartMs
+        }
         isSeekInFlight = false
+        awaitingPostSeekVideoFrame = false
+        holdingPlayWhenReadyForSeek = false
+        preSeekRenderedFrameCount = -1
+        pendingDeferredInitialSeekMs = if (!isNewMedia && effectiveStartMs > 0L) effectiveStartMs else -1L
+        if (isNewMedia) {
+            lastSurfaceResyncWallMs = 0L
+            lastSurfaceResyncPosMs = -1L
+            lastWatchdogSeekPosMs = -1L
+        }
         seekController.reset(initialPositionMs = effectiveStartMs)
         // Reset durationMs = 0L until Media3 inspects the active container so seeks never clamp against stale duration.
         val initAudioOnly = mimeType?.startsWith("audio/") == true
@@ -948,7 +1080,11 @@ class Media3PlaybackEngine(context: Context) : PlaybackEngine {
 
         try {
             val forceFfmpegAudio = (uriStr == forceFfmpegAudioForUri)
-            val player = ensurePlayerForDecoderMode(resolvedMode, forceFfmpegAudio, forceRebuildPlayer)
+            val player = ensurePlayerForDecoderMode(
+                mode = resolvedMode,
+                forceFfmpegAudio = forceFfmpegAudio,
+                forceRebuild = forceRebuildPlayer
+            )
             trackSelector?.let { selector ->
                 selector.setParameters(
                     selector.buildUponParameters()
@@ -1033,12 +1169,14 @@ class Media3PlaybackEngine(context: Context) : PlaybackEngine {
             runCatching {
                 existing.removeListener(playerListener)
                 existing.removeAnalyticsListener(analyticsListener)
-                existing.clearVideoSurface()
+                (attachedTextureViewRef?.get() ?: textureViewRef?.get())?.let {
+                    existing.clearVideoTextureView(it)
+                } ?: existing.clearVideoSurface()
                 existing.release()
             }
             exoPlayer = null
             attachedPlayerRef = null
-            attachedSurfaceViewRef = null
+            attachedTextureViewRef = null
             attachedSurfaceObj = null
         }
 
@@ -1075,16 +1213,49 @@ class Media3PlaybackEngine(context: Context) : PlaybackEngine {
                 .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_OFF)
         }
 
-        // DefaultExtractorsFactory uses MatroskaExtractor without FLAG_DISABLE_SEEK_FOR_CUES,
-        // enabling instant Cues keyframe seeking on 7+ GB 4K MKV files.
-        val extractorsFactory = DefaultExtractorsFactory()
+        val dataSourceFactory = LargeFileContentDataSourceFactory(appContext)
+        val baseExtractorsFactory = DefaultExtractorsFactory()
             .setConstantBitrateSeekingEnabled(true)
+            .setConstantBitrateSeekingAlwaysEnabled(true)
+            .setMatroskaExtractorFlags(0)
+        val extractorsFactory = object : ExtractorsFactory {
+            override fun createExtractors(): Array<Extractor> {
+                return wrapMkvExtractors(Uri.EMPTY, baseExtractorsFactory.createExtractors())
+            }
+
+            override fun createExtractors(
+                uri: Uri,
+                responseHeaders: Map<String, List<String>>
+            ): Array<Extractor> {
+                return wrapMkvExtractors(
+                    uri,
+                    baseExtractorsFactory.createExtractors(uri, responseHeaders)
+                )
+            }
+
+            private fun wrapMkvExtractors(uri: Uri, extractors: Array<Extractor>): Array<Extractor> {
+                return extractors.map { extractor ->
+                    if (extractor is MatroskaExtractor) {
+                        SeekableMkvExtractor(uri, dataSourceFactory, extractor)
+                    } else {
+                        extractor
+                    }
+                }.toTypedArray()
+            }
+        }
 
         // DefaultLoadControl requires minBufferMs >= max(bufferForPlaybackMs, bufferForPlaybackAfterRebufferMs)
         // and maxBufferMs >= minBufferMs.
         val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(2_500, 15_000, 500, 1_500)
+            .setBufferDurationsMs(
+                10_000, // minBufferMs: 10s cushion for 50-100 Mbps 4K HEVC bitrate spikes
+                45_000, // maxBufferMs: 45s max readahead
+                1_500,  // bufferForPlaybackMs: >=1.5s before READY after seek to avoid rebuffer loops
+                2_500   // bufferForPlaybackAfterRebufferMs: 2.5s recovery cushion
+            )
+            .setTargetBufferBytes(64 * 1024 * 1024)
             .setPrioritizeTimeOverSizeThresholds(true)
+            .setBackBuffer(5_000, true)
             .build()
 
         val audioAttrs = AudioAttributes.Builder()
@@ -1094,7 +1265,7 @@ class Media3PlaybackEngine(context: Context) : PlaybackEngine {
 
         val player = try {
             ExoPlayer.Builder(appContext, renderersFactory)
-                .setMediaSourceFactory(DefaultMediaSourceFactory(appContext, extractorsFactory))
+                .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory, extractorsFactory))
                 .setTrackSelector(selector)
                 .setLoadControl(loadControl)
                 .setAudioAttributes(audioAttrs, true)
@@ -1113,7 +1284,7 @@ class Media3PlaybackEngine(context: Context) : PlaybackEngine {
                     appContext,
                     DefaultRenderersFactory(appContext).setEnableDecoderFallback(true)
                 )
-                    .setMediaSourceFactory(DefaultMediaSourceFactory(appContext, extractorsFactory))
+                    .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory, extractorsFactory))
                     .setTrackSelector(selector)
                     .setLoadControl(loadControl)
                     .setAudioAttributes(audioAttrs, true)
@@ -1174,13 +1345,14 @@ class Media3PlaybackEngine(context: Context) : PlaybackEngine {
 
     private fun attachSurfaceIfAllowed(player: ExoPlayer?, forceReattach: Boolean = false) {
         val p = player ?: exoPlayer ?: return
-        val sv = surfaceViewRef?.get()
+        val sv = textureViewRef?.get()
         val audioOnly = _state.value.isAudioOnlyMode
         if (audioOnly) {
-            if (attachedPlayerRef?.get() === p || attachedSurfaceViewRef != null) {
-                p.clearVideoSurface()
+            if (attachedPlayerRef?.get() === p || attachedTextureViewRef != null) {
+                (attachedTextureViewRef?.get() ?: sv)?.let { p.clearVideoTextureView(it) }
+                    ?: p.clearVideoSurface()
                 attachedPlayerRef = null
-                attachedSurfaceViewRef = null
+                attachedTextureViewRef = null
                 attachedSurfaceObj = null
             }
             return
@@ -1192,10 +1364,10 @@ class Media3PlaybackEngine(context: Context) : PlaybackEngine {
             )
             return
         }
-        if (sv != null && surfaceValid && sv.holder.surface.isValid) {
-            val surface = sv.holder.surface
+        if (sv != null && surfaceValid && sv.isAvailable) {
+            val surface = sv.surfaceTexture ?: return
             val isSameBinding = attachedPlayerRef?.get() === p &&
-                attachedSurfaceViewRef?.get() === sv &&
+                attachedTextureViewRef?.get() === sv &&
                 attachedSurfaceObj === surface
             if (isSameBinding && !forceReattach) {
                 return
@@ -1204,49 +1376,55 @@ class Media3PlaybackEngine(context: Context) : PlaybackEngine {
                 renderedFrameOnCurrentSurface = false
                 surfaceGeneration++
             }
-            p.setVideoSurfaceView(sv)
+            p.setVideoTextureView(sv)
             attachedPlayerRef = WeakReference(p)
-            attachedSurfaceViewRef = WeakReference(sv)
+            attachedTextureViewRef = WeakReference(sv)
             attachedSurfaceObj = surface
             PlaybackDiagnosticLog.record(
                 "SURFACE",
-                "Attached ExoPlayer -> SurfaceView (${surfaceWidth}x${surfaceHeight}, force=$forceReattach, gen=$surfaceGeneration)"
+                "Attached ExoPlayer -> TextureView (${surfaceWidth}x${surfaceHeight}, force=$forceReattach, gen=$surfaceGeneration)"
             )
         }
     }
 
-    override fun registerSurfaceView(surfaceView: SurfaceView) {
+    override fun registerSurfaceView(textureView: TextureView) {
         mainHandler.post {
-            surfaceViewRef = WeakReference(surfaceView)
-            surfaceValid = surfaceView.holder.surface?.isValid == true
+            textureViewRef = WeakReference(textureView)
+            surfaceValid = textureView.isAvailable
+            if (textureView.isAttachedToWindow && textureView.windowVisibility == android.view.View.VISIBLE) {
+                isForegroundActive = true
+            }
             if (surfaceValid) {
-                surfaceWidth = surfaceView.width
-                surfaceHeight = surfaceView.height
+                surfaceWidth = textureView.width
+                surfaceHeight = textureView.height
                 attachSurfaceIfAllowed(exoPlayer, forceReattach = true)
             }
         }
     }
 
-    override fun unregisterSurfaceView(surfaceView: SurfaceView) {
+    override fun unregisterSurfaceView(textureView: TextureView) {
         mainHandler.post {
-            if (surfaceViewRef?.get() === surfaceView) {
+            if (textureViewRef?.get() === textureView) {
                 resumeFrameWatchdogJob?.cancel()
                 resumeFrameWatchdogJob = null
                 renderedFrameOnCurrentSurface = false
-                exoPlayer?.clearVideoSurfaceView(surfaceView)
-                surfaceViewRef = null
+                exoPlayer?.clearVideoTextureView(textureView)
+                textureViewRef = null
                 surfaceValid = false
                 attachedPlayerRef = null
-                attachedSurfaceViewRef = null
+                attachedTextureViewRef = null
                 attachedSurfaceObj = null
             }
         }
     }
 
-    override fun onSurfaceViewCreated(surfaceView: SurfaceView, width: Int, height: Int) {
+    override fun onSurfaceViewCreated(textureView: TextureView, width: Int, height: Int) {
         mainHandler.post {
-            surfaceViewRef = WeakReference(surfaceView)
-            surfaceValid = surfaceView.holder.surface?.isValid == true
+            textureViewRef = WeakReference(textureView)
+            surfaceValid = textureView.isAvailable
+            if (textureView.windowVisibility == android.view.View.VISIBLE) {
+                isForegroundActive = true
+            }
             surfaceWidth = width
             surfaceHeight = height
             renderedFrameOnCurrentSurface = false
@@ -1261,14 +1439,27 @@ class Media3PlaybackEngine(context: Context) : PlaybackEngine {
                 !isKeyguardBlocked &&
                 player.playbackState != Player.STATE_IDLE
             ) {
-                val curPos = player.currentPosition.takeIf { it != C.TIME_UNSET && it > 0L } ?: 0L
-                if (curPos > 0L) {
-                    player.setSeekParameters(SeekParameters.PREVIOUS_SYNC)
-                    player.seekTo(curPos)
-                    PlaybackDiagnosticLog.record(
-                        "SURFACE",
-                        "surfaceCreated mid-stream decoder keyframe resync seekTo=${curPos}ms"
-                    )
+                val nowWall = SystemClock.elapsedRealtime()
+                val inOrRecentPip = isInPipTransition || (nowWall - lastPipTransitionWallMs) < 4_000L
+                if (!inOrRecentPip &&
+                    !player.isPlaying &&
+                    !isSeekInFlight &&
+                    !_state.value.isSeeking &&
+                    !seekController.hasQueuedSeek
+                ) {
+                    val curPos = player.currentPosition.takeIf { it != C.TIME_UNSET && it > 0L } ?: 0L
+                    val cooldownOk = (nowWall - lastSurfaceResyncWallMs) >= 6_000L
+                    val posMovedEnough = lastSurfaceResyncPosMs < 0L || abs(curPos - lastSurfaceResyncPosMs) >= 5_000L
+                    if (curPos > 0L && cooldownOk && posMovedEnough) {
+                        lastSurfaceResyncWallMs = nowWall
+                        lastSurfaceResyncPosMs = curPos
+                        player.setSeekParameters(SeekParameters.PREVIOUS_SYNC)
+                        player.seekTo(curPos)
+                        PlaybackDiagnosticLog.record(
+                            "SURFACE",
+                            "surfaceCreated mid-stream decoder keyframe resync seekTo=${curPos}ms"
+                        )
+                    }
                 }
                 if (userWantsPlaying || player.isPlaying) {
                     scheduleResumeVideoFrameWatchdog(player, gen)
@@ -1277,18 +1468,18 @@ class Media3PlaybackEngine(context: Context) : PlaybackEngine {
         }
     }
 
-    override fun onSurfaceViewChanged(surfaceView: SurfaceView, width: Int, height: Int, source: String) {
+    override fun onSurfaceViewChanged(textureView: TextureView, width: Int, height: Int, source: String) {
         mainHandler.post {
-            surfaceViewRef = WeakReference(surfaceView)
-            surfaceValid = surfaceView.holder.surface?.isValid == true
+            textureViewRef = WeakReference(textureView)
+            surfaceValid = textureView.isAvailable
             surfaceWidth = width
             surfaceHeight = height
-            if (source == "surfaceHolder" && surfaceValid) {
-                val surfaceChangedObj = surfaceView.holder.surface !== attachedSurfaceObj
+            if (surfaceValid && (source == "surfaceTexture" || textureView.surfaceTexture !== attachedSurfaceObj)) {
+                val surfaceChangedObj = textureView.surfaceTexture !== attachedSurfaceObj
                 if (surfaceChangedObj || !renderedFrameOnCurrentSurface) {
-                    attachSurfaceIfAllowed(exoPlayer, forceReattach = true)
+                    attachSurfaceIfAllowed(exoPlayer, forceReattach = surfaceChangedObj)
                     val p = exoPlayer
-                    if (p != null && (userWantsPlaying || p.isPlaying) && !_state.value.isAudioOnlyMode) {
+                    if (p != null && (userWantsPlaying || p.isPlaying) && !_state.value.isAudioOnlyMode && !renderedFrameOnCurrentSurface) {
                         scheduleResumeVideoFrameWatchdog(p, surfaceGeneration)
                     }
                 }
@@ -1296,18 +1487,18 @@ class Media3PlaybackEngine(context: Context) : PlaybackEngine {
         }
     }
 
-    override fun onSurfaceViewDestroyed(surfaceView: SurfaceView) {
+    override fun onSurfaceViewDestroyed(textureView: TextureView) {
         mainHandler.post {
-            if (surfaceViewRef?.get() === surfaceView) {
+            if (textureViewRef?.get() === textureView) {
                 surfaceValid = false
                 renderedFrameOnCurrentSurface = false
                 resumeFrameWatchdogJob?.cancel()
                 resumeFrameWatchdogJob = null
-                exoPlayer?.clearVideoSurfaceView(surfaceView)
+                exoPlayer?.clearVideoTextureView(textureView)
                 attachedPlayerRef = null
-                attachedSurfaceViewRef = null
+                attachedTextureViewRef = null
                 attachedSurfaceObj = null
-                PlaybackDiagnosticLog.record("SURFACE", "surfaceDestroyed -> clearVideoSurfaceView")
+                PlaybackDiagnosticLog.record("SURFACE", "surfaceDestroyed -> clearVideoTextureView")
             }
         }
     }
@@ -1354,6 +1545,7 @@ class Media3PlaybackEngine(context: Context) : PlaybackEngine {
         if (updateUserIntent) {
             userWantsPlaying = false
         }
+        holdingPlayWhenReadyForSeek = false
         player.playWhenReady = false
         player.pause()
         val mapped = mapPlaybackStatus(player, player.playbackState)
@@ -1378,35 +1570,97 @@ class Media3PlaybackEngine(context: Context) : PlaybackEngine {
         }
     }
 
+    private fun cancelPendingSeekAndWatchdogTimers() {
+        resumeFrameWatchdogJob?.cancel()
+        resumeFrameWatchdogJob = null
+        frameRefreshSafetyJob?.cancel()
+        frameRefreshSafetyJob = null
+    }
+
     override fun seekTo(positionMs: Long, exact: Boolean) {
+        cancelPendingSeekAndWatchdogTimers()
         seekController.submitSeek(positionMs, exact = exact)
     }
 
     override fun scrubTo(positionMs: Long) {
+        cancelPendingSeekAndWatchdogTimers()
         seekController.submitLiveScrub(positionMs)
     }
 
     override fun accumulateDoubleTapSeek(stepDeltaMs: Long): Pair<Long, Long> {
+        cancelPendingSeekAndWatchdogTimers()
         return seekController.submitAccumulatedDoubleTap(stepDeltaMs)
     }
 
-    private fun executeSeekOnPlayer(targetMs: Long, fastSeek: Boolean) {
+    private fun executeSeekOnPlayer(
+        targetMs: Long,
+        fastSeek: Boolean,
+        preferPreviousSync: Boolean = false
+    ) {
+        cancelPendingSeekAndWatchdogTimers()
         val player = exoPlayer ?: return
-        val params = if (fastSeek) SeekParameters.CLOSEST_SYNC else SeekParameters.EXACT
+        val params = when {
+            !fastSeek -> SeekParameters.EXACT
+            preferPreviousSync -> SeekParameters.PREVIOUS_SYNC
+            else -> SeekParameters.CLOSEST_SYNC
+        }
         lastSeekStartElapsedMs = SystemClock.elapsedRealtime()
         lastSeekTargetMs = targetMs
+        lastKnownGoodPositionMs = targetMs.coerceAtLeast(0L)
         isSeekInFlight = true
-        player.setSeekParameters(params)
-        player.seekTo(targetMs)
+        val waitVideoFrame = !_state.value.isAudioOnlyMode
+        awaitingPostSeekVideoFrame = waitVideoFrame
+        preSeekRenderedFrameCount = player.videoDecoderCounters?.apply { ensureUpdated() }?.renderedOutputBufferCount ?: -1
+        if (waitVideoFrame && _state.value.status != PlaybackStatus.BUFFERING) {
+            _state.update { it.copy(status = PlaybackStatus.BUFFERING) }
+            syncLoopsForState(PlaybackStatus.BUFFERING)
+        }
+        val applySeek = {
+            if (!isReleased.get() && exoPlayer === player) {
+                if (waitVideoFrame && userWantsPlaying) {
+                    holdingPlayWhenReadyForSeek = true
+                    if (player.playWhenReady) {
+                        player.playWhenReady = false
+                    }
+                } else if (!waitVideoFrame) {
+                    holdingPlayWhenReadyForSeek = false
+                }
+                player.setSeekParameters(params)
+                player.seekTo(targetMs)
+            }
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            applySeek()
+        } else {
+            mainHandler.post(applySeek)
+        }
     }
 
     override suspend fun retryWithSoftwareDecoder() {
+        val activeUri = currentUri ?: return
+        val brokenPos = lastKnownGoodPositionMs
+            .coerceAtLeast(lastKnownPositionMs)
+            .coerceAtLeast(_state.value.positionMs)
+
+        // Preserve lastKnownGoodPositionMs (step back 5s if > 5s) instead of resetting to 0:00
+        if (brokenPos > 0L && _state.value.decoderMode != DecoderMode.SW) {
+            val safeResumePos = (brokenPos - 5_000L).coerceAtLeast(0L)
+            lastKnownGoodPositionMs = safeResumePos
+            lastKnownPositionMs = safeResumePos
+            seekController.reset(safeResumePos)
+            PlaybackDiagnosticLog.record("ERROR", "Retrying with SW decoder at safeResumePos=${safeResumePos}ms (broken=${brokenPos}ms) for $activeUri")
+            switchDecoderModeAndReopen(DecoderMode.SW, "RetrySoftwareAtGoodPos")
+            return
+        }
+
         switchDecoderModeAndReopen(DecoderMode.SW, "RetrySoftware")
     }
 
     override suspend fun switchDecoderModeAndReopen(mode: DecoderMode, caller: String) {
         val activeUri = currentUri ?: return
-        val pos = lastKnownPositionMs.coerceAtLeast(_state.value.positionMs)
+        val pos = lastKnownGoodPositionMs
+            .coerceAtLeast(lastKnownPositionMs)
+            .coerceAtLeast(_state.value.positionMs)
         PlaybackDiagnosticLog.record("DECODER", "Switching mode -> ${mode.label} caller=$caller at ${pos}ms")
         mediaOpMutex.withLock {
             withContext(Dispatchers.Main.immediate) {
@@ -1492,7 +1746,7 @@ class Media3PlaybackEngine(context: Context) : PlaybackEngine {
     }
 
     override fun setUseTextureView(useTextureView: Boolean) {
-        // Media3 uses SurfaceView exclusively for zero-copy 4K HDR/HEVC playback.
+        // Media3 uses TextureView exclusively for zero-copy 4K HDR/HEVC playback.
     }
 
     override fun setResumeAfterReturnEnabled(enabled: Boolean) {
@@ -1506,43 +1760,41 @@ class Media3PlaybackEngine(context: Context) : PlaybackEngine {
         }
         val activeUri = currentUri ?: return
         if (_state.value.isAudioOnlyMode || currentMimeType?.startsWith("audio/") == true) return
+        val st = _state.value
+        val isActivelyPlayingOrSeeking = userWantsPlaying ||
+            exoPlayer?.isPlaying == true ||
+            st.isSeeking ||
+            isSeekInFlight ||
+            seekController.hasQueuedSeek ||
+            st.status == PlaybackStatus.PLAYING ||
+            st.status == PlaybackStatus.BUFFERING ||
+            st.status == PlaybackStatus.OPENING
+        if (isActivelyPlayingOrSeeking) {
+            return
+        }
+        val isIdleOrStopped = st.status == PlaybackStatus.IDLE || st.status == PlaybackStatus.ENDED
+        if (!isIdleOrStopped) {
+            return
+        }
 
-        val sv = surfaceViewRef?.get()
-        val posNow = lastKnownPositionMs.coerceAtLeast(_state.value.positionMs)
-        if (sv != null && sv.width > 0 && sv.height > 0 && sv.holder.surface.isValid) {
+        val sv = textureViewRef?.get()
+        val posNow = lastKnownPositionMs.coerceAtLeast(st.positionMs)
+        if (!isForegroundActive && sv != null && sv.width > 0 && sv.height > 0 && sv.isAvailable) {
             val (capW, capH) = computeScaledCaptureSize(sv.width, sv.height)
-            val bmp = runCatching { Bitmap.createBitmap(capW, capH, Bitmap.Config.ARGB_8888) }.getOrNull()
+            val bmp = runCatching { sv.getBitmap(capW, capH) }.getOrNull()
             if (bmp != null) {
-                val requested = runCatching {
-                    PixelCopy.request(
-                        sv,
-                        bmp,
-                        { result ->
-                            if (isCurrentMediaPrivate) {
-                                bmp.recycle()
-                                return@request
-                            }
-                            if (result == PixelCopy.SUCCESS) {
-                                recordCapturedBitmap(
-                                    uri = activeUri,
-                                    posMs = posNow,
-                                    bitmap = bmp,
-                                    reason = "$reason:PixelCopy",
-                                    applyOverlay = !isForegroundActive || !userWantsPlaying
-                                )
-                            } else {
-                                bmp.recycle()
-                                if (allowThumbnailFallback) {
-                                    loadThumbnailFallbackAsync(activeUri, currentDirectFilePath, posNow, "$reason:Fallback")
-                                }
-                            }
-                        },
-                        mainHandler
-                    )
-                    true
-                }.getOrDefault(false)
-                if (requested) return
-                bmp.recycle()
+                if (isCurrentMediaPrivate) {
+                    bmp.recycle()
+                    return
+                }
+                recordCapturedBitmap(
+                    uri = activeUri,
+                    posMs = posNow,
+                    bitmap = bmp,
+                    reason = "$reason:TextureBitmap",
+                    applyOverlay = !isForegroundActive || !userWantsPlaying
+                )
+                return
             }
         }
 
@@ -1618,6 +1870,7 @@ class Media3PlaybackEngine(context: Context) : PlaybackEngine {
 
     override fun onPipTransition(enteringPip: Boolean) {
         isInPipTransition = enteringPip
+        lastPipTransitionWallMs = SystemClock.elapsedRealtime()
         if (enteringPip && isCurrentMediaPrivate) {
             clearPrivateSnapshots("PrivatePipTransition")
             pauseInternal("PrivatePip", updateUserIntent = true)
@@ -1655,7 +1908,12 @@ class Media3PlaybackEngine(context: Context) : PlaybackEngine {
             }
             mainHandler.post {
                 pauseInternal("LifecycleOnStop", updateUserIntent = false)
-                surfaceViewRef?.get()?.let { sv -> exoPlayer?.clearVideoSurfaceView(sv) }
+                (attachedTextureViewRef?.get() ?: textureViewRef?.get())?.let { sv ->
+                    exoPlayer?.clearVideoTextureView(sv)
+                }
+                attachedPlayerRef = null
+                attachedTextureViewRef = null
+                attachedSurfaceObj = null
             }
         }
     }
@@ -1685,10 +1943,12 @@ class Media3PlaybackEngine(context: Context) : PlaybackEngine {
                     userWantsPlaying = true
                     player.playWhenReady = true
                     player.play()
-                    val posNow = player.currentPosition.takeIf { it != C.TIME_UNSET && it > 0L } ?: 0L
-                    if (posNow > 0L && surfaceValid && !_state.value.isAudioOnlyMode) {
-                        player.setSeekParameters(SeekParameters.PREVIOUS_SYNC)
-                        player.seekTo(posNow)
+                    if (!isSeekInFlight && !_state.value.isSeeking && !seekController.hasQueuedSeek) {
+                        val posNow = player.currentPosition.takeIf { it != C.TIME_UNSET && it > 0L } ?: 0L
+                        if (posNow > 0L && surfaceValid && !_state.value.isAudioOnlyMode) {
+                            player.setSeekParameters(SeekParameters.PREVIOUS_SYNC)
+                            player.seekTo(posNow)
+                        }
                     }
                     if (!_state.value.isAudioOnlyMode) {
                         scheduleResumeVideoFrameWatchdog(player, surfaceGeneration)
@@ -1714,10 +1974,12 @@ class Media3PlaybackEngine(context: Context) : PlaybackEngine {
                 userWantsPlaying = true
                 player.playWhenReady = true
                 player.play()
-                val posNow = player.currentPosition.takeIf { it != C.TIME_UNSET && it > 0L } ?: 0L
-                if (posNow > 0L && surfaceValid && !_state.value.isAudioOnlyMode) {
-                    player.setSeekParameters(SeekParameters.PREVIOUS_SYNC)
-                    player.seekTo(posNow)
+                if (!isSeekInFlight && !_state.value.isSeeking && !seekController.hasQueuedSeek) {
+                    val posNow = player.currentPosition.takeIf { it != C.TIME_UNSET && it > 0L } ?: 0L
+                    if (posNow > 0L && surfaceValid && !_state.value.isAudioOnlyMode) {
+                        player.setSeekParameters(SeekParameters.PREVIOUS_SYNC)
+                        player.seekTo(posNow)
+                    }
                 }
                 if (!_state.value.isAudioOnlyMode) {
                     scheduleResumeVideoFrameWatchdog(player, surfaceGeneration)
@@ -2040,9 +2302,11 @@ class Media3PlaybackEngine(context: Context) : PlaybackEngine {
             )
             val player = exoPlayer
             if (enabled) {
-                player?.clearVideoSurface()
+                (attachedTextureViewRef?.get() ?: textureViewRef?.get())?.let {
+                    player?.clearVideoTextureView(it)
+                } ?: player?.clearVideoSurface()
                 attachedPlayerRef = null
-                attachedSurfaceViewRef = null
+                attachedTextureViewRef = null
                 attachedSurfaceObj = null
             } else {
                 attachSurfaceIfAllowed(player)
@@ -2054,11 +2318,11 @@ class Media3PlaybackEngine(context: Context) : PlaybackEngine {
         if (isCurrentMediaPrivate) {
             return Result.failure(IllegalStateException("Screenshots are disabled inside Private Vault."))
         }
-        val sv = surfaceViewRef?.get()
+        val sv = textureViewRef?.get()
             ?: return Result.failure(IllegalStateException("Video surface is not attached."))
         val finalBitmap = withContext(Dispatchers.Main.immediate) {
-            if (sv.width > 0 && sv.height > 0 && sv.holder.surface.isValid) {
-                captureSurfaceViewBitmap(sv)
+            if (sv.width > 0 && sv.height > 0 && sv.isAvailable) {
+                captureTextureViewBitmap(sv)
             } else {
                 null
             }
@@ -2117,33 +2381,16 @@ class Media3PlaybackEngine(context: Context) : PlaybackEngine {
         }
     }
 
-    private suspend fun captureSurfaceViewBitmap(surfaceView: SurfaceView): Bitmap? =
-        suspendCancellableCoroutine { cont ->
-            val bitmap = Bitmap.createBitmap(surfaceView.width, surfaceView.height, Bitmap.Config.ARGB_8888)
-            try {
-                PixelCopy.request(
-                    surfaceView,
-                    bitmap,
-                    { copyResult ->
-                        if (!cont.isActive) {
-                            bitmap.recycle()
-                            return@request
-                        }
-                        if (copyResult == PixelCopy.SUCCESS) {
-                            cont.resume(bitmap)
-                        } else {
-                            bitmap.recycle()
-                            cont.resume(null)
-                        }
-                    },
-                    mainHandler
-                )
-            } catch (_: Throwable) {
-                bitmap.recycle()
-                if (cont.isActive) cont.resume(null)
+    private fun captureTextureViewBitmap(textureView: TextureView): Bitmap? =
+        runCatching {
+            val w = textureView.width
+            val h = textureView.height
+            if (w > 0 && h > 0 && textureView.isAvailable) {
+                textureView.getBitmap(w, h)
+            } else {
+                null
             }
-            cont.invokeOnCancellation { runCatching { bitmap.recycle() } }
-        }
+        }.getOrNull()
 
     override suspend fun stop(caller: String) {
         withContext(Dispatchers.Main.immediate) {
@@ -2153,6 +2400,9 @@ class Media3PlaybackEngine(context: Context) : PlaybackEngine {
             frameRefreshSafetyJob = null
             seekController.reset(0L)
             isSeekInFlight = false
+            awaitingPostSeekVideoFrame = false
+            holdingPlayWhenReadyForSeek = false
+            preSeekRenderedFrameCount = -1
             userWantsPlaying = false
             currentUri = null
             currentMimeType = null
@@ -2162,6 +2412,7 @@ class Media3PlaybackEngine(context: Context) : PlaybackEngine {
             forceFfmpegAudioForUri = null
             audioTrackDisabledByStallGuard = false
             stallRecoveryStage = 0
+            videoCodecResetAttemptedForStall = false
             firstFrameRenderedForCurrentMedia = false
             hasTracksForCurrentMedia = false
             hasVideoDecoderForCurrentMedia = false
@@ -2169,10 +2420,12 @@ class Media3PlaybackEngine(context: Context) : PlaybackEngine {
             exoPlayer?.apply {
                 stop()
                 clearMediaItems()
-                clearVideoSurface()
+                (attachedTextureViewRef?.get() ?: textureViewRef?.get())?.let {
+                    clearVideoTextureView(it)
+                } ?: clearVideoSurface()
             }
             attachedPlayerRef = null
-            attachedSurfaceViewRef = null
+            attachedTextureViewRef = null
             attachedSurfaceObj = null
             _state.update {
                 PlaybackEngineState(
@@ -2195,14 +2448,16 @@ class Media3PlaybackEngine(context: Context) : PlaybackEngine {
             exoPlayer?.apply {
                 removeListener(playerListener)
                 removeAnalyticsListener(analyticsListener)
-                clearVideoSurface()
+                (attachedTextureViewRef?.get() ?: textureViewRef?.get())?.let {
+                    clearVideoTextureView(it)
+                } ?: clearVideoSurface()
                 release()
             }
             exoPlayer = null
             _activePlayer.value = null
             trackSelector = null
             attachedPlayerRef = null
-            attachedSurfaceViewRef = null
+            attachedTextureViewRef = null
             attachedSurfaceObj = null
         }
         engineScope.cancel()
@@ -2336,6 +2591,21 @@ class Media3PlaybackEngine(context: Context) : PlaybackEngine {
         return profile to bitDepth
     }
 
+    private fun maybeExecuteDeferredInitialSeek(player: ExoPlayer) {
+        val targetMs = pendingDeferredInitialSeekMs
+        if (targetMs > 0L && player.isCurrentMediaItemSeekable) {
+            pendingDeferredInitialSeekMs = -1L
+            val curPos = player.currentPosition.takeIf { it != C.TIME_UNSET && it >= 0L } ?: 0L
+            if (abs(curPos - targetMs) > 3_000L) {
+                PlaybackDiagnosticLog.record(
+                    "SEEK",
+                    "Deferred initial seek target=${targetMs}ms cur=${curPos}ms"
+                )
+                player.seekTo(targetMs)
+            }
+        }
+    }
+
     private fun updateDurationFromPlayer(player: ExoPlayer) {
         val rawDur = player.duration
         val resolved = if (rawDur != C.TIME_UNSET && rawDur > 0L) {
@@ -2352,7 +2622,11 @@ class Media3PlaybackEngine(context: Context) : PlaybackEngine {
         return when (playbackState) {
             Player.STATE_IDLE -> if (_state.value.error != null) PlaybackStatus.ERROR else PlaybackStatus.IDLE
             Player.STATE_BUFFERING -> if (currentUri != null) PlaybackStatus.BUFFERING else PlaybackStatus.IDLE
-            Player.STATE_READY -> if (player.isPlaying || player.playWhenReady) PlaybackStatus.PLAYING else PlaybackStatus.PAUSED
+            Player.STATE_READY -> when {
+                awaitingPostSeekVideoFrame && !_state.value.isAudioOnlyMode -> PlaybackStatus.BUFFERING
+                player.isPlaying || player.playWhenReady -> PlaybackStatus.PLAYING
+                else -> PlaybackStatus.PAUSED
+            }
             Player.STATE_ENDED -> PlaybackStatus.ENDED
             else -> _state.value.status
         }
@@ -2396,10 +2670,55 @@ class Media3PlaybackEngine(context: Context) : PlaybackEngine {
             while (true) {
                 val player = exoPlayer
                 if (player != null) {
+                    if (awaitingPostSeekVideoFrame &&
+                        !_state.value.isAudioOnlyMode &&
+                        player.playbackState == Player.STATE_READY
+                    ) {
+                        val curRendered = player.videoDecoderCounters
+                            ?.apply { ensureUpdated() }
+                            ?.renderedOutputBufferCount ?: -1
+                        val frameRendered = preSeekRenderedFrameCount >= 0 && curRendered > preSeekRenderedFrameCount
+                        if (frameRendered) {
+                            awaitingPostSeekVideoFrame = false
+                            val shouldResumeAfterSeekHold = holdingPlayWhenReadyForSeek
+                            holdingPlayWhenReadyForSeek = false
+                            if (shouldResumeAfterSeekHold && userWantsPlaying && isForegroundActive && !isKeyguardBlocked) {
+                                if (!player.playWhenReady) {
+                                    player.playWhenReady = true
+                                }
+                                player.play()
+                            }
+                            if (isSeekInFlight) {
+                                isSeekInFlight = false
+                                seekController.markSeekSettled()
+                                if (seekController.hasQueuedSeek &&
+                                    (player.isCurrentMediaItemSeekable || _state.value.durationMs > 0L)
+                                ) {
+                                    seekController.flushQueuedSeekIfReady()
+                                }
+                            }
+                            val mapped = mapPlaybackStatus(player, player.playbackState)
+                            if (_state.value.status != mapped) {
+                                _state.update { it.copy(status = mapped) }
+                                syncLoopsForState(mapped)
+                            }
+                        }
+                    }
+
+                    val freezeClock = (awaitingPostSeekVideoFrame && !_state.value.isAudioOnlyMode) ||
+                        _state.value.status == PlaybackStatus.BUFFERING
                     val rawPos = player.currentPosition.takeIf { it != C.TIME_UNSET && it >= 0L } ?: lastKnownPositionMs
-                    val pos = seekController.currentTrackingPositionMs(rawPos)
+                    val pos = if (freezeClock) {
+                        lastSeekTargetMs.takeIf { isSeekInFlight && it >= 0L }
+                            ?: _state.value.positionMs
+                    } else {
+                        seekController.currentTrackingPositionMs(rawPos)
+                    }
                     lastKnownPositionMs = pos
-                    if (!seekController.hasQueuedSeek && !seekController.isInPostSeekIgnoreWindow()) {
+                    if (pos > 0L) {
+                        lastKnownGoodPositionMs = pos
+                    }
+                    if (!freezeClock && !seekController.hasQueuedSeek && !seekController.isInPostSeekIgnoreWindow()) {
                         lastValidPlaybackPosMs = pos
                     }
                     val bufferedPct = player.bufferedPercentage.toFloat().coerceIn(0f, 100f)
@@ -2508,14 +2827,40 @@ class Media3PlaybackEngine(context: Context) : PlaybackEngine {
             var lastDiagLogMs = 0L
             var lastStallSig = ""
             var stallSinceMs = 0L
+            var videoKeyframeFlushAttempted = false
 
             while (true) {
                 delay(250L)
                 if (mediaOpenSeq != expectedSeq) break
                 val snap = captureBufferingSnapshot() ?: break
-                if (snap.playbackState != Player.STATE_BUFFERING) break
-
                 val stateSnapshot = _state.value
+                val holdingPostSeekFrame = awaitingPostSeekVideoFrame && userWantsPlaying && !stateSnapshot.isAudioOnlyMode
+                if (snap.playbackState != Player.STATE_BUFFERING && !holdingPostSeekFrame) break
+
+                if (holdingPostSeekFrame &&
+                    snap.playbackState == Player.STATE_READY &&
+                    snap.videoReady &&
+                    lastSeekStartElapsedMs > 0L &&
+                    SystemClock.elapsedRealtime() - lastSeekStartElapsedMs >= 1_200L
+                ) {
+                    withContext(Dispatchers.Main.immediate) {
+                        awaitingPostSeekVideoFrame = false
+                        val shouldResume = holdingPlayWhenReadyForSeek
+                        holdingPlayWhenReadyForSeek = false
+                        if (shouldResume && userWantsPlaying && isForegroundActive && !isKeyguardBlocked) {
+                            exoPlayer?.let { p ->
+                                if (!p.playWhenReady) p.playWhenReady = true
+                                p.play()
+                            }
+                        }
+                        if (isSeekInFlight) {
+                            isSeekInFlight = false
+                            seekController.markSeekSettled()
+                        }
+                    }
+                    break
+                }
+
                 val videoReadyOrFirstFrame = firstFrameRenderedForCurrentMedia ||
                     (snap.hasEnabledVideo && snap.videoReady) ||
                     (stateSnapshot.isAudioOnlyMode && hasTracksForCurrentMedia)
@@ -2543,7 +2888,9 @@ class Media3PlaybackEngine(context: Context) : PlaybackEngine {
                     Log.w(DIAG_TAG, "BUFFER_DIAG $msg")
                 }
 
-                if (!userWantsPlaying || !isForegroundActive || isKeyguardBlocked || stateSnapshot.isSeeking) {
+                val seekingRecently = stateSnapshot.isSeeking &&
+                    seekController.millisSinceLastSeekExecute() < 2_500L
+                if (!userWantsPlaying || !isForegroundActive || isKeyguardBlocked || seekingRecently) {
                     stallSinceMs = 0L
                     lastStallSig = ""
                     continue
@@ -2573,7 +2920,10 @@ class Media3PlaybackEngine(context: Context) : PlaybackEngine {
                     stallSinceMs = now
                     val activeUri = currentUri ?: break
                     val activeUriStr = activeUri.toString()
-                    val resumePos = lastKnownPositionMs.coerceAtLeast(snap.currentPositionMs).coerceAtLeast(0L)
+                    val resumePos = lastKnownGoodPositionMs
+                        .coerceAtLeast(lastKnownPositionMs)
+                        .coerceAtLeast(snap.currentPositionMs)
+                        .coerceAtLeast(0L)
 
                     when {
                         unreadyAudio && !unreadyVideo &&
@@ -2594,6 +2944,53 @@ class Media3PlaybackEngine(context: Context) : PlaybackEngine {
                                 caller = "StallGuardForceFfmpegAudio"
                             )
                             break
+                        }
+
+                        unreadyVideo && !videoKeyframeFlushAttempted &&
+                            !videoCodecResetAttemptedForStall &&
+                            stateSnapshot.decoderMode != DecoderMode.SW -> {
+                            videoKeyframeFlushAttempted = true
+                            stallSinceMs = now
+                            val retryPosMs = (resumePos - 10_000L).coerceAtLeast(0L)
+                            PlaybackDiagnosticLog.record(
+                                "WATCHDOG",
+                                "Dynamic stall guard: unready video in BUFFERING (vQ=${snap.vQueued}, vOut=${snap.vRendered}) -> stepping back to ${retryPosMs}ms via PREVIOUS_SYNC"
+                            )
+                            withContext(Dispatchers.Main.immediate) {
+                                exoPlayer?.let { p ->
+                                    isSeekInFlight = false
+                                    seekController.markSeekSettled()
+                                    lastKnownPositionMs = retryPosMs
+                                    attachSurfaceIfAllowed(p)
+                                    p.setSeekParameters(SeekParameters.PREVIOUS_SYNC)
+                                    p.seekTo(retryPosMs)
+                                }
+                            }
+                        }
+
+                        unreadyVideo && videoKeyframeFlushAttempted &&
+                            !videoCodecResetAttemptedForStall &&
+                            stateSnapshot.decoderMode != DecoderMode.SW -> {
+                            videoCodecResetAttemptedForStall = true
+                            stallSinceMs = now
+                            val retryPosMs = (resumePos - 10_000L).coerceAtLeast(0L)
+                            PlaybackDiagnosticLog.record(
+                                "WATCHDOG",
+                                "Dynamic stall guard: video still unready after retry (vQ=${snap.vQueued}, vOut=${snap.vRendered}) -> resetting video codec and seeking to ${retryPosMs}ms"
+                            )
+                            withContext(Dispatchers.Main.immediate) {
+                                exoPlayer?.let { p ->
+                                    isSeekInFlight = false
+                                    seekController.markSeekSettled()
+                                    lastKnownPositionMs = retryPosMs
+                                    p.stop()
+                                    attachSurfaceIfAllowed(p, forceReattach = true)
+                                    p.setSeekParameters(SeekParameters.PREVIOUS_SYNC)
+                                    p.seekTo(retryPosMs)
+                                    p.prepare()
+                                    p.playWhenReady = userWantsPlaying
+                                }
+                            }
                         }
 
                         stateSnapshot.decoderMode != DecoderMode.SW &&
@@ -2653,14 +3050,16 @@ class Media3PlaybackEngine(context: Context) : PlaybackEngine {
             var lastPos = -1L
             var lastRendered = -1
             var stalledSinceMs = 0L
+            var keyframeFlushAttemptedForStall = false
             while (true) {
                 delay(500L)
                 val player = exoPlayer ?: break
                 val st = _state.value
                 if (!userWantsPlaying || !isForegroundActive || isKeyguardBlocked ||
-                    st.isAudioOnlyMode || st.isSeeking || st.status != PlaybackStatus.PLAYING
+                    st.isAudioOnlyMode || st.isSeeking || isSeekInFlight || st.status != PlaybackStatus.PLAYING
                 ) {
                     stalledSinceMs = 0L
+                    keyframeFlushAttemptedForStall = false
                     continue
                 }
                 val counters = player.videoDecoderCounters
@@ -2668,16 +3067,36 @@ class Media3PlaybackEngine(context: Context) : PlaybackEngine {
                 val rendered = counters?.renderedOutputBufferCount ?: 0
                 val pos = player.currentPosition
 
-                if (pos == lastPos && rendered == lastRendered) {
+                // Detect frozen video even if audio keeps playing (pos advances while rendered stays stuck).
+                if (rendered == lastRendered && (pos == lastPos || lastRendered >= 0)) {
                     val now = SystemClock.elapsedRealtime()
+                    val postSeekGraceElapsed = lastSeekStartElapsedMs == 0L || (now - lastSeekStartElapsedMs) >= 4_500L
+                    val movedFromLastWatchdogSeek = lastWatchdogSeekPosMs < 0L || abs(pos - lastWatchdogSeekPosMs) >= 5_000L
                     if (stalledSinceMs == 0L) {
                         stalledSinceMs = now
-                    } else if (now - stalledSinceMs >= 3_500L) {
+                    } else if (rendered <= lastRendered &&
+                        postSeekGraceElapsed &&
+                        movedFromLastWatchdogSeek &&
+                        !keyframeFlushAttemptedForStall &&
+                        now - stalledSinceMs >= 4_500L
+                    ) {
+                        keyframeFlushAttemptedForStall = true
+                        stalledSinceMs = now
+                        lastWatchdogSeekPosMs = pos.coerceAtLeast(0L)
                         PlaybackDiagnosticLog.record(
                             "WATCHDOG",
-                            "Video render stalled >=3500ms (pos=${pos}ms rendered=$rendered dec=${activeVideoDecoderName ?: "?"})"
+                            "Video render frozen >=4500ms (pos=${pos}ms rendered=$rendered dec=${activeVideoDecoderName ?: "?"}) -> flushing codec via PREVIOUS_SYNC"
+                        )
+                        attachSurfaceIfAllowed(player)
+                        player.setSeekParameters(SeekParameters.PREVIOUS_SYNC)
+                        player.seekTo(pos.coerceAtLeast(0L))
+                    } else if (keyframeFlushAttemptedForStall && now - stalledSinceMs >= 2_500L) {
+                        PlaybackDiagnosticLog.record(
+                            "WATCHDOG",
+                            "Video render still stalled after keyframe flush (pos=${pos}ms rendered=$rendered dec=${activeVideoDecoderName ?: "?"})"
                         )
                         stalledSinceMs = 0L
+                        keyframeFlushAttemptedForStall = false
                         if (st.decoderMode == DecoderMode.HW && !autoSwFallbackAttemptedForCurrentMedia) {
                             autoSwFallbackAttemptedForCurrentMedia = true
                             _notices.tryEmit("Video stalled in HW decoder, falling back to SW...")
@@ -2693,6 +3112,7 @@ class Media3PlaybackEngine(context: Context) : PlaybackEngine {
                     lastPos = pos
                     lastRendered = rendered
                     stalledSinceMs = 0L
+                    keyframeFlushAttemptedForStall = false
                 }
             }
         }
@@ -2708,7 +3128,7 @@ class Media3PlaybackEngine(context: Context) : PlaybackEngine {
             labelPart != null && langPart != null && !labelPart.contains(langPart, ignoreCase = true) ->
                 "$labelPart ($langPart)"
             labelPart != null -> labelPart
-            langPart != null && codecPart != null -> "$langPart • $codecPart"
+            langPart != null && codecPart != null -> "$langPart â€¢ $codecPart"
             langPart != null -> langPart
             codecPart != null -> "$fallback ($codecPart)"
             else -> fallback
@@ -3243,5 +3663,716 @@ private class AudioDelayAudioProcessor : BaseAudioProcessor() {
 
     companion object {
         private const val MAX_RING_BYTES = 192_000 * 2 * 2 * 10 // ~7.6 MB ceiling for 10s
+    }
+}
+
+/**
+ * 64-bit seekable DataSource for `content://` URIs backed by [ParcelFileDescriptor],
+ * `Os.fstat`, and `Os.pread` so >4GB MKV files can seek to trailing `SeekHead` / `Cues`
+ * without 32-bit offset overflow or `FileInputStream.skip` failures.
+ * Falls back cleanly to [DefaultDataSource] for non-seekable or non-content URIs.
+ */
+@androidx.annotation.OptIn(UnstableApi::class)
+private class LargeFileContentDataSourceFactory(
+    context: Context
+) : DataSource.Factory {
+    private val appContext = context.applicationContext
+    private val defaultFactory = DefaultDataSource.Factory(appContext)
+
+    override fun createDataSource(): DataSource {
+        return LargeFileContentDataSource(appContext, defaultFactory.createDataSource())
+    }
+}
+
+@androidx.annotation.OptIn(UnstableApi::class)
+private class LargeFileContentDataSource(
+    private val context: Context,
+    private val fallbackDataSource: DataSource
+) : BaseDataSource(/* isNetwork = */ false) {
+
+    private var pfd: ParcelFileDescriptor? = null
+    private var currentUri: Uri? = null
+    private var currentPosition: Long = 0L
+    private var bytesRemaining: Long = 0L
+    private var openedDirectFd: Boolean = false
+    private var usingFallback: Boolean = false
+
+    override fun open(dataSpec: DataSpec): Long {
+        val uri = dataSpec.uri
+        currentUri = uri
+
+        if (uri.scheme == ContentResolver.SCHEME_CONTENT) {
+            val openedPfd = runCatching {
+                context.contentResolver.openFileDescriptor(uri, "r")
+            }.getOrNull()
+
+            if (openedPfd != null) {
+                val stat = runCatching { Os.fstat(openedPfd.fileDescriptor) }.getOrNull()
+                val seekCheck = runCatching {
+                    Os.lseek(openedPfd.fileDescriptor, 0L, OsConstants.SEEK_CUR)
+                }.isSuccess
+
+                if (stat != null && OsConstants.S_ISREG(stat.st_mode) && seekCheck && stat.st_size >= 0L) {
+                    val fileSize = stat.st_size
+                    if (dataSpec.position > fileSize) {
+                        runCatching { openedPfd.close() }
+                        throw DataSourceException(PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE)
+                    }
+                    transferInitializing(dataSpec)
+                    pfd = openedPfd
+                    openedDirectFd = true
+                    usingFallback = false
+                    currentPosition = dataSpec.position
+                    val available = fileSize - dataSpec.position
+                    bytesRemaining = if (dataSpec.length != C.LENGTH_UNSET.toLong()) {
+                        minOf(dataSpec.length, available)
+                    } else {
+                        available
+                    }
+                    transferStarted(dataSpec)
+                    return bytesRemaining
+                } else {
+                    runCatching { openedPfd.close() }
+                }
+            }
+        }
+
+        usingFallback = true
+        openedDirectFd = false
+        return fallbackDataSource.open(dataSpec)
+    }
+
+    override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+        if (usingFallback) {
+            return fallbackDataSource.read(buffer, offset, length)
+        }
+        if (length == 0) return 0
+        if (bytesRemaining == 0L) return C.RESULT_END_OF_INPUT
+        val fd = pfd?.fileDescriptor ?: return C.RESULT_END_OF_INPUT
+        val toRead = minOf(length.toLong(), bytesRemaining).toInt()
+
+        var bytesRead = 0
+        while (true) {
+            try {
+                bytesRead = Os.pread(fd, buffer, offset, toRead, currentPosition)
+                break
+            } catch (e: ErrnoException) {
+                if (e.errno == OsConstants.EINTR && !Thread.currentThread().isInterrupted) {
+                    continue
+                }
+                throw IOException("Os.pread failed at offset=$currentPosition", e)
+            }
+        }
+
+        if (bytesRead <= 0) {
+            return C.RESULT_END_OF_INPUT
+        }
+        currentPosition += bytesRead
+        bytesRemaining -= bytesRead
+        bytesTransferred(bytesRead)
+        return bytesRead
+    }
+
+    override fun getUri(): Uri? {
+        return if (usingFallback) fallbackDataSource.uri else currentUri
+    }
+
+    override fun getResponseHeaders(): Map<String, List<String>> {
+        return if (usingFallback) fallbackDataSource.responseHeaders else emptyMap()
+    }
+
+    override fun close() {
+        currentUri = null
+        if (usingFallback) {
+            usingFallback = false
+            fallbackDataSource.close()
+            return
+        }
+        try {
+            pfd?.close()
+        } catch (e: IOException) {
+            throw IOException("Failed to close ParcelFileDescriptor", e)
+        } finally {
+            pfd = null
+            if (openedDirectFd) {
+                openedDirectFd = false
+                transferEnded()
+            }
+        }
+    }
+}
+
+/**
+ * Wraps [MatroskaExtractor] to provide MX-Player-grade seeking on unindexed / corrupt-SeekHead MKVs:
+ * - Zero interference when [MatroskaExtractor] already emits a seekable [SeekMap].
+ * - Otherwise wraps unseekable finite-duration [SeekMap]s in [ClusterBinarySearchSeekMap] using
+ *   EBML Cluster (`0x1F43B675`) + Timecode (`0xE7`) binary search over [LargeFileContentDataSource].
+ * - Recovers cleanly from post-seek mid-cluster [ParserException] / [IllegalStateException] by
+ *   scanning forward to the next valid Cluster header and returning [Extractor.RESULT_SEEK].
+ */
+@androidx.annotation.OptIn(UnstableApi::class)
+private class SeekableMkvExtractor(
+    private val uri: Uri,
+    private val dataSourceFactory: DataSource.Factory,
+    private val delegate: MatroskaExtractor
+) : Extractor {
+
+    private var observedInputLength: Long = C.LENGTH_UNSET.toLong()
+    private var activeBinarySeekMap: ClusterBinarySearchSeekMap? = null
+    private var postSeekRecoveryBudget: Int = 0
+    private var lastRecoveryOffset: Long = -1L
+
+    override fun sniff(input: ExtractorInput): Boolean {
+        if (input.length > 0L) {
+            observedInputLength = input.length
+        }
+        return delegate.sniff(input)
+    }
+
+    override fun init(output: ExtractorOutput) {
+        val wrappedOutput = object : ExtractorOutput {
+            override fun track(id: Int, type: Int): TrackOutput = output.track(id, type)
+
+            override fun endTracks() = output.endTracks()
+
+            override fun seekMap(seekMap: SeekMap) {
+                if (seekMap.isSeekable) {
+                    activeBinarySeekMap = null
+                    output.seekMap(seekMap)
+                    return
+                }
+
+                val durationUs = seekMap.durationUs
+                if (durationUs <= 0L || durationUs == C.TIME_UNSET || uri == Uri.EMPTY) {
+                    output.seekMap(seekMap)
+                    return
+                }
+
+                val resolvedLength = observedInputLength.takeIf { it > 0L }
+                    ?: ClusterBinarySearchSeekMap.queryLength(dataSourceFactory, uri)
+
+                if (resolvedLength <= 0L) {
+                    output.seekMap(seekMap)
+                    return
+                }
+
+                val clusterSeekMap = ClusterBinarySearchSeekMap(
+                    uri = uri,
+                    dataSourceFactory = dataSourceFactory,
+                    durationUs = durationUs,
+                    fileLength = resolvedLength
+                )
+                activeBinarySeekMap = clusterSeekMap
+                PlaybackDiagnosticLog.record(
+                    "MKV",
+                    "Wrapped unseekable MKV (dur=${durationUs / 1000L}ms, size=$resolvedLength) with ClusterBinarySearchSeekMap"
+                )
+                output.seekMap(clusterSeekMap)
+            }
+        }
+        delegate.init(wrappedOutput)
+    }
+
+    override fun read(input: ExtractorInput, seekPosition: PositionHolder): Int {
+        if (observedInputLength <= 0L && input.length > 0L) {
+            observedInputLength = input.length
+        }
+        return try {
+            val result = delegate.read(input, seekPosition)
+            if (result == Extractor.RESULT_CONTINUE && postSeekRecoveryBudget > 0) {
+                // Successful frame/block read after seek; keep budget until next seek or clear after steady progress
+                postSeekRecoveryBudget = (postSeekRecoveryBudget - 1).coerceAtLeast(0)
+            }
+            result
+        } catch (err: Exception) {
+            if (err !is ParserException && err !is IllegalStateException) {
+                throw err
+            }
+            if (postSeekRecoveryBudget <= 0 || uri == Uri.EMPTY) {
+                throw err
+            }
+            postSeekRecoveryBudget--
+            val scanStart = maxOf(input.position + 1L, lastRecoveryOffset + 1L)
+            val seekMap = activeBinarySeekMap ?: ClusterBinarySearchSeekMap(
+                uri = uri,
+                dataSourceFactory = dataSourceFactory,
+                durationUs = C.TIME_UNSET,
+                fileLength = observedInputLength.takeIf { it > 0L }
+                    ?: ClusterBinarySearchSeekMap.queryLength(dataSourceFactory, uri)
+            )
+            val nextCluster = seekMap.findNextValidCluster(scanStart, MAX_RECOVERY_SCAN_BYTES)
+            if (nextCluster != null && nextCluster.offset > lastRecoveryOffset) {
+                lastRecoveryOffset = nextCluster.offset
+                PlaybackDiagnosticLog.record(
+                    "MKV",
+                    "Post-seek read recovery (${err::class.java.simpleName}) at pos=${input.position} -> resyncing to Cluster offset=${nextCluster.offset} t=${nextCluster.timeUs / 1000L}ms"
+                )
+                delegate.seek(nextCluster.offset, nextCluster.timeUs)
+                seekPosition.position = nextCluster.offset
+                Extractor.RESULT_SEEK
+            } else {
+                PlaybackDiagnosticLog.record(
+                    "MKV",
+                    "Post-seek read recovery exhausted near pos=${input.position}; ending stream cleanly"
+                )
+                Extractor.RESULT_END_OF_INPUT
+            }
+        }
+    }
+
+    override fun seek(position: Long, timeUs: Long) {
+        postSeekRecoveryBudget = MAX_POST_SEEK_RECOVERIES
+        lastRecoveryOffset = -1L
+        delegate.seek(position, timeUs)
+    }
+
+    override fun release() {
+        activeBinarySeekMap = null
+        delegate.release()
+    }
+
+    private companion object {
+        const val MAX_POST_SEEK_RECOVERIES = 5
+        const val MAX_RECOVERY_SCAN_BYTES = 16L * 1024L * 1024L
+    }
+}
+
+@androidx.annotation.OptIn(UnstableApi::class)
+private class ClusterBinarySearchSeekMap(
+    private val uri: Uri,
+    private val dataSourceFactory: DataSource.Factory,
+    private val durationUs: Long,
+    private val fileLength: Long
+) : SeekMap {
+
+    data class ClusterAnchor(val timeUs: Long, val offset: Long)
+
+    private val lock = Any()
+    private val clusterCache = TreeMap<Long, Long>()
+    @Volatile
+    private var headerParsed = false
+    private var timecodeScaleNs: Long = DEFAULT_TIMECODE_SCALE_NS
+    private var dataStart: Long = 0L
+
+    override fun isSeekable(): Boolean = fileLength > 0L && durationUs > 0L
+
+    override fun getDurationUs(): Long = durationUs
+
+    override fun getSeekPoints(timeUs: Long): SeekMap.SeekPoints {
+        if (durationUs <= 0L || fileLength <= 0L) {
+            return SeekMap.SeekPoints(SeekPoint.START)
+        }
+        ensureHeaderParsed()
+        val targetUs = timeUs.coerceIn(0L, durationUs)
+
+        synchronized(lock) {
+            val cachedFloor = clusterCache.floorEntry(targetUs)
+            if (cachedFloor != null && targetUs - cachedFloor.key <= EXACT_CACHE_HIT_US) {
+                return SeekMap.SeekPoints(SeekPoint(cachedFloor.key, cachedFloor.value))
+            }
+        }
+
+        var lowByte: Long
+        var highByte: Long
+        var bestTimeUs = 0L
+        var bestOffset = dataStart
+
+        synchronized(lock) {
+            val floor = clusterCache.floorEntry(targetUs)
+            val ceiling = clusterCache.ceilingEntry(targetUs)
+            lowByte = floor?.value ?: dataStart
+            highByte = ceiling?.value ?: fileLength
+            if (floor != null) {
+                bestTimeUs = floor.key
+                bestOffset = floor.value
+            }
+        }
+
+        // Fast 6-step binary search over [lowByte, highByte]
+        for (step in 0 until BINARY_SEARCH_STEPS) {
+            if (highByte - lowByte <= MIN_BISECT_SPAN_BYTES) break
+            val midByte = lowByte + (highByte - lowByte) / 2L
+            val scanLimit = minOf(MAX_CLUSTER_SCAN_BYTES, (highByte - midByte).coerceAtLeast(0L))
+            val anchor = findNextValidCluster(midByte, scanLimit)
+            if (anchor == null || anchor.offset >= highByte) {
+                highByte = midByte
+                continue
+            }
+
+            synchronized(lock) {
+                clusterCache[anchor.timeUs] = anchor.offset
+            }
+
+            if (anchor.timeUs <= targetUs) {
+                bestTimeUs = anchor.timeUs
+                bestOffset = anchor.offset
+                if (targetUs - anchor.timeUs <= EXACT_CACHE_HIT_US) {
+                    break
+                }
+                lowByte = anchor.offset + 1L
+            } else {
+                highByte = anchor.offset
+            }
+        }
+
+        val finalAnchor = synchronized(lock) {
+            clusterCache.floorEntry(targetUs)?.let { SeekPoint(it.key, it.value) }
+        } ?: SeekPoint(bestTimeUs, bestOffset)
+
+        return SeekMap.SeekPoints(finalAnchor)
+    }
+
+    private fun ensureHeaderParsed() {
+        if (headerParsed) return
+        synchronized(lock) {
+            if (headerParsed) return
+            parseSegmentHeader()
+            headerParsed = true
+        }
+    }
+
+    private fun parseSegmentHeader() {
+        val headerBuf = readAt(0L, HEADER_READ_BYTES) ?: return
+        if (headerBuf.size < 12) return
+
+        var pos = 0
+        var segmentEnd = fileLength
+        var segmentContentStart = 0L
+
+        // Walk top-level EBML elements to enter Segment (0x18538067)
+        while (pos < headerBuf.size) {
+            val idLen = vintLength(headerBuf[pos])
+            if (idLen !in 1..4 || pos + idLen > headerBuf.size) break
+            val id = readRawBytesAsLong(headerBuf, pos, idLen)
+            pos += idLen
+
+            val sizeLen = vintLength(headerBuf[pos])
+            if (sizeLen !in 1..8 || pos + sizeLen > headerBuf.size) break
+            val size = readVintSize(headerBuf, pos, sizeLen)
+            pos += sizeLen
+
+            if (id == ID_SEGMENT) {
+                segmentContentStart = pos.toLong()
+                if (size >= 0L) {
+                    segmentEnd = minOf(fileLength, segmentContentStart + size)
+                }
+                break
+            } else if (size >= 0L) {
+                val next = pos.toLong() + size
+                if (next >= headerBuf.size) break
+                pos = next.toInt()
+            } else {
+                break
+            }
+        }
+
+        dataStart = segmentContentStart
+        if (segmentContentStart <= 0L) return
+
+        // Walk Segment children (possibly jumping beyond initial buffer if SeekHead/Attachments are large)
+        var filePos = segmentContentStart
+        var iterations = 0
+        var foundInfo = false
+        var foundFirstCluster = false
+
+        while (filePos < segmentEnd && iterations < 24 && !(foundInfo && foundFirstCluster)) {
+            iterations++
+            val chunk = if (filePos < headerBuf.size) {
+                headerBuf
+            } else {
+                readAt(filePos, 64 * 1024) ?: break
+            }
+            val baseOffset = if (chunk === headerBuf) 0L else filePos
+            var localPos = (filePos - baseOffset).toInt()
+            var progressed = false
+
+            while (localPos < chunk.size - 2) {
+                val idLen = vintLength(chunk[localPos])
+                if (idLen !in 1..4 || localPos + idLen >= chunk.size) break
+                val elemId = readRawBytesAsLong(chunk, localPos, idLen)
+
+                val sizePos = localPos + idLen
+                val sizeLen = vintLength(chunk[sizePos])
+                if (sizeLen !in 1..8 || sizePos + sizeLen > chunk.size) break
+                val elemSize = readVintSize(chunk, sizePos, sizeLen)
+                val elemFileOffset = baseOffset + localPos
+                val contentLocalPos = sizePos + sizeLen
+                val contentFileOffset = baseOffset + contentLocalPos
+
+                if (elemId == ID_INFO && elemSize in 1L..65536L) {
+                    val infoBytes = if (contentLocalPos + elemSize <= chunk.size) {
+                        chunk.copyOfRange(contentLocalPos, contentLocalPos + elemSize.toInt())
+                    } else {
+                        readAt(contentFileOffset, elemSize.toInt())
+                    }
+                    if (infoBytes != null) {
+                        parseTimecodeScaleFromInfo(infoBytes)?.let { scale ->
+                            if (scale > 0L) timecodeScaleNs = scale
+                        }
+                    }
+                    foundInfo = true
+                } else if (elemId == ID_CLUSTER) {
+                    dataStart = elemFileOffset
+                    foundFirstCluster = true
+                    val probe = if (localPos + CLUSTER_PROBE_BYTES <= chunk.size) {
+                        validateClusterAt(chunk, localPos, elemFileOffset)
+                    } else {
+                        readAt(elemFileOffset, CLUSTER_PROBE_BYTES)?.let {
+                            validateClusterAt(it, 0, elemFileOffset)
+                        }
+                    }
+                    if (probe != null) {
+                        clusterCache[probe.timeUs] = probe.offset
+                    }
+                    break
+                }
+
+                if (elemSize < 0L) {
+                    // Unknown size on non-Cluster child; cannot skip
+                    return
+                }
+                val nextFilePos = contentFileOffset + elemSize
+                filePos = nextFilePos
+                progressed = true
+
+                if (nextFilePos - baseOffset < chunk.size) {
+                    localPos = (nextFilePos - baseOffset).toInt()
+                } else {
+                    break
+                }
+            }
+
+            if (!progressed && !foundFirstCluster) break
+        }
+    }
+
+    private fun parseTimecodeScaleFromInfo(infoBytes: ByteArray): Long? {
+        var pos = 0
+        while (pos < infoBytes.size - 1) {
+            val idLen = vintLength(infoBytes[pos])
+            if (idLen !in 1..4 || pos + idLen >= infoBytes.size) break
+            val id = readRawBytesAsLong(infoBytes, pos, idLen)
+            pos += idLen
+
+            val sizeLen = vintLength(infoBytes[pos])
+            if (sizeLen !in 1..8 || pos + sizeLen > infoBytes.size) break
+            val size = readVintSize(infoBytes, pos, sizeLen)
+            pos += sizeLen
+
+            if (size < 0L || pos + size > infoBytes.size) break
+            if (id == ID_TIMECODE_SCALE && size in 1L..8L) {
+                return readUnsignedInt(infoBytes, pos, size.toInt())
+            }
+            pos += size.toInt()
+        }
+        return null
+    }
+
+    fun findNextValidCluster(startOffset: Long, maxScanBytes: Long): ClusterAnchor? {
+        if (fileLength <= 0L || startOffset >= fileLength) return null
+        val scanEnd = minOf(fileLength, startOffset + maxScanBytes)
+        var cursor = startOffset.coerceAtLeast(0L)
+
+        while (cursor < scanEnd) {
+            val toRead = minOf(SCAN_CHUNK_BYTES.toLong(), scanEnd - cursor).toInt()
+            if (toRead < 8) break
+            val buf = readAt(cursor, toRead) ?: break
+            if (buf.size < 8) break
+
+            val limit = buf.size - 4
+            var i = 0
+            while (i <= limit) {
+                if (buf[i] == CLUSTER_B0 &&
+                    buf[i + 1] == CLUSTER_B1 &&
+                    buf[i + 2] == CLUSTER_B2 &&
+                    buf[i + 3] == CLUSTER_B3
+                ) {
+                    val candidateOffset = cursor + i
+                    val anchor = if (i + CLUSTER_PROBE_BYTES <= buf.size) {
+                        validateClusterAt(buf, i, candidateOffset)
+                    } else {
+                        readAt(candidateOffset, CLUSTER_PROBE_BYTES)?.let { probeBuf ->
+                            validateClusterAt(probeBuf, 0, candidateOffset)
+                        }
+                    }
+                    if (anchor != null) {
+                        return anchor
+                    }
+                }
+                i++
+            }
+
+            if (buf.size < toRead) break
+            cursor += (buf.size - 3).coerceAtLeast(1)
+        }
+        return null
+    }
+
+    private fun validateClusterAt(buf: ByteArray, offset: Int, fileOffset: Long): ClusterAnchor? {
+        if (offset + 8 > buf.size) return null
+        if (buf[offset] != CLUSTER_B0 ||
+            buf[offset + 1] != CLUSTER_B1 ||
+            buf[offset + 2] != CLUSTER_B2 ||
+            buf[offset + 3] != CLUSTER_B3
+        ) {
+            return null
+        }
+
+        val sizePos = offset + 4
+        val sizeLen = vintLength(buf[sizePos])
+        if (sizeLen !in 1..8 || sizePos + sizeLen >= buf.size) return null
+        val clusterSize = readVintSize(buf, sizePos, sizeLen)
+        if (clusterSize != UNKNOWN_VINT_SIZE) {
+            if (clusterSize < 16L) return null
+            if (fileLength > 0L && fileOffset + 4L + sizeLen + clusterSize > fileLength + 4096L) {
+                return null
+            }
+        }
+
+        var childPos = sizePos + sizeLen
+        for (childIdx in 0 until 4) {
+            if (childPos >= buf.size - 1) return null
+            val childIdLen = vintLength(buf[childPos])
+            if (childIdLen !in 1..4 || childPos + childIdLen >= buf.size) return null
+            val childId = readRawBytesAsLong(buf, childPos, childIdLen)
+            childPos += childIdLen
+
+            val childSizeLen = vintLength(buf[childPos])
+            if (childSizeLen !in 1..8 || childPos + childSizeLen > buf.size) return null
+            val childSize = readVintSize(buf, childPos, childSizeLen)
+            if (childSize < 0L) return null
+            childPos += childSizeLen
+
+            if (childId == ID_CLUSTER_TIMECODE) {
+                if (childSize !in 1L..8L) return null
+                if (childPos + childSize.toInt() > buf.size) return null
+                val rawTimecode = readUnsignedInt(buf, childPos, childSize.toInt())
+                val timeUs = rawTimecodeToUs(rawTimecode)
+                if (timeUs < 0L) return null
+                if (durationUs > 0L && durationUs != C.TIME_UNSET && timeUs > durationUs + 120_000_000L) {
+                    return null
+                }
+                return ClusterAnchor(timeUs = timeUs, offset = fileOffset)
+            } else if (childId == ID_CLUSTER_POSITION ||
+                childId == ID_CLUSTER_PREV_SIZE ||
+                childId == ID_VOID ||
+                childId == ID_SILENT_TRACKS
+            ) {
+                if (childSize > 1024L) return null
+                childPos += childSize.toInt()
+            } else {
+                return null
+            }
+        }
+        return null
+    }
+
+    private fun rawTimecodeToUs(rawTimecode: Long): Long {
+        if (rawTimecode < 0L) return -1L
+        val scale = timecodeScaleNs
+        if (scale <= 0L) return rawTimecode * 1000L
+        val wholeMsFactor = scale / 1000L
+        val remNs = scale % 1000L
+        if (rawTimecode > Long.MAX_VALUE / maxOf(wholeMsFactor, 1L)) return -1L
+        return rawTimecode * wholeMsFactor + (rawTimecode * remNs) / 1000L
+    }
+
+    private fun readAt(offset: Long, length: Int): ByteArray? {
+        if (uri == Uri.EMPTY || offset < 0L || length <= 0) return null
+        val ds = dataSourceFactory.createDataSource()
+        return try {
+            val spec = DataSpec.Builder()
+                .setUri(uri)
+                .setPosition(offset)
+                .setLength(length.toLong())
+                .build()
+            val available = ds.open(spec)
+            if (available == 0L) return ByteArray(0)
+            val targetLen = if (available > 0L) minOf(length.toLong(), available).toInt() else length
+            val buf = ByteArray(targetLen)
+            var totalRead = 0
+            while (totalRead < targetLen) {
+                val read = ds.read(buf, totalRead, targetLen - totalRead)
+                if (read == C.RESULT_END_OF_INPUT || read <= 0) break
+                totalRead += read
+            }
+            if (totalRead == buf.size) buf else buf.copyOf(totalRead)
+        } catch (_: Throwable) {
+            null
+        } finally {
+            runCatching { ds.close() }
+        }
+    }
+
+    private fun vintLength(firstByte: Byte): Int {
+        val b = firstByte.toInt() and 0xFF
+        if (b == 0) return -1
+        return Integer.numberOfLeadingZeros(b) - 24 + 1
+    }
+
+    private fun readRawBytesAsLong(buf: ByteArray, offset: Int, len: Int): Long {
+        var value = 0L
+        for (i in 0 until len) {
+            value = (value shl 8) or (buf[offset + i].toLong() and 0xFFL)
+        }
+        return value
+    }
+
+    private fun readVintSize(buf: ByteArray, offset: Int, len: Int): Long {
+        val firstMask = (1 shl (8 - len)) - 1
+        var value = (buf[offset].toInt() and firstMask).toLong()
+        for (i in 1 until len) {
+            value = (value shl 8) or (buf[offset + i].toLong() and 0xFFL)
+        }
+        val allOnes = (1L shl (7 * len)) - 1L
+        return if (value == allOnes) UNKNOWN_VINT_SIZE else value
+    }
+
+    private fun readUnsignedInt(buf: ByteArray, offset: Int, len: Int): Long {
+        var value = 0L
+        for (i in 0 until len) {
+            value = (value shl 8) or (buf[offset + i].toLong() and 0xFFL)
+        }
+        return value
+    }
+
+    companion object {
+        private const val BINARY_SEARCH_STEPS = 6
+        private const val EXACT_CACHE_HIT_US = 3_000_000L
+        private const val MIN_BISECT_SPAN_BYTES = 64L * 1024L
+        private const val MAX_CLUSTER_SCAN_BYTES = 8L * 1024L * 1024L
+        private const val SCAN_CHUNK_BYTES = 256 * 1024
+        private const val HEADER_READ_BYTES = 512 * 1024
+        private const val CLUSTER_PROBE_BYTES = 64
+
+        private const val DEFAULT_TIMECODE_SCALE_NS = 1_000_000L
+        private const val UNKNOWN_VINT_SIZE = -1L
+
+        private const val ID_SEGMENT = 0x18538067L
+        private const val ID_INFO = 0x1549A966L
+        private const val ID_TIMECODE_SCALE = 0x2AD7B1L
+        private const val ID_CLUSTER = 0x1F43B675L
+        private const val ID_CLUSTER_TIMECODE = 0xE7L
+        private const val ID_CLUSTER_POSITION = 0xA7L
+        private const val ID_CLUSTER_PREV_SIZE = 0xABL
+        private const val ID_SILENT_TRACKS = 0x5854L
+        private const val ID_VOID = 0xECL
+
+        private const val CLUSTER_B0: Byte = 0x1F
+        private const val CLUSTER_B1: Byte = 0x43
+        private const val CLUSTER_B2: Byte = 0xB6.toByte()
+        private const val CLUSTER_B3: Byte = 0x75
+
+        fun queryLength(dataSourceFactory: DataSource.Factory, uri: Uri): Long {
+            if (uri == Uri.EMPTY) return C.LENGTH_UNSET.toLong()
+            val ds = dataSourceFactory.createDataSource()
+            return try {
+                ds.open(DataSpec(uri))
+            } catch (_: Throwable) {
+                C.LENGTH_UNSET.toLong()
+            } finally {
+                runCatching { ds.close() }
+            }
+        }
     }
 }

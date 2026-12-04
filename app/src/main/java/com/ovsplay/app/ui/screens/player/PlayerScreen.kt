@@ -11,8 +11,7 @@ import android.media.AudioManager
 import android.provider.Settings
 import android.text.format.Formatter
 import android.view.Gravity
-import android.view.SurfaceHolder
-import android.view.SurfaceView
+import android.view.TextureView
 import android.view.WindowManager
 import android.widget.FrameLayout
 import androidx.activity.compose.BackHandler
@@ -24,6 +23,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -47,6 +47,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -121,6 +122,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -130,6 +132,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
@@ -138,6 +141,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -148,6 +152,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -166,6 +171,19 @@ import com.ovsplay.app.playback.model.PlaybackMedia
 import com.ovsplay.app.playback.repository.AbRepeatState
 import com.ovsplay.app.playback.repository.RepeatMode
 import com.ovsplay.app.playback.repository.SleepTimerOption
+import com.ovsplay.app.ui.theme.DesignPreset
+import com.ovsplay.app.ui.theme.LocalDesignStyle
+import com.ovsplay.app.ui.theme.OvsIcons
+import com.ovsplay.app.ui.theme.PlayerControlButtonStyle
+import com.ovsplay.app.ui.theme.PlayerMoreButtonStyle
+import com.ovsplay.app.ui.theme.PlayerSeekbarStyle
+import com.ovsplay.app.ui.theme.PlayerSeekbarThumbStyle
+import com.ovsplay.app.ui.theme.SheetVisualStyle
+import com.ovsplay.app.ui.theme.cardBorderFor
+import com.ovsplay.app.ui.theme.cardSurfaceColorFor
+import com.ovsplay.app.ui.theme.sheetBorderFor
+import com.ovsplay.app.ui.theme.sheetSurfaceColorFor
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.SharedFlow
@@ -206,6 +224,7 @@ fun PlayerScreen(
     onSeekTo: (Long) -> Unit,
     onJumpToTime: (Long) -> Unit = {},
     onScrubTo: (Long) -> Unit,
+    onScrubbingChanged: (Boolean) -> Unit = {},
     onDoubleTapSkip: (Boolean) -> Long,
     onStartHold2x: () -> Unit,
     onStopHold2x: () -> Unit,
@@ -269,11 +288,11 @@ fun PlayerScreen(
     onHideControls: () -> Unit,
     onOpenPanel: (PlayerPanel) -> Unit,
     onDismissPanel: () -> Unit,
-    onRegisterSurfaceView: (SurfaceView) -> Unit,
-    onUnregisterSurfaceView: (SurfaceView) -> Unit,
-    onSurfaceViewCreated: (SurfaceView, Int, Int) -> Unit,
-    onSurfaceViewChanged: (SurfaceView, Int, Int, String) -> Unit,
-    onSurfaceViewDestroyed: (SurfaceView) -> Unit,
+    onRegisterSurfaceView: (TextureView) -> Unit,
+    onUnregisterSurfaceView: (TextureView) -> Unit,
+    onSurfaceViewCreated: (TextureView, Int, Int) -> Unit,
+    onSurfaceViewChanged: (TextureView, Int, Int, String) -> Unit,
+    onSurfaceViewDestroyed: (TextureView) -> Unit,
     onSyncSurfaceSizeAndAspect: (String) -> Unit,
     onMinimize: () -> Unit,
     onCloseSession: () -> Unit
@@ -406,17 +425,13 @@ fun PlayerScreen(
     }
 
     val latestOnSeekTo by rememberUpdatedState(onSeekTo)
-    val latestOnScrubTo by rememberUpdatedState(onScrubTo)
+    val latestOnScrubbingChanged by rememberUpdatedState(onScrubbingChanged)
     val latestOnDoubleTapSkip by rememberUpdatedState(onDoubleTapSkip)
     val latestOnStartHold2x by rememberUpdatedState(onStartHold2x)
     val latestOnStopHold2x by rememberUpdatedState(onStopHold2x)
     val latestOnToggleControls by rememberUpdatedState(onToggleControls)
     val latestOnToggleLockOverlay by rememberUpdatedState(onToggleLockOverlay)
     val latestOnVolumeBoost by rememberUpdatedState(onSoftwareVolumeBoostChanged)
-    val latestOnRegisterSurfaceView by rememberUpdatedState(onRegisterSurfaceView)
-    val latestOnSurfaceViewCreated by rememberUpdatedState(onSurfaceViewCreated)
-    val latestOnSurfaceViewChanged by rememberUpdatedState(onSurfaceViewChanged)
-    val latestOnSurfaceViewDestroyed by rememberUpdatedState(onSurfaceViewDestroyed)
     val latestOnSyncSurfaceSizeAndAspect by rememberUpdatedState(onSyncSurfaceSizeAndAspect)
 
     LaunchedEffect(isLandscape, isTheaterFullscreen, isInPip) {
@@ -431,144 +446,49 @@ fun PlayerScreen(
     val density = LocalDensity.current
     val verticalEdgeGuardPx = with(density) { 36.dp.toPx() }
     val horizontalEdgeGuardPx = with(density) { 24.dp.toPx() }
+    val bottomControlsGuardPx = with(density) { 96.dp.toPx() }
 
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
+            .background(if (isTheaterFullscreen || isInPip) Color.Black else MaterialTheme.colorScheme.background)
     ) {
         val portraitVideoHeight = maxWidth * (9f / 16f)
 
         // Slot 0: Fixed Video Canvas (never unmounted between Portrait Half-Screen and Fullscreen/Landscape!)
+        // Always keep pure Black canvas & status-bar backdrop behind video so themes never tint the video.
         val videoCanvasModifier = if (!isTheaterFullscreen && !isInPip) {
             Modifier
                 .fillMaxWidth()
+                .align(Alignment.TopCenter)
+                .background(Color.Black)
                 .statusBarsPadding()
                 .aspectRatio(16f / 9f)
-                .align(Alignment.TopCenter)
         } else {
-            Modifier.fillMaxSize()
+            Modifier
+                .fillMaxSize()
+                .background(Color.Black)
         }
 
         Box(
             modifier = videoCanvasModifier
-                .background(MaterialTheme.colorScheme.background)
                 .clipToBounds()
         ) {
             val shouldKeepScreenOn = engineState.status == PlaybackStatus.PLAYING && !isInPip
-            key(engineState.surfaceLayoutNonce) {
-                AndroidView(
-                    modifier = Modifier.fillMaxSize(),
-                    factory = { ctx ->
-                        val container = FrameLayout(ctx).apply {
-                            clipChildren = true
-                            clipToPadding = true
-                            keepScreenOn = shouldKeepScreenOn
-                        }
-                        val sv = SurfaceView(ctx).apply {
-                            layoutParams = FrameLayout.LayoutParams(
-                                FrameLayout.LayoutParams.MATCH_PARENT,
-                                FrameLayout.LayoutParams.MATCH_PARENT,
-                                Gravity.CENTER
-                            )
-                        }
-                        val holderCallback = object : SurfaceHolder.Callback {
-                            override fun surfaceCreated(holder: SurfaceHolder) {
-                                latestOnSurfaceViewCreated(
-                                    sv,
-                                    sv.width.takeIf { it > 0 } ?: container.width,
-                                    sv.height.takeIf { it > 0 } ?: container.height
-                                )
-                            }
-
-                            override fun surfaceChanged(
-                                holder: SurfaceHolder,
-                                format: Int,
-                                width: Int,
-                                height: Int
-                            ) {
-                                latestOnSurfaceViewChanged(sv, width, height, "surfaceHolder")
-                            }
-
-                            override fun surfaceDestroyed(holder: SurfaceHolder) {
-                                latestOnSurfaceViewDestroyed(sv)
-                            }
-                        }
-                        sv.holder.addCallback(holderCallback)
-                        container.addView(sv)
-
-                        var currentVideoW = engineState.videoWidth
-                        var currentVideoH = engineState.videoHeight
-                        var currentPixelAspect = engineState.videoPixelAspectRatio
-                        var currentAspectMode = engineState.aspectRatioMode
-
-                        fun relayoutSurface(reason: String) {
-                            val cw = container.width
-                            val ch = container.height
-                            if (cw <= 0 || ch <= 0) return
-                            val (targetW, targetH) = computeSurfaceLayoutSize(
-                                containerW = cw,
-                                containerH = ch,
-                                videoW = currentVideoW,
-                                videoH = currentVideoH,
-                                pixelAspect = currentPixelAspect,
-                                aspectRatioMode = currentAspectMode
-                            )
-                            val lp = sv.layoutParams as? FrameLayout.LayoutParams
-                            if (lp == null || lp.width != targetW || lp.height != targetH || lp.gravity != Gravity.CENTER) {
-                                sv.layoutParams = FrameLayout.LayoutParams(targetW, targetH, Gravity.CENTER)
-                            }
-                            latestOnSurfaceViewChanged(sv, targetW, targetH, reason)
-                        }
-
-                        container.addOnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
-                            val newW = right - left
-                            val newH = bottom - top
-                            if (newW > 0 && newH > 0 && (newW != oldRight - oldLeft || newH != oldBottom - oldTop)) {
-                                relayoutSurface("layoutChange")
-                            }
-                        }
-                        container.tag = SurfaceContainerTag(
-                            surfaceView = sv,
-                            holderCallback = holderCallback,
-                            updateLayout = { vW, vH, sar, mode ->
-                                val changed = currentVideoW != vW || currentVideoH != vH ||
-                                    currentPixelAspect != sar || currentAspectMode != mode
-                                currentVideoW = vW
-                                currentVideoH = vH
-                                currentPixelAspect = sar
-                                currentAspectMode = mode
-                                if (changed) {
-                                    relayoutSurface("aspectOrVideoSize")
-                                }
-                            }
-                        )
-                        latestOnRegisterSurfaceView(sv)
-                        container
-                    },
-                    update = { container ->
-                        if (container.keepScreenOn != shouldKeepScreenOn) {
-                            container.keepScreenOn = shouldKeepScreenOn
-                        }
-                        val tagged = container.tag as? SurfaceContainerTag
-                        tagged?.updateLayout?.invoke(
-                            engineState.videoWidth,
-                            engineState.videoHeight,
-                            engineState.videoPixelAspectRatio,
-                            engineState.aspectRatioMode
-                        )
-                    },
-                    onRelease = { container ->
-                        container.keepScreenOn = false
-                        val tagged = container.tag as? SurfaceContainerTag
-                        if (tagged != null) {
-                            runCatching { tagged.surfaceView.holder.removeCallback(tagged.holderCallback) }
-                            onUnregisterSurfaceView(tagged.surfaceView)
-                        }
-                        container.tag = null
-                    }
-                )
-            }
+            PlayerVideoTextureCanvas(
+                surfaceLayoutNonce = engineState.surfaceLayoutNonce,
+                shouldKeepScreenOn = shouldKeepScreenOn,
+                videoWidth = engineState.videoWidth,
+                videoHeight = engineState.videoHeight,
+                videoPixelAspectRatio = engineState.videoPixelAspectRatio,
+                aspectRatioMode = engineState.aspectRatioMode,
+                onRegisterSurfaceView = onRegisterSurfaceView,
+                onUnregisterSurfaceView = onUnregisterSurfaceView,
+                onSurfaceViewCreated = onSurfaceViewCreated,
+                onSurfaceViewChanged = { v, f, w, _ -> onSurfaceViewChanged(v, f, w, "") },
+                onSurfaceViewDestroyed = onSurfaceViewDestroyed,
+                modifier = Modifier.fillMaxSize()
+            )
 
             var cachedFreezeBitmap by remember { mutableStateOf<Bitmap?>(null) }
             if (frozenFrameOverlay != null) {
@@ -684,6 +604,10 @@ fun PlayerScreen(
                             ) {
                                 return@awaitEachGesture
                             }
+                            // Exclude bottom controls zone (seekbar/controls) when controls are visible
+                            if (st.controlsVisible && down.position.y > size.height - bottomControlsGuardPx) {
+                                return@awaitEachGesture
+                            }
 
                             var axis = ActiveDragAxis.NONE
                             var totalDx = 0f
@@ -757,8 +681,10 @@ fun PlayerScreen(
 
                                     if (axis == ActiveDragAxis.NONE) {
                                         if (abs(totalDx) > touchSlop && abs(totalDx) > abs(totalDy) * 1.15f) {
-                                            if (st.enableHorizontalSeekGesture && durationMs > 0L && st.engineState.isSeekable) {
+                                            if (st.enableHorizontalSeekGesture && durationMs > 0L) {
                                                 axis = ActiveDragAxis.HORIZONTAL_SEEK
+                                                isScrubbingSeekBar = true
+                                                latestOnScrubbingChanged(true)
                                             }
                                         } else if (abs(totalDy) > touchSlop && abs(totalDy) > abs(totalDx) * 1.15f) {
                                             val isLeftHalf = down.position.x < size.width / 2f
@@ -786,9 +712,6 @@ fun PlayerScreen(
                                                 primaryText = formatPlaybackTime(seekTargetMs),
                                                 secondaryText = "$sign${formatPlaybackTime(abs(actualDeltaMs))}"
                                             )
-                                            if (latestState.liveScrubEnabled) {
-                                                latestOnScrubTo(seekTargetMs)
-                                            }
                                         }
 
                                         ActiveDragAxis.LEFT_BRIGHTNESS -> {
@@ -837,6 +760,10 @@ fun PlayerScreen(
                             } finally {
                                 holdJob?.cancel()
                                 if (holdTriggered) latestOnStopHold2x()
+                                if (axis == ActiveDragAxis.HORIZONTAL_SEEK) {
+                                    isScrubbingSeekBar = false
+                                    latestOnScrubbingChanged(false)
+                                }
                                 gestureBadge = null
                             }
                         }
@@ -929,9 +856,9 @@ fun PlayerScreen(
             }
 
             val showHud = !uiState.isLocked &&
-                uiState.controlsVisible &&
-                (uiState.activePanel == PlayerPanel.NONE || uiState.activePanel == PlayerPanel.SPEED) &&
-                engineState.error == null
+                    uiState.controlsVisible &&
+                    (uiState.activePanel == PlayerPanel.NONE || uiState.activePanel == PlayerPanel.SPEED) &&
+                    engineState.error == null
 
             if (engineState.decoderMode == DecoderMode.SW &&
                 !uiState.isEffectiveAudioOnly &&
@@ -983,6 +910,7 @@ fun PlayerScreen(
                         resumedPastOneMinute = uiState.resumedPastOneMinute,
                         onScrubbingChanged = { scrubbing ->
                             isScrubbingSeekBar = scrubbing
+                            latestOnScrubbingChanged(scrubbing)
                             markInteraction()
                         },
                         onBackMinimize = onMinimize,
@@ -1026,7 +954,6 @@ fun PlayerScreen(
                             onResumeFromBeginning()
                         },
                         onScrubTo = { pos ->
-                            markInteraction()
                             onScrubTo(pos)
                         },
                         onSeekTo = { pos ->
@@ -1056,6 +983,7 @@ fun PlayerScreen(
                         resumedPastOneMinute = uiState.resumedPastOneMinute,
                         onScrubbingChanged = { scrubbing ->
                             isScrubbingSeekBar = scrubbing
+                            latestOnScrubbingChanged(scrubbing)
                             markInteraction()
                         },
                         onBackMinimize = onMinimize,
@@ -1085,7 +1013,6 @@ fun PlayerScreen(
                             onLockControls()
                         },
                         onScrubTo = { pos ->
-                            markInteraction()
                             onScrubTo(pos)
                         },
                         onSeekTo = { pos ->
@@ -1127,6 +1054,30 @@ fun PlayerScreen(
                         onOpenVolumeBoost = {
                             markInteraction()
                             onOpenPanel(PlayerPanel.VOLUME_BOOST)
+                        },
+                        decoderLabel = when (engineState.decoderMode) {
+                            DecoderMode.HW -> "HW"
+                            DecoderMode.HW_COMPAT -> "HW+"
+                            DecoderMode.SW -> "SW"
+                        },
+                        onOpenAudio = {
+                            markInteraction()
+                            settingsInitialPage = SettingsDrawerPage.AUDIO
+                            onOpenPanel(PlayerPanel.SETTINGS_DRAWER)
+                        },
+                        onOpenSubtitles = {
+                            markInteraction()
+                            settingsInitialPage = SettingsDrawerPage.SUBTITLES
+                            onOpenPanel(PlayerPanel.SETTINGS_DRAWER)
+                        },
+                        onCycleDecoder = {
+                            markInteraction()
+                            val next = when (engineState.decoderMode) {
+                                DecoderMode.HW -> DecoderMode.HW_COMPAT
+                                DecoderMode.HW_COMPAT -> DecoderMode.SW
+                                DecoderMode.SW -> DecoderMode.HW
+                            }
+                            onSwitchDecoderMode(next)
                         }
                     )
                 }
@@ -1316,6 +1267,618 @@ fun PlayerScreen(
     }
 }
 
+/**
+ * Unified pointer-input scrubbing for all seekbar styles: a single `awaitEachGesture`
+ * handles both tap-to-seek and horizontal drag, tracking [latestDragFraction] and
+ * passing it directly into [onFinish] inside `finally` so drag end, cancel, or tap
+ * always commits the seek and clears the scrub pill.
+ */
+private fun Modifier.seekbarGestures(
+    enabled: Boolean,
+    onFraction: (Float) -> Unit,
+    onFinish: (Float) -> Unit
+): Modifier {
+    if (!enabled) return this
+    return this.pointerInput(Unit) {
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false)
+            down.consume()
+            val safeWidth = size.width.coerceAtLeast(1).toFloat()
+            var latestDragFraction = (down.position.x / safeWidth).coerceIn(0f, 1f)
+            onFraction(latestDragFraction)
+
+            try {
+                while (true) {
+                    val event = awaitPointerEvent()
+                    val change = event.changes.firstOrNull { it.id == down.id } ?: event.changes.firstOrNull()
+                    if (change == null) break
+                    if (!change.pressed) {
+                        change.consume()
+                        break
+                    }
+                    change.consume()
+                    val currentWidth = size.width.coerceAtLeast(1).toFloat()
+                    val nextFraction = (change.position.x / currentWidth).coerceIn(0f, 1f)
+                    if (nextFraction != latestDragFraction) {
+                        latestDragFraction = nextFraction
+                        onFraction(latestDragFraction)
+                    }
+                }
+            } finally {
+                onFinish(latestDragFraction)
+            }
+        }
+    }
+}
+
+/**
+ * Renders the scrubber indicator strictly centered on the horizontal center axis of the
+ * fixed-height progress track (`Alignment.CenterStart`, `Y = 0` vertical center, pure Compose shapes).
+ */
+@Composable
+private fun PlayerSeekbarThumbOverlay(
+    fraction: Float,
+    trackWidthPx: Int,
+    isScrubbing: Boolean,
+    thumbStyle: PlayerSeekbarThumbStyle,
+    modifier: Modifier = Modifier
+) {
+    if (thumbStyle == PlayerSeekbarThumbStyle.NONE) return
+
+    val accent = MaterialTheme.colorScheme.primary
+    val density = LocalDensity.current
+    val thumbBoxSize = 24.dp
+    val thumbBoxPx = with(density) { thumbBoxSize.roundToPx() }
+    val xPx = (fraction.coerceIn(0f, 1f) * trackWidthPx).roundToInt() - thumbBoxPx / 2
+
+    Box(
+        modifier = modifier
+            .offset { IntOffset(xPx, 0) }
+            .size(thumbBoxSize),
+        contentAlignment = Alignment.Center
+    ) {
+        when (thumbStyle) {
+            PlayerSeekbarThumbStyle.GLOWING_DOT -> {
+                val haloSize = if (isScrubbing) 22.dp else 18.dp
+                val dotSize = if (isScrubbing) 13.dp else 11.dp
+                Box(
+                    modifier = Modifier
+                        .size(haloSize)
+                        .clip(CircleShape)
+                        .background(accent.copy(alpha = 0.28f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(dotSize)
+                            .clip(CircleShape)
+                            .background(accent)
+                    )
+                }
+            }
+
+            PlayerSeekbarThumbStyle.RING_KNOB -> {
+                val knobSize = if (isScrubbing) 16.dp else 14.dp
+                Box(
+                    modifier = Modifier
+                        .size(knobSize)
+                        .clip(CircleShape)
+                        .background(Color.White)
+                        .border(2.5.dp, accent, CircleShape)
+                )
+            }
+
+            PlayerSeekbarThumbStyle.VERTICAL_BAR -> {
+                Box(
+                    modifier = Modifier
+                        .width(if (isScrubbing) 4.dp else 3.dp)
+                        .height(if (isScrubbing) 18.dp else 15.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(Color.White)
+                )
+            }
+
+            PlayerSeekbarThumbStyle.DIAMOND -> {
+                val diamondSize = if (isScrubbing) 13.dp else 10.dp
+                Box(
+                    modifier = Modifier
+                        .size(diamondSize)
+                        .rotate(45f)
+                        .clip(RoundedCornerShape(2.dp))
+                        .background(accent)
+                        .border(1.5.dp, Color.White.copy(alpha = 0.9f), RoundedCornerShape(2.dp))
+                )
+            }
+
+            PlayerSeekbarThumbStyle.NONE -> Unit
+        }
+    }
+}
+
+@Composable
+private fun DesignAwarePlayerSeekbar(
+    fraction: Float,
+    enabled: Boolean,
+    isScrubbing: Boolean,
+    displayedPositionMs: Long,
+    scrubDeltaMs: Long,
+    onFractionChange: (Float) -> Unit,
+    onChangeFinished: (Float) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val designStyle = LocalDesignStyle.current
+    val seekbarStyle = designStyle.playerSeekbarStyle
+    val thumbStyle = designStyle.playerSeekbarThumbStyle
+    val accentColor = MaterialTheme.colorScheme.primary
+    val onPrimary = MaterialTheme.colorScheme.onPrimary
+    val overlayInk = Color.White
+
+    var trackWidthPx by remember { mutableIntStateOf(1) }
+    val latestOnFractionChange by rememberUpdatedState(onFractionChange)
+    val latestOnChangeFinished by rememberUpdatedState(onChangeFinished)
+
+    val interactionModifier = Modifier
+        .onSizeChanged { trackWidthPx = it.width.coerceAtLeast(1) }
+        .seekbarGestures(
+            enabled = enabled,
+            onFraction = { latestOnFractionChange(it) },
+            onFinish = { finalFraction -> latestOnChangeFinished(finalFraction) }
+        )
+
+    val clampedFraction = fraction.coerceIn(0f, 1f)
+
+    Box(
+        modifier = modifier
+            .height(28.dp)
+            .then(interactionModifier),
+        contentAlignment = Alignment.CenterStart
+    ) {
+        if (isScrubbing) {
+            val deltaSec = scrubDeltaMs / 1_000L
+            val deltaSign = if (deltaSec >= 0L) "+" else "-"
+            val badgeText = "${formatPlaybackTime(displayedPositionMs)} ($deltaSign${formatPlaybackTime(abs(scrubDeltaMs))})"
+            Surface(
+                shape = RoundedCornerShape(999.dp),
+                color = accentColor,
+                shadowElevation = 4.dp,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .offset(y = (-30).dp)
+            ) {
+                Text(
+                    text = badgeText,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontWeight = FontWeight.Bold,
+                        fontFeatureSettings = "tnum"
+                    ),
+                    color = onPrimary,
+                    maxLines = 1,
+                    softWrap = false,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
+                )
+            }
+        }
+
+        when (seekbarStyle) {
+            PlayerSeekbarStyle.CLASSIC_LINE -> {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(3.dp)
+                        .clip(RoundedCornerShape(2.dp))
+                        .background(overlayInk.copy(alpha = 0.28f))
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(clampedFraction)
+                        .height(3.dp)
+                        .clip(RoundedCornerShape(2.dp))
+                        .background(accentColor)
+                )
+            }
+
+            PlayerSeekbarStyle.MODERN_PILL -> {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(10.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(accentColor.copy(alpha = 0.22f)),
+                    contentAlignment = Alignment.CenterStart
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(clampedFraction)
+                            .height(6.dp)
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(
+                                Brush.horizontalGradient(
+                                    listOf(accentColor.copy(alpha = 0.78f), accentColor)
+                                )
+                            )
+                    )
+                }
+            }
+
+            PlayerSeekbarStyle.MINIMAL -> {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(2.dp)
+                        .background(overlayInk.copy(alpha = 0.25f))
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(clampedFraction)
+                        .height(2.dp)
+                        .background(accentColor)
+                )
+            }
+
+            PlayerSeekbarStyle.SEGMENTED -> {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(6.dp)
+                        .clip(RoundedCornerShape(3.dp))
+                        .background(overlayInk.copy(alpha = 0.22f))
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(clampedFraction)
+                            .fillMaxHeight()
+                            .background(accentColor)
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxSize(),
+                        horizontalArrangement = Arrangement.SpaceEvenly,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        repeat(4) {
+                            Box(
+                                modifier = Modifier
+                                    .width(2.dp)
+                                    .fillMaxHeight()
+                                    .background(Color.Black.copy(alpha = 0.75f))
+                            )
+                        }
+                    }
+                }
+            }
+
+            PlayerSeekbarStyle.CAPSULE_GLOW -> {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(12.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(overlayInk.copy(alpha = 0.14f))
+                        .border(
+                            width = 1.dp,
+                            color = accentColor.copy(alpha = 0.50f),
+                            shape = RoundedCornerShape(999.dp)
+                        )
+                        .padding(2.dp),
+                    contentAlignment = Alignment.CenterStart
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(clampedFraction)
+                            .fillMaxHeight()
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(
+                                Brush.horizontalGradient(
+                                    listOf(accentColor.copy(alpha = 0.78f), accentColor)
+                                )
+                            )
+                    )
+                }
+            }
+        }
+
+        PlayerSeekbarThumbOverlay(
+            fraction = clampedFraction,
+            trackWidthPx = trackWidthPx,
+            isScrubbing = isScrubbing,
+            thumbStyle = thumbStyle,
+            modifier = Modifier.align(Alignment.CenterStart)
+        )
+    }
+}
+
+@Composable
+private fun PlayerStyledControlButton(
+    icon: ImageVector,
+    contentDescription: String,
+    isPrimary: Boolean,
+    buttonSize: Dp,
+    iconSize: Dp,
+    enabled: Boolean = true,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val controlStyle = LocalDesignStyle.current.playerControlStyle
+    val accent = MaterialTheme.colorScheme.primary
+    val alphaFactor = if (enabled) 1f else 0.35f
+
+    val containerColor: Color
+    val borderStroke: BorderStroke?
+    val iconTint: Color
+
+    when (controlStyle) {
+        PlayerControlButtonStyle.FILLED_ACCENT -> {
+            containerColor = if (isPrimary) accent.copy(alpha = alphaFactor) else accent.copy(alpha = 0.22f * alphaFactor)
+            borderStroke = null
+            iconTint = if (isPrimary) MaterialTheme.colorScheme.onPrimary.copy(alpha = alphaFactor) else Color.White.copy(alpha = alphaFactor)
+        }
+        PlayerControlButtonStyle.TRANSLUCENT_GLASS -> {
+            containerColor = Color.White.copy(alpha = (if (isPrimary) 0.20f else 0.14f) * alphaFactor)
+            borderStroke = BorderStroke(1.dp, Color.White.copy(alpha = (if (isPrimary) 0.34f else 0.24f) * alphaFactor))
+            iconTint = Color.White.copy(alpha = alphaFactor)
+        }
+        PlayerControlButtonStyle.MINIMAL_ICON -> {
+            containerColor = Color.Transparent
+            borderStroke = null
+            iconTint = Color.White.copy(alpha = alphaFactor)
+        }
+        PlayerControlButtonStyle.OUTLINED_RING -> {
+            containerColor = Color.Black.copy(alpha = 0.26f * alphaFactor)
+            borderStroke = BorderStroke(
+                1.5.dp,
+                if (isPrimary) accent.copy(alpha = alphaFactor) else Color.White.copy(alpha = 0.55f * alphaFactor)
+            )
+            iconTint = Color.White.copy(alpha = alphaFactor)
+        }
+    }
+
+    Surface(
+        shape = CircleShape,
+        color = containerColor,
+        border = borderStroke,
+        modifier = modifier
+            .size(buttonSize)
+            .clip(CircleShape)
+            .clickable(enabled = enabled, onClick = onClick)
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            Icon(
+                imageVector = icon,
+                contentDescription = contentDescription,
+                tint = iconTint,
+                modifier = Modifier.size(iconSize)
+            )
+        }
+    }
+}
+
+/**
+ * Previous / Play-Pause / Next cluster. Layout and chrome differ per [PlayerControlButtonStyle]:
+ *  - FILLED_ACCENT: solid accent play circle (primarySize + 4dp) flanked by tinted circular prev/next, 16dp spacing.
+ *  - TRANSLUCENT_GLASS: one frosted pill grouping all three with subtle vertical dividers.
+ *  - MINIMAL_ICON: wide-spaced (24dp) borderless icons, no circular backgrounds.
+ *  - OUTLINED_RING: 1.5dp accent-ringed play circle (primarySize + 4dp) flanked by white-ringed prev/next, 14dp spacing.
+ */
+@Composable
+private fun PlayerTransportCluster(
+    isPlaying: Boolean,
+    hasPrevious: Boolean,
+    hasNext: Boolean,
+    primarySize: Dp,
+    secondarySize: Dp,
+    onPrevious: () -> Unit,
+    onPlayPause: () -> Unit,
+    onNext: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val controlStyle = LocalDesignStyle.current.playerControlStyle
+    val playIcon = if (isPlaying) OvsIcons.pause() else OvsIcons.play()
+    val secondaryIconSize = secondarySize * 0.6f
+
+    when (controlStyle) {
+        PlayerControlButtonStyle.FILLED_ACCENT -> {
+            val bigSize = primarySize + 4.dp
+            Row(
+                modifier = modifier,
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                PlayerStyledControlButton(
+                    icon = OvsIcons.skipPrevious(),
+                    contentDescription = "Previous",
+                    isPrimary = false,
+                    buttonSize = secondarySize,
+                    iconSize = secondaryIconSize,
+                    enabled = hasPrevious,
+                    onClick = onPrevious
+                )
+                PlayerStyledControlButton(
+                    icon = playIcon,
+                    contentDescription = "Play/Pause",
+                    isPrimary = true,
+                    buttonSize = bigSize,
+                    iconSize = bigSize * 0.62f,
+                    onClick = onPlayPause
+                )
+                PlayerStyledControlButton(
+                    icon = OvsIcons.skipNext(),
+                    contentDescription = "Next",
+                    isPrimary = false,
+                    buttonSize = secondarySize,
+                    iconSize = secondaryIconSize,
+                    enabled = hasNext,
+                    onClick = onNext
+                )
+            }
+        }
+
+        PlayerControlButtonStyle.TRANSLUCENT_GLASS -> {
+            Surface(
+                shape = RoundedCornerShape(999.dp),
+                color = Color.White.copy(alpha = 0.14f),
+                border = BorderStroke(1.dp, Color.White.copy(alpha = 0.24f)),
+                modifier = modifier
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    GlassTransportItem(
+                        icon = OvsIcons.skipPrevious(),
+                        contentDescription = "Previous",
+                        size = secondarySize,
+                        iconSize = secondaryIconSize,
+                        enabled = hasPrevious,
+                        onClick = onPrevious
+                    )
+                    GlassTransportDivider()
+                    GlassTransportItem(
+                        icon = playIcon,
+                        contentDescription = "Play/Pause",
+                        size = primarySize,
+                        iconSize = primarySize * 0.62f,
+                        enabled = true,
+                        onClick = onPlayPause
+                    )
+                    GlassTransportDivider()
+                    GlassTransportItem(
+                        icon = OvsIcons.skipNext(),
+                        contentDescription = "Next",
+                        size = secondarySize,
+                        iconSize = secondaryIconSize,
+                        enabled = hasNext,
+                        onClick = onNext
+                    )
+                }
+            }
+        }
+
+        PlayerControlButtonStyle.MINIMAL_ICON -> {
+            Row(
+                modifier = modifier,
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(24.dp)
+            ) {
+                PlayerStyledControlButton(
+                    icon = OvsIcons.skipPrevious(),
+                    contentDescription = "Previous",
+                    isPrimary = false,
+                    buttonSize = secondarySize,
+                    iconSize = secondaryIconSize,
+                    enabled = hasPrevious,
+                    onClick = onPrevious
+                )
+                PlayerStyledControlButton(
+                    icon = playIcon,
+                    contentDescription = "Play/Pause",
+                    isPrimary = true,
+                    buttonSize = primarySize,
+                    iconSize = primarySize * 0.62f,
+                    onClick = onPlayPause
+                )
+                PlayerStyledControlButton(
+                    icon = OvsIcons.skipNext(),
+                    contentDescription = "Next",
+                    isPrimary = false,
+                    buttonSize = secondarySize,
+                    iconSize = secondaryIconSize,
+                    enabled = hasNext,
+                    onClick = onNext
+                )
+            }
+        }
+
+        PlayerControlButtonStyle.OUTLINED_RING -> {
+            val bigSize = primarySize + 4.dp
+            Row(
+                modifier = modifier,
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                PlayerStyledControlButton(
+                    icon = OvsIcons.skipPrevious(),
+                    contentDescription = "Previous",
+                    isPrimary = false,
+                    buttonSize = secondarySize,
+                    iconSize = secondaryIconSize,
+                    enabled = hasPrevious,
+                    onClick = onPrevious
+                )
+                PlayerStyledControlButton(
+                    icon = playIcon,
+                    contentDescription = "Play/Pause",
+                    isPrimary = true,
+                    buttonSize = bigSize,
+                    iconSize = bigSize * 0.62f,
+                    onClick = onPlayPause
+                )
+                PlayerStyledControlButton(
+                    icon = OvsIcons.skipNext(),
+                    contentDescription = "Next",
+                    isPrimary = false,
+                    buttonSize = secondarySize,
+                    iconSize = secondaryIconSize,
+                    enabled = hasNext,
+                    onClick = onNext
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun GlassTransportItem(
+    icon: ImageVector,
+    contentDescription: String,
+    size: Dp,
+    iconSize: Dp,
+    enabled: Boolean,
+    onClick: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .size(size)
+            .clip(CircleShape)
+            .clickable(enabled = enabled, onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = contentDescription,
+            tint = Color.White.copy(alpha = if (enabled) 1f else 0.35f),
+            modifier = Modifier.size(iconSize)
+        )
+    }
+}
+
+@Composable
+private fun GlassTransportDivider() {
+    Box(
+        modifier = Modifier
+            .padding(horizontal = 4.dp)
+            .width(1.dp)
+            .height(22.dp)
+            .background(Color.White.copy(alpha = 0.22f))
+    )
+}
+
+/**
+ * Overflow / settings trigger — always renders the standard clean vertical ⋮ IconButton.
+ */
+@Composable
+private fun PlayerStyledMoreButton(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    IconButton(onClick = onClick, modifier = modifier) {
+        Icon(
+            OvsIcons.moreVert(),
+            contentDescription = "Settings",
+            tint = Color.White,
+            modifier = Modifier.size(22.dp)
+        )
+    }
+}
+
 @Composable
 private fun PortraitHalfScreenBoxOverlay(
     title: String,
@@ -1346,13 +1909,14 @@ private fun PortraitHalfScreenBoxOverlay(
     var isScrubbing by remember { mutableStateOf(false) }
     var scrubValue by remember { mutableFloatStateOf(0f) }
     var scrubTargetMs by remember { mutableStateOf(0L) }
+    var scrubStartPositionMs by remember { mutableStateOf(0L) }
 
     val safeDuration = durationMs.coerceAtLeast(1L)
     val sliderFraction = if (isScrubbing) scrubValue else (positionMs.toDouble() / safeDuration.toDouble()).toFloat().coerceIn(0f, 1f)
     val displayedPositionMs = if (isScrubbing) scrubTargetMs else positionMs
 
-    val overlayInk = MaterialTheme.colorScheme.onBackground
-    val overlayScrim = MaterialTheme.colorScheme.scrim
+    val overlayInk = Color.White
+    val overlayScrim = Color.Black
     Box(modifier = Modifier.fillMaxSize()) {
         // Top scrim + Back, PiP, Lock, More
         Row(
@@ -1367,7 +1931,7 @@ private fun PortraitHalfScreenBoxOverlay(
                 onClick = onBackMinimize,
                 modifier = Modifier.size(48.dp)
             ) {
-                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = overlayInk)
+                Icon(OvsIcons.back(), contentDescription = "Back", tint = overlayInk)
             }
             Text(
                 text = title,
@@ -1383,44 +1947,34 @@ private fun PortraitHalfScreenBoxOverlay(
             }
             if (isPipAllowed) {
                 IconButton(onClick = onEnterPip) {
-                    Icon(Icons.Rounded.PictureInPictureAlt, contentDescription = "PiP", tint = overlayInk, modifier = Modifier.size(20.dp))
+                    Icon(OvsIcons.pip(), contentDescription = "PiP", tint = overlayInk, modifier = Modifier.size(20.dp))
                 }
             }
             IconButton(onClick = onLockControls) {
-                Icon(Icons.Rounded.Lock, contentDescription = "Lock", tint = overlayInk, modifier = Modifier.size(20.dp))
+                Icon(OvsIcons.vault(), contentDescription = "Lock", tint = overlayInk, modifier = Modifier.size(20.dp))
             }
-            IconButton(onClick = onOpenMore) {
-                Icon(Icons.Rounded.MoreVert, contentDescription = "Settings", tint = overlayInk, modifier = Modifier.size(20.dp))
-            }
+            PlayerStyledMoreButton(onClick = onOpenMore)
         }
 
-        // Center Play/Pause
-        Surface(
-            shape = CircleShape,
-            color = overlayScrim.copy(alpha = 0.47f),
-            modifier = Modifier
-                .align(Alignment.Center)
-                .size(56.dp)
-                .clip(CircleShape)
-                .clickable(onClick = onPlayPause)
-        ) {
-            Box(contentAlignment = Alignment.Center) {
-                Icon(
-                    imageVector = if (status == PlaybackStatus.PLAYING) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                    contentDescription = if (status == PlaybackStatus.PLAYING) "Pause" else "Play",
-                    tint = overlayInk,
-                    modifier = Modifier.size(34.dp)
-                )
-            }
-        }
+        val preset = LocalDesignStyle.current.preset
+        // Center Play/Pause styled by playerControlStyle
+        PlayerStyledControlButton(
+            icon = if (status == PlaybackStatus.PLAYING) OvsIcons.pause() else OvsIcons.play(),
+            contentDescription = if (status == PlaybackStatus.PLAYING) "Pause" else "Play",
+            isPrimary = true,
+            buttonSize = 58.dp,
+            iconSize = 36.dp,
+            onClick = onPlayPause,
+            modifier = Modifier.align(Alignment.Center)
+        )
 
-        // Bottom scrim + Seekbar + Time + Speed + Mute + Fullscreen (Start from 0:00 sits cleanly once in companion pills)
+        // Bottom scrim + Seekbar + Time + Speed + Mute + Fullscreen
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .align(Alignment.BottomCenter)
                 .background(Brush.verticalGradient(listOf(Color.Transparent, overlayScrim.copy(alpha = 0.72f))))
-                .padding(horizontal = 10.dp, vertical = 4.dp)
+                .padding(horizontal = if (preset == DesignPreset.COMPACT) 4.dp else 10.dp, vertical = 4.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1431,11 +1985,15 @@ private fun PortraitHalfScreenBoxOverlay(
                     style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                     color = overlayInk
                 )
-                Slider(
-                    value = sliderFraction,
-                    enabled = durationMs > 0L && isSeekable,
-                    onValueChange = { fraction ->
+                DesignAwarePlayerSeekbar(
+                    fraction = sliderFraction,
+                    enabled = durationMs > 0L,
+                    isScrubbing = isScrubbing,
+                    displayedPositionMs = displayedPositionMs,
+                    scrubDeltaMs = if (isScrubbing) scrubTargetMs - scrubStartPositionMs else 0L,
+                    onFractionChange = { fraction ->
                         if (!isScrubbing) {
+                            scrubStartPositionMs = positionMs
                             isScrubbing = true
                             onScrubbingChanged(true)
                         }
@@ -1447,22 +2005,18 @@ private fun PortraitHalfScreenBoxOverlay(
                             onScrubTo(nextMs)
                         }
                     },
-                    onValueChangeFinished = {
+                    onChangeFinished = { finalFraction ->
                         val maxTarget = if (durationMs > 1_000L) durationMs - 1_000L else durationMs
-                        val target = scrubTargetMs.coerceIn(0L, maxTarget)
+                        val target = (finalFraction.toDouble() * safeDuration.toDouble()).toLong().coerceIn(0L, maxTarget)
+                        scrubValue = finalFraction
+                        scrubTargetMs = target
                         isScrubbing = false
                         onScrubbingChanged(false)
                         onSeekTo(target)
                     },
                     modifier = Modifier
                         .weight(1f)
-                        .height(26.dp)
-                        .padding(horizontal = 6.dp),
-                    colors = SliderDefaults.colors(
-                        thumbColor = overlayInk,
-                        activeTrackColor = MaterialTheme.colorScheme.primary,
-                        inactiveTrackColor = overlayInk.copy(alpha = 0.28f)
-                    )
+                        .padding(horizontal = 6.dp)
                 )
                 Text(
                     text = formatPlaybackTime(durationMs),
@@ -1486,7 +2040,7 @@ private fun PortraitHalfScreenBoxOverlay(
                 }
                 IconButton(onClick = onToggleMute, modifier = Modifier.size(30.dp)) {
                     Icon(
-                        imageVector = if (isMuted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
+                        imageVector = if (isMuted) OvsIcons.volumeOff() else OvsIcons.volumeUp(),
                         contentDescription = "Mute",
                         tint = if (isMuted) MaterialTheme.colorScheme.error else overlayInk,
                         modifier = Modifier.size(18.dp)
@@ -1494,7 +2048,7 @@ private fun PortraitHalfScreenBoxOverlay(
                 }
                 IconButton(onClick = onEnterFullscreen, modifier = Modifier.size(32.dp)) {
                     Icon(
-                        imageVector = Icons.Rounded.Fullscreen,
+                        imageVector = OvsIcons.fullscreen(),
                         contentDescription = "Fullscreen",
                         tint = overlayInk,
                         modifier = Modifier.size(22.dp)
@@ -1682,14 +2236,16 @@ private fun PortraitCompanionPanel(
         ) {
             itemsIndexed(media.queueList, key = { idx, item -> "companion_${idx}_${item.id}" }) { idx, qItem ->
                 val isPlayingItem = idx == media.queueIndex
+                val designStyle = LocalDesignStyle.current
+                val cardShape = RoundedCornerShape(designStyle.cardCornerRadius)
                 Surface(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
+                        .clip(cardShape)
                         .clickable { onPlayQueueIndex(idx) },
-                    shape = RoundedCornerShape(14.dp),
-                    color = if (isPlayingItem) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceContainer,
-                    border = if (isPlayingItem) BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)) else null
+                    shape = cardShape,
+                    color = cardSurfaceColorFor(designStyle, isSelected = isPlayingItem),
+                    border = cardBorderFor(designStyle, isSelected = isPlayingItem)
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
@@ -1731,12 +2287,14 @@ private fun CompanionActionPill(
     active: Boolean,
     onClick: () -> Unit
 ) {
+    val designStyle = LocalDesignStyle.current
+    val chipShape = RoundedCornerShape(designStyle.chipCornerRadius)
     Surface(
-        shape = RoundedCornerShape(999.dp),
+        shape = chipShape,
         color = if (active) MaterialTheme.colorScheme.primary.copy(alpha = 0.18f) else MaterialTheme.colorScheme.surfaceContainer,
-        border = if (active) BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)) else null,
+        border = if (active) BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)) else cardBorderFor(designStyle),
         modifier = Modifier
-            .clip(RoundedCornerShape(999.dp))
+            .clip(chipShape)
             .clickable(onClick = onClick)
     ) {
         Row(
@@ -1833,18 +2391,24 @@ private fun ColorOsTheaterHudOverlay(
     onPlayPause: () -> Unit,
     onNext: () -> Unit,
     onToggleMute: () -> Unit,
-    onOpenVolumeBoost: () -> Unit
+    onOpenVolumeBoost: () -> Unit,
+    decoderLabel: String = "HW",
+    onOpenAudio: () -> Unit = {},
+    onOpenSubtitles: () -> Unit = {},
+    onCycleDecoder: () -> Unit = {}
 ) {
     var isScrubbing by remember { mutableStateOf(false) }
     var scrubValue by remember { mutableFloatStateOf(0f) }
     var scrubTargetMs by remember { mutableStateOf(0L) }
+    var scrubStartPositionMs by remember { mutableStateOf(0L) }
 
     val safeDuration = durationMs.coerceAtLeast(1L)
     val sliderFraction = if (isScrubbing) scrubValue else (positionMs.toDouble() / safeDuration.toDouble()).toFloat().coerceIn(0f, 1f)
     val displayedPositionMs = if (isScrubbing) scrubTargetMs else positionMs
 
-    val overlayInk = MaterialTheme.colorScheme.onBackground
-    val overlayScrim = MaterialTheme.colorScheme.scrim
+    val preset = LocalDesignStyle.current.preset
+    val overlayInk = Color.White
+    val overlayScrim = Color.Black
     Box(modifier = Modifier.fillMaxSize()) {
         Row(
             modifier = Modifier
@@ -1860,7 +2424,7 @@ private fun ColorOsTheaterHudOverlay(
                 onClick = onBackMinimize,
                 modifier = Modifier.size(48.dp)
             ) {
-                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back", tint = overlayInk)
+                Icon(OvsIcons.back(), contentDescription = "Back", tint = overlayInk)
             }
             Text(
                 text = title,
@@ -1878,20 +2442,19 @@ private fun ColorOsTheaterHudOverlay(
             }
             if (isPipAllowed) {
                 IconButton(onClick = onEnterPip) {
-                    Icon(Icons.Rounded.PictureInPictureAlt, contentDescription = "Floating Window", tint = overlayInk)
+                    Icon(OvsIcons.pip(), contentDescription = "Floating Window", tint = overlayInk)
                 }
             }
             IconButton(onClick = onOpenQueue) {
-                Icon(Icons.AutoMirrored.Rounded.QueueMusic, contentDescription = "Playlist Queue", tint = overlayInk)
+                Icon(OvsIcons.queue(), contentDescription = "Playlist Queue", tint = overlayInk)
             }
-            IconButton(onClick = onOpenMore) {
-                Icon(Icons.Rounded.MoreVert, contentDescription = "Playback Settings", tint = overlayInk)
-            }
+            PlayerStyledMoreButton(onClick = onOpenMore)
         }
 
         Surface(
             shape = CircleShape,
-            color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f),
+            color = Color.Black.copy(alpha = 0.55f),
+            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
             modifier = Modifier
                 .align(Alignment.CenterStart)
                 .displayCutoutPadding()
@@ -1901,8 +2464,22 @@ private fun ColorOsTheaterHudOverlay(
                 .clickable(onClick = onLockControls)
         ) {
             Box(contentAlignment = Alignment.Center) {
-                Icon(Icons.Rounded.Lock, contentDescription = "Lock screen", tint = overlayInk, modifier = Modifier.size(20.dp))
+                Icon(OvsIcons.vault(), contentDescription = "Lock screen", tint = overlayInk, modifier = Modifier.size(20.dp))
             }
+        }
+
+        if (preset == DesignPreset.CINEMA) {
+            PlayerTransportCluster(
+                isPlaying = status == PlaybackStatus.PLAYING,
+                hasPrevious = hasPrevious,
+                hasNext = hasNext,
+                primarySize = 70.dp,
+                secondarySize = 48.dp,
+                onPrevious = onPrevious,
+                onPlayPause = onPlayPause,
+                onNext = onNext,
+                modifier = Modifier.align(Alignment.Center)
+            )
         }
 
         Column(
@@ -1994,11 +2571,15 @@ private fun ColorOsTheaterHudOverlay(
                     style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                     color = overlayInk
                 )
-                Slider(
-                    value = sliderFraction,
-                    enabled = durationMs > 0L && isSeekable,
-                    onValueChange = { fraction ->
+                DesignAwarePlayerSeekbar(
+                    fraction = sliderFraction,
+                    enabled = durationMs > 0L,
+                    isScrubbing = isScrubbing,
+                    displayedPositionMs = displayedPositionMs,
+                    scrubDeltaMs = if (isScrubbing) scrubTargetMs - scrubStartPositionMs else 0L,
+                    onFractionChange = { fraction ->
                         if (!isScrubbing) {
+                            scrubStartPositionMs = positionMs
                             isScrubbing = true
                             onScrubbingChanged(true)
                         }
@@ -2010,21 +2591,18 @@ private fun ColorOsTheaterHudOverlay(
                             onScrubTo(nextMs)
                         }
                     },
-                    onValueChangeFinished = {
+                    onChangeFinished = { finalFraction ->
                         val maxTarget = if (durationMs > 1_000L) durationMs - 1_000L else durationMs
-                        val target = scrubTargetMs.coerceIn(0L, maxTarget)
+                        val target = (finalFraction.toDouble() * safeDuration.toDouble()).toLong().coerceIn(0L, maxTarget)
+                        scrubValue = finalFraction
+                        scrubTargetMs = target
                         isScrubbing = false
                         onScrubbingChanged(false)
                         onSeekTo(target)
                     },
                     modifier = Modifier
                         .weight(1f)
-                        .padding(horizontal = 8.dp),
-                    colors = SliderDefaults.colors(
-                        thumbColor = overlayInk,
-                        activeTrackColor = MaterialTheme.colorScheme.primary,
-                        inactiveTrackColor = overlayInk.copy(alpha = 0.28f)
-                    )
+                        .padding(horizontal = if (preset == DesignPreset.COMPACT) 4.dp else 8.dp)
                 )
                 Text(
                     text = formatPlaybackTime(durationMs),
@@ -2033,92 +2611,161 @@ private fun ColorOsTheaterHudOverlay(
                 )
                 Spacer(modifier = Modifier.width(4.dp))
                 IconButton(onClick = onQuickRotate, modifier = Modifier.size(36.dp)) {
-                    Icon(Icons.Rounded.ScreenRotation, contentDescription = "Rotate", tint = overlayInk, modifier = Modifier.size(20.dp))
+                    Icon(OvsIcons.rotate(), contentDescription = "Rotate", tint = overlayInk, modifier = Modifier.size(20.dp))
                 }
                 IconButton(onClick = onBackExitFullscreen, modifier = Modifier.size(36.dp)) {
-                    Icon(Icons.Rounded.FullscreenExit, contentDescription = "Exit fullscreen", tint = overlayInk, modifier = Modifier.size(21.dp))
+                    Icon(OvsIcons.fullscreenExit(), contentDescription = "Exit fullscreen", tint = overlayInk, modifier = Modifier.size(21.dp))
                 }
             }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                if (!isEffectivelyAudioOnly) {
-                    Row(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(12.dp))
-                            .clickable(onClick = onCycleAspectRatio)
-                            .padding(horizontal = 8.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(Icons.Rounded.AspectRatio, contentDescription = "Aspect Ratio", tint = overlayInk, modifier = Modifier.size(20.dp))
-                        Spacer(modifier = Modifier.width(5.dp))
-                        Text(aspectRatioMode.label, style = MaterialTheme.typography.labelSmall, color = overlayInk)
-                    }
-                } else {
-                    Spacer(modifier = Modifier.width(64.dp))
-                }
-
+            val bottomControlsContent: @Composable () -> Unit = {
                 Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .then(
+                            if (preset == DesignPreset.MODERN) {
+                                Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                            } else {
+                                Modifier
+                            }
+                        ),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(14.dp)
+                    horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    IconButton(onClick = onPrevious, enabled = hasPrevious, modifier = Modifier.size(44.dp)) {
-                        Icon(
-                            imageVector = Icons.Rounded.SkipPrevious,
-                            contentDescription = "Previous",
-                            tint = if (hasPrevious) overlayInk else overlayInk.copy(alpha = 0.35f),
-                            modifier = Modifier.size(32.dp)
-                        )
+                    if (!isEffectivelyAudioOnly) {
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable(onClick = onCycleAspectRatio)
+                                .padding(horizontal = 8.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(OvsIcons.aspectRatio(), contentDescription = "Aspect Ratio", tint = overlayInk, modifier = Modifier.size(20.dp))
+                            Spacer(modifier = Modifier.width(5.dp))
+                            Text(aspectRatioMode.label, style = MaterialTheme.typography.labelSmall, color = overlayInk)
+                        }
+                    } else {
+                        Spacer(modifier = Modifier.width(64.dp))
                     }
-                    IconButton(onClick = onPlayPause, modifier = Modifier.size(56.dp)) {
-                        Icon(
-                            imageVector = if (status == PlaybackStatus.PLAYING) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
-                            contentDescription = "Play/Pause",
-                            tint = overlayInk,
-                            modifier = Modifier.size(42.dp)
-                        )
-                    }
-                    IconButton(onClick = onNext, enabled = hasNext, modifier = Modifier.size(44.dp)) {
-                        Icon(
-                            imageVector = Icons.Rounded.SkipNext,
-                            contentDescription = "Next",
-                            tint = if (hasNext) overlayInk else overlayInk.copy(alpha = 0.35f),
-                            modifier = Modifier.size(32.dp)
-                        )
-                    }
-                }
 
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = onToggleMute, modifier = Modifier.size(38.dp)) {
-                        Icon(
-                            imageVector = if (isMuted) Icons.AutoMirrored.Rounded.VolumeOff else Icons.AutoMirrored.Rounded.VolumeUp,
-                            contentDescription = "Mute",
-                            tint = if (isMuted) MaterialTheme.colorScheme.error else overlayInk,
-                            modifier = Modifier.size(21.dp)
-                        )
+                    when (preset) {
+                        DesignPreset.CINEMA -> {
+                            // Play/Pause is centered in Cinema; keep quick Fit + Sound/EQ prominent
+                            Spacer(modifier = Modifier.weight(1f))
+                        }
+                        DesignPreset.COMPACT -> {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                PlayerStyledControlButton(
+                                    icon = if (status == PlaybackStatus.PLAYING) OvsIcons.pause() else OvsIcons.play(),
+                                    contentDescription = "Play/Pause",
+                                    isPrimary = true,
+                                    buttonSize = 40.dp,
+                                    iconSize = 26.dp,
+                                    onClick = onPlayPause
+                                )
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = Color.Black.copy(alpha = 0.55f),
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .clickable(onClick = onOpenAudio)
+                                ) {
+                                    Text(
+                                        text = "Audio",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = overlayInk,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                    )
+                                }
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = Color.Black.copy(alpha = 0.55f),
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .clickable(onClick = onOpenSubtitles)
+                                ) {
+                                    Text(
+                                        text = "Sub",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = overlayInk,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                    )
+                                }
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.22f),
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .clickable(onClick = onCycleDecoder)
+                                ) {
+                                    Text(
+                                        text = decoderLabel,
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                    )
+                                }
+                            }
+                        }
+                        else -> {
+                            PlayerTransportCluster(
+                                isPlaying = status == PlaybackStatus.PLAYING,
+                                hasPrevious = hasPrevious,
+                                hasNext = hasNext,
+                                primarySize = 50.dp,
+                                secondarySize = 40.dp,
+                                onPrevious = onPrevious,
+                                onPlayPause = onPlayPause,
+                                onNext = onNext
+                            )
+                        }
                     }
-                    Row(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(12.dp))
-                            .clickable(onClick = onOpenVolumeBoost)
-                            .padding(horizontal = 6.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.GraphicEq,
-                            contentDescription = "Sound and EQ",
-                            tint = if (!isMuted && softwareVolumePercent > 100) MaterialTheme.colorScheme.primary else overlayInk,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        if (!isMuted && softwareVolumePercent > 100) {
-                            Spacer(modifier = Modifier.width(3.dp))
-                            Text("${softwareVolumePercent}%", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(onClick = onToggleMute, modifier = Modifier.size(38.dp)) {
+                            Icon(
+                                imageVector = if (isMuted) OvsIcons.volumeOff() else OvsIcons.volumeUp(),
+                                contentDescription = "Mute",
+                                tint = if (isMuted) MaterialTheme.colorScheme.error else overlayInk,
+                                modifier = Modifier.size(21.dp)
+                            )
+                        }
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable(onClick = onOpenVolumeBoost)
+                                .padding(horizontal = 6.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = OvsIcons.eq(),
+                                contentDescription = "Sound and EQ",
+                                tint = if (!isMuted && softwareVolumePercent > 100) MaterialTheme.colorScheme.primary else overlayInk,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            if (!isMuted && softwareVolumePercent > 100) {
+                                Spacer(modifier = Modifier.width(3.dp))
+                                Text("${softwareVolumePercent}%", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                            }
                         }
                     }
                 }
+            }
+
+            if (preset == DesignPreset.MODERN) {
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = Color.Black.copy(alpha = 0.62f),
+                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    bottomControlsContent()
+                }
+            } else {
+                bottomControlsContent()
             }
         }
     }
@@ -2152,8 +2799,10 @@ private fun AdaptiveRightDrawerOrSheet(
     onDismiss: () -> Unit,
     content: @Composable ColumnScope.() -> Unit
 ) {
+    val designStyle = LocalDesignStyle.current
     val drawerScrim = MaterialTheme.colorScheme.scrim.copy(alpha = 0.72f)
-    val drawerSurface = MaterialTheme.colorScheme.surfaceContainerHigh
+    val drawerSurface = sheetSurfaceColorFor(designStyle)
+    val drawerBorder = sheetBorderFor(designStyle)
     if (isLandscape) {
         Box(
             modifier = Modifier
@@ -2179,8 +2828,9 @@ private fun AdaptiveRightDrawerOrSheet(
                         indication = null,
                         onClick = {}
                     ),
-                shape = RoundedCornerShape(20.dp),
-                color = drawerSurface
+                shape = RoundedCornerShape(designStyle.sheetCornerRadius),
+                color = drawerSurface,
+                border = drawerBorder
             ) {
                 Column(
                     modifier = Modifier
@@ -2191,22 +2841,25 @@ private fun AdaptiveRightDrawerOrSheet(
             }
         }
     } else {
-            val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-            ModalBottomSheet(
-                onDismissRequest = onDismiss,
-                sheetState = sheetState,
-                shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
-                containerColor = drawerSurface,
-                scrimColor = drawerScrim
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .navigationBarsPadding()
-                        .heightIn(max = 560.dp),
-                    content = content
-                )
-            }
+        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+        ModalBottomSheet(
+            onDismissRequest = onDismiss,
+            sheetState = sheetState,
+            shape = RoundedCornerShape(
+                topStart = designStyle.sheetCornerRadius,
+                topEnd = designStyle.sheetCornerRadius
+            ),
+            containerColor = drawerSurface,
+            scrimColor = drawerScrim
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .heightIn(max = 560.dp),
+                content = content
+            )
+        }
     }
 }
 
@@ -2217,6 +2870,7 @@ private fun PlaylistQueueDrawerSheet(
     onDismiss: () -> Unit,
     onSelectIndex: (Int) -> Unit
 ) {
+    val designStyle = LocalDesignStyle.current
     AdaptiveRightDrawerOrSheet(isLandscape = isLandscape, onDismiss = onDismiss) {
         Row(
             modifier = Modifier
@@ -2226,36 +2880,45 @@ private fun PlaylistQueueDrawerSheet(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text("Playlist (${media.queueList.size})", style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onSurface)
-            IconButton(onClick = onDismiss) { Icon(Icons.Rounded.Close, contentDescription = "Close", tint = MaterialTheme.colorScheme.onSurfaceVariant) }
+            IconButton(onClick = onDismiss) { Icon(OvsIcons.close(), contentDescription = "Close", tint = MaterialTheme.colorScheme.onSurfaceVariant) }
         }
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
         LazyColumn(
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(1f, fill = false)
-                .heightIn(max = 460.dp)
+                .heightIn(max = 460.dp),
+            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             itemsIndexed(media.queueList, key = { idx, item -> "${idx}_${item.id}" }) { idx, qItem ->
                 val isPlaying = idx == media.queueIndex
-                Row(
+                val cardShape = RoundedCornerShape(designStyle.cardCornerRadius)
+                Surface(
+                    shape = cardShape,
+                    color = cardSurfaceColorFor(designStyle, isSelected = isPlaying),
+                    border = cardBorderFor(designStyle, isSelected = isPlaying),
                     modifier = Modifier
                         .fillMaxWidth()
+                        .clip(cardShape)
                         .clickable { onSelectIndex(idx) }
-                        .background(if (isPlaying) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f) else Color.Transparent)
-                        .padding(horizontal = 18.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("${idx + 1}", style = MaterialTheme.typography.labelMedium, color = if (isPlaying) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.width(26.dp))
-                    Text(
-                        text = qItem.title,
-                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = if (isPlaying) FontWeight.SemiBold else FontWeight.Normal),
-                        color = if (isPlaying) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(formatPlaybackTime(qItem.durationMs), style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("${idx + 1}", style = MaterialTheme.typography.labelMedium, color = if (isPlaying) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.width(26.dp))
+                        Text(
+                            text = qItem.title,
+                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = if (isPlaying) FontWeight.SemiBold else FontWeight.Normal),
+                            color = if (isPlaying) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(formatPlaybackTime(qItem.durationMs), style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                 }
             }
         }
@@ -2275,6 +2938,7 @@ private fun VolumeBoostDrawerSheet(
     onAudioChannelModeSelected: (AudioChannelMode) -> Unit,
     onResetSoundSettings: () -> Unit
 ) {
+    val designStyle = LocalDesignStyle.current
     val engineState = uiState.engineState
     val sound = uiState.soundSettings
     AdaptiveRightDrawerOrSheet(isLandscape = isLandscape, onDismiss = onDismiss) {
@@ -2286,7 +2950,7 @@ private fun VolumeBoostDrawerSheet(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text("Audio, Boost & Profiles", style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onSurface)
-            IconButton(onClick = onDismiss) { Icon(Icons.Rounded.Close, contentDescription = "Close", tint = MaterialTheme.colorScheme.onSurfaceVariant) }
+            IconButton(onClick = onDismiss) { Icon(OvsIcons.close(), contentDescription = "Close", tint = MaterialTheme.colorScheme.onSurfaceVariant) }
         }
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
         Column(
@@ -2323,12 +2987,14 @@ private fun VolumeBoostDrawerSheet(
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 AudioChannelMode.entries.forEach { ch ->
                     val selected = sound.channelMode == ch
+                    val chipShape = RoundedCornerShape(designStyle.chipCornerRadius)
                     Surface(
-                        shape = RoundedCornerShape(999.dp),
-                        color = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.22f) else MaterialTheme.colorScheme.surfaceContainer,
+                        shape = chipShape,
+                        color = cardSurfaceColorFor(designStyle, isSelected = selected),
+                        border = cardBorderFor(designStyle, isSelected = selected),
                         modifier = Modifier
                             .weight(1f)
-                            .clip(RoundedCornerShape(999.dp))
+                            .clip(chipShape)
                             .clickable { onAudioChannelModeSelected(ch) }
                     ) {
                         Text(
@@ -2408,6 +3074,7 @@ private fun PlaybackSettingsDrawerSheet(
     onDeleteCurrentMedia: () -> Unit
 ) {
     val context = LocalContext.current
+    val designStyle = LocalDesignStyle.current
     val media = uiState.media ?: return
     val engineState = uiState.engineState
     var currentPage by remember(initialPage) { mutableStateOf(initialPage) }
@@ -2435,14 +3102,20 @@ private fun PlaybackSettingsDrawerSheet(
                 modifier = Modifier.weight(1f)
             )
             IconButton(onClick = onDismiss) {
-                Icon(Icons.Rounded.Close, contentDescription = "Close", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                Icon(OvsIcons.close(), contentDescription = "Close", tint = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
 
-        // JioHotstar-style 4-category segmented switcher
+        val tabContainerShape = RoundedCornerShape(
+            if (designStyle.sheetStyle == SheetVisualStyle.PILL_TABS) 999.dp else designStyle.cardCornerRadius
+        )
+        val tabItemShape = RoundedCornerShape(
+            if (designStyle.sheetStyle == SheetVisualStyle.PILL_TABS) 999.dp else designStyle.chipCornerRadius
+        )
         Surface(
-            shape = RoundedCornerShape(14.dp),
+            shape = tabContainerShape,
             color = MaterialTheme.colorScheme.surfaceContainer,
+            border = cardBorderFor(designStyle),
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp, vertical = 4.dp)
@@ -2456,11 +3129,11 @@ private fun PlaybackSettingsDrawerSheet(
                 SettingsDrawerPage.entries.forEach { tab ->
                     val selected = currentPage == tab
                     Surface(
-                        shape = RoundedCornerShape(10.dp),
+                        shape = tabItemShape,
                         color = if (selected) MaterialTheme.colorScheme.primary else Color.Transparent,
                         modifier = Modifier
                             .weight(1f)
-                            .clip(RoundedCornerShape(10.dp))
+                            .clip(tabItemShape)
                             .clickable { currentPage = tab }
                     ) {
                         Text(
@@ -2495,13 +3168,14 @@ private fun PlaybackSettingsDrawerSheet(
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         SPEED_OPTIONS.forEach { spd ->
                             val selected = abs(engineState.speed - spd) < 0.01f
+                            val optionShape = RoundedCornerShape(designStyle.cardCornerRadius)
                             Surface(
-                                shape = RoundedCornerShape(12.dp),
-                                color = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.22f) else MaterialTheme.colorScheme.surfaceContainer,
-                                border = if (selected) BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)) else null,
+                                shape = optionShape,
+                                color = cardSurfaceColorFor(designStyle, isSelected = selected),
+                                border = cardBorderFor(designStyle, isSelected = selected),
                                 modifier = Modifier
                                     .weight(1f)
-                                    .clip(RoundedCornerShape(12.dp))
+                                    .clip(optionShape)
                                     .clickable { onSpeedSelected(spd) }
                             ) {
                                 Text(
@@ -2539,13 +3213,14 @@ private fun PlaybackSettingsDrawerSheet(
                                 DecoderMode.SW to "SW"
                             ).forEach { (mode, label) ->
                                 val selected = engineState.decoderMode == mode
+                                val optionShape = RoundedCornerShape(designStyle.cardCornerRadius)
                                 Surface(
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.22f) else MaterialTheme.colorScheme.surfaceContainer,
-                                    border = if (selected) BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)) else null,
+                                    shape = optionShape,
+                                    color = cardSurfaceColorFor(designStyle, isSelected = selected),
+                                    border = cardBorderFor(designStyle, isSelected = selected),
                                     modifier = Modifier
                                         .weight(1f)
-                                        .clip(RoundedCornerShape(12.dp))
+                                        .clip(optionShape)
                                         .clickable {
                                             onSwitchDecoderMode(mode)
                                             onDismiss()
@@ -2568,7 +3243,7 @@ private fun PlaybackSettingsDrawerSheet(
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         QuickActionTile(
-                            icon = Icons.Rounded.Repeat,
+                            icon = OvsIcons.repeat(),
                             label = when {
                                 uiState.abRepeatState.isActive -> "A-B On"
                                 uiState.abRepeatState.pointAMs != null -> "Set B"
@@ -2579,14 +3254,14 @@ private fun PlaybackSettingsDrawerSheet(
                             modifier = Modifier.weight(1f)
                         )
                         QuickActionTile(
-                            icon = Icons.Rounded.Repeat,
+                            icon = OvsIcons.repeat(),
                             label = uiState.repeatMode.label,
                             active = uiState.repeatMode != RepeatMode.OFF,
                             onClick = onCycleRepeatMode,
                             modifier = Modifier.weight(1f)
                         )
                         QuickActionTile(
-                            icon = Icons.Rounded.Timer,
+                            icon = OvsIcons.timer(),
                             label = uiState.sleepTimerState.remainingMs?.let { formatPlaybackTime(it) }
                                 ?: if (uiState.sleepTimerState.option == SleepTimerOption.END_OF_MEDIA) "End"
                                 else "Sleep",
@@ -2806,13 +3481,14 @@ private fun PlaybackSettingsDrawerSheet(
                                 AspectRatioMode.ORIGINAL
                             ).forEach { mode ->
                                 val selected = engineState.aspectRatioMode == mode
+                                val optionShape = RoundedCornerShape(designStyle.cardCornerRadius)
                                 Surface(
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.22f) else MaterialTheme.colorScheme.surfaceContainer,
-                                    border = if (selected) BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)) else null,
+                                    shape = optionShape,
+                                    color = cardSurfaceColorFor(designStyle, isSelected = selected),
+                                    border = cardBorderFor(designStyle, isSelected = selected),
                                     modifier = Modifier
                                         .weight(1f)
-                                        .clip(RoundedCornerShape(12.dp))
+                                        .clip(optionShape)
                                         .clickable { onAspectRatioSelected(mode) }
                                 ) {
                                     Text(
@@ -2833,7 +3509,7 @@ private fun PlaybackSettingsDrawerSheet(
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (!uiState.isEffectiveAudioOnly && !uiState.isCurrentMediaPrivate) {
                             QuickActionTile(
-                                icon = Icons.Rounded.CameraAlt,
+                                icon = OvsIcons.cameraAlt(),
                                 label = "Screenshot",
                                 active = false,
                                 onClick = onCaptureScreenshot,
@@ -2842,7 +3518,7 @@ private fun PlaybackSettingsDrawerSheet(
                         }
                         if (!uiState.isCurrentMediaPrivate) {
                             QuickActionTile(
-                                icon = Icons.Rounded.Share,
+                                icon = OvsIcons.share(),
                                 label = "Share",
                                 active = false,
                                 onClick = {
@@ -2853,7 +3529,7 @@ private fun PlaybackSettingsDrawerSheet(
                             )
                         }
                         QuickActionTile(
-                            icon = Icons.Rounded.Headphones,
+                            icon = OvsIcons.headphones(),
                             label = "Audio Only",
                             active = uiState.isEffectiveAudioOnly,
                             enabled = !media.isAudioOnly,
@@ -2861,7 +3537,7 @@ private fun PlaybackSettingsDrawerSheet(
                             modifier = Modifier.weight(1f)
                         )
                         QuickActionTile(
-                            icon = Icons.Rounded.DeleteOutline,
+                            icon = OvsIcons.delete(),
                             label = "Delete",
                             active = false,
                             onClick = { showDeleteConfirm = true },
@@ -2909,8 +3585,9 @@ private fun PlaybackSettingsDrawerSheet(
                         engineState.videoBitDepth?.takeIf { it.isNotBlank() }
                     ).joinToString(" • ")
                     Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainer,
+                        shape = RoundedCornerShape(designStyle.cardCornerRadius),
+                        color = cardSurfaceColorFor(designStyle),
+                        border = cardBorderFor(designStyle),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Column(
@@ -3066,12 +3743,15 @@ private fun QuickActionTile(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val designStyle = LocalDesignStyle.current
+    val cardShape = RoundedCornerShape(designStyle.cardCornerRadius)
     Surface(
         modifier = modifier
-            .clip(RoundedCornerShape(14.dp))
+            .clip(cardShape)
             .clickable(enabled = enabled, onClick = onClick),
-        shape = RoundedCornerShape(14.dp),
-        color = if (active) MaterialTheme.colorScheme.primary.copy(alpha = 0.20f) else MaterialTheme.colorScheme.surfaceContainer
+        shape = cardShape,
+        color = cardSurfaceColorFor(designStyle, isSelected = active),
+        border = cardBorderFor(designStyle, isSelected = active)
     ) {
         Column(modifier = Modifier.padding(horizontal = 4.dp, vertical = 10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             Icon(
@@ -3231,10 +3911,48 @@ private fun formatSpeedLabel(speed: Float): String {
     }
 }
 
-private class SurfaceContainerTag(
-    val surfaceView: SurfaceView,
-    val holderCallback: SurfaceHolder.Callback,
-    val updateLayout: (Int, Int, Float, AspectRatioMode) -> Unit
+private class DelegatingTextureView(context: Context) : TextureView(context) {
+    var appSurfaceTextureListener: SurfaceTextureListener? = null
+    private var playerSurfaceTextureListener: SurfaceTextureListener? = null
+
+    private val dispatcher = object : SurfaceTextureListener {
+        override fun onSurfaceTextureAvailable(surface: SurfaceTexture, width: Int, height: Int) {
+            appSurfaceTextureListener?.onSurfaceTextureAvailable(surface, width, height)
+            playerSurfaceTextureListener?.onSurfaceTextureAvailable(surface, width, height)
+        }
+
+        override fun onSurfaceTextureSizeChanged(surface: SurfaceTexture, width: Int, height: Int) {
+            appSurfaceTextureListener?.onSurfaceTextureSizeChanged(surface, width, height)
+            playerSurfaceTextureListener?.onSurfaceTextureSizeChanged(surface, width, height)
+        }
+
+        override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {
+            appSurfaceTextureListener?.onSurfaceTextureDestroyed(surface)
+            return playerSurfaceTextureListener?.onSurfaceTextureDestroyed(surface) ?: true
+        }
+
+        override fun onSurfaceTextureUpdated(surface: SurfaceTexture) {
+            appSurfaceTextureListener?.onSurfaceTextureUpdated(surface)
+            playerSurfaceTextureListener?.onSurfaceTextureUpdated(surface)
+        }
+    }
+
+    init {
+        super.setSurfaceTextureListener(dispatcher)
+    }
+
+    override fun getSurfaceTextureListener(): SurfaceTextureListener? = playerSurfaceTextureListener
+
+    override fun setSurfaceTextureListener(listener: SurfaceTextureListener?) {
+        playerSurfaceTextureListener = listener
+    }
+}
+
+private class TextureContainerTag(
+    val textureView: DelegatingTextureView,
+    val stListener: TextureView.SurfaceTextureListener,
+    val updateLayout: (Int, Int, Float, AspectRatioMode) -> Unit,
+    var lastReportedSurfaceTexture: SurfaceTexture? = null
 )
 
 private fun computeSurfaceLayoutSize(
@@ -3298,13 +4016,13 @@ private fun PlayerSubtitleOverlay(
     ) {
         Text(
             text = cues.joinToString("\n"),
-            color = MaterialTheme.colorScheme.onBackground,
+            color = Color.White,
             fontSize = fontSize,
             fontWeight = FontWeight.Medium,
             textAlign = TextAlign.Center,
             style = MaterialTheme.typography.bodyLarge.copy(
                 shadow = Shadow(
-                    color = MaterialTheme.colorScheme.scrim,
+                    color = Color.Black,
                     offset = Offset(0f, 1.5f),
                     blurRadius = 6f
                 )
@@ -3331,4 +4049,105 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
     is Activity -> this
     is ContextWrapper -> baseContext.findActivity()
     else -> null
+}
+
+@Composable
+private fun PlayerVideoTextureCanvas(
+    surfaceLayoutNonce: Int,
+    shouldKeepScreenOn: Boolean,
+    videoWidth: Int,
+    videoHeight: Int,
+    videoPixelAspectRatio: Float,
+    aspectRatioMode: AspectRatioMode,
+    onRegisterSurfaceView: (TextureView) -> Unit,
+    onUnregisterSurfaceView: (TextureView) -> Unit,
+    onSurfaceViewCreated: (TextureView, Int, Int) -> Unit,
+    onSurfaceViewChanged: (TextureView, Int, Int, Int) -> Unit,
+    onSurfaceViewDestroyed: (TextureView) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val reg by rememberUpdatedState(onRegisterSurfaceView)
+    val unreg by rememberUpdatedState(onUnregisterSurfaceView)
+    val created by rememberUpdatedState(onSurfaceViewCreated)
+    val changed by rememberUpdatedState(onSurfaceViewChanged)
+    val destroyed by rememberUpdatedState(onSurfaceViewDestroyed)
+
+    BoxWithConstraints(
+        modifier = modifier,
+        contentAlignment = Alignment.Center
+    ) {
+        val (w, h) = computeSurfaceLayoutSize(
+            constraints.maxWidth,
+            constraints.maxHeight,
+            videoWidth,
+            videoHeight,
+            videoPixelAspectRatio,
+            aspectRatioMode
+        )
+        val d = LocalDensity.current
+        val wDp = with(d) { w.toDp() }
+        val hDp = with(d) { h.toDp() }
+
+        key(surfaceLayoutNonce) {
+            AndroidView(
+                modifier = Modifier.size(wDp, hDp),
+                factory = { ctx ->
+                    val tv = DelegatingTextureView(ctx).apply {
+                        keepScreenOn = shouldKeepScreenOn
+                        isOpaque = true
+                    }
+                    val l = object : TextureView.SurfaceTextureListener {
+                        override fun onSurfaceTextureAvailable(
+                            s: SurfaceTexture,
+                            vw: Int,
+                            vh: Int
+                        ) {
+                            (tv.tag as? TextureContainerTag)?.lastReportedSurfaceTexture = s
+                            created(tv, vw, vh)
+                            changed(tv, 0, vw, vh)
+                        }
+
+                        override fun onSurfaceTextureSizeChanged(
+                            s: SurfaceTexture,
+                            vw: Int,
+                            vh: Int
+                        ) {
+                            changed(tv, 0, vw, vh)
+                        }
+
+                        override fun onSurfaceTextureDestroyed(s: SurfaceTexture): Boolean {
+                            (tv.tag as? TextureContainerTag)?.lastReportedSurfaceTexture = null
+                            destroyed(tv)
+                            return true
+                        }
+
+                        override fun onSurfaceTextureUpdated(s: SurfaceTexture) = Unit
+                    }
+                    tv.tag = TextureContainerTag(tv, l, { _, _, _, _ -> })
+                    tv.appSurfaceTextureListener = l
+                    reg(tv)
+                    if (tv.isAvailable && tv.surfaceTexture != null) {
+                        (tv.tag as? TextureContainerTag)?.lastReportedSurfaceTexture = tv.surfaceTexture
+                        created(tv, tv.width, tv.height)
+                        changed(tv, 0, tv.width, tv.height)
+                    }
+                    tv
+                },
+                update = { tv ->
+                    if (tv.keepScreenOn != shouldKeepScreenOn) {
+                        tv.keepScreenOn = shouldKeepScreenOn
+                    }
+                },
+                onRelease = { tv ->
+                    val tag = tv.tag as? TextureContainerTag
+                    if (tag?.lastReportedSurfaceTexture != null) {
+                        tag.lastReportedSurfaceTexture = null
+                        destroyed(tv)
+                    }
+                    tv.appSurfaceTextureListener = null
+                    unreg(tv)
+                }
+            )
+        }
+    }
 }

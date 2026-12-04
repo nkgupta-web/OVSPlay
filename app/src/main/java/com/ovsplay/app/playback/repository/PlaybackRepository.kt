@@ -13,7 +13,7 @@ import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
-import android.view.SurfaceView
+import android.view.TextureView
 import androidx.annotation.OptIn
 import androidx.core.content.ContextCompat
 import androidx.media3.common.Player
@@ -135,6 +135,9 @@ class PlaybackRepository(
     val frozenFrameOverlay: StateFlow<Bitmap?> = engine.frozenFrameOverlay
 
     private var lastHandledEndUri: String? = null
+    private var lastHandledErrorUri: String? = null
+    private var lastSavedPausedUri: String? = null
+    private var lastSavedPausedPosMs: Long = -1L
     private var sleepTimerJob: Job? = null
     private var periodicSaveJob: Job? = null
     private var lastAbJumpTimestampMs: Long = 0L
@@ -247,9 +250,19 @@ class PlaybackRepository(
                     }
                 }
 
-                if (state.status == PlaybackStatus.PAUSED) {
-                    saveCurrentPosition(uriStr, state.positionMs, state.durationMs)
-                    persistSnapshotLocked(active, state, wasPlaying = false)
+                if (state.status == PlaybackStatus.ERROR) {
+                    if (lastHandledErrorUri != uriStr) {
+                        lastHandledErrorUri = uriStr
+                        preferencesRepository.clearResumePosition(uriStr)
+                        preferencesRepository.saveActivePlaybackSnapshot(null)
+                    }
+                } else if (state.status == PlaybackStatus.PAUSED && !state.isSeeking) {
+                    if (lastSavedPausedUri != uriStr || lastSavedPausedPosMs != state.positionMs) {
+                        lastSavedPausedUri = uriStr
+                        lastSavedPausedPosMs = state.positionMs
+                        saveCurrentPosition(uriStr, state.positionMs, state.durationMs)
+                        persistSnapshotLocked(active, state, wasPlaying = false)
+                    }
                 } else if (state.status == PlaybackStatus.ENDED && lastHandledEndUri != uriStr) {
                     lastHandledEndUri = uriStr
                     preferencesRepository.saveResumePosition(
@@ -318,10 +331,10 @@ class PlaybackRepository(
         val devices = audioManager?.getDevices(AudioManager.GET_DEVICES_OUTPUTS) ?: return false
         return devices.any { dev ->
             dev.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
-                dev.type == AudioDeviceInfo.TYPE_BLE_HEADSET ||
-                dev.type == AudioDeviceInfo.TYPE_BLE_SPEAKER ||
-                dev.type == AudioDeviceInfo.TYPE_HEARING_AID ||
-                dev.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO
+                    dev.type == AudioDeviceInfo.TYPE_BLE_HEADSET ||
+                    dev.type == AudioDeviceInfo.TYPE_BLE_SPEAKER ||
+                    dev.type == AudioDeviceInfo.TYPE_HEARING_AID ||
+                    dev.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO
         }
     }
 
@@ -329,13 +342,13 @@ class PlaybackRepository(
         val devices = audioManager?.getDevices(AudioManager.GET_DEVICES_OUTPUTS) ?: return false
         return devices.any { dev ->
             dev.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
-                dev.type == AudioDeviceInfo.TYPE_BLE_HEADSET ||
-                dev.type == AudioDeviceInfo.TYPE_BLE_SPEAKER ||
-                dev.type == AudioDeviceInfo.TYPE_HEARING_AID ||
-                dev.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
-                dev.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
-                dev.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
-                dev.type == AudioDeviceInfo.TYPE_USB_HEADSET
+                    dev.type == AudioDeviceInfo.TYPE_BLE_HEADSET ||
+                    dev.type == AudioDeviceInfo.TYPE_BLE_SPEAKER ||
+                    dev.type == AudioDeviceInfo.TYPE_HEARING_AID ||
+                    dev.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                    dev.type == AudioDeviceInfo.TYPE_WIRED_HEADSET ||
+                    dev.type == AudioDeviceInfo.TYPE_WIRED_HEADPHONES ||
+                    dev.type == AudioDeviceInfo.TYPE_USB_HEADSET
         }
     }
 
@@ -401,15 +414,15 @@ class PlaybackRepository(
     fun hasPrevious(): Boolean {
         val media = _currentMedia.value ?: return false
         return media.queueIndex > 0 ||
-            (_repeatMode.value == RepeatMode.ALL && media.queueList.size > 1) ||
-            (_shuffleEnabled.value && media.queueList.size > 1)
+                (_repeatMode.value == RepeatMode.ALL && media.queueList.size > 1) ||
+                (_shuffleEnabled.value && media.queueList.size > 1)
     }
 
     fun hasNext(): Boolean {
         val media = _currentMedia.value ?: return false
         return media.queueIndex < media.queueList.lastIndex ||
-            (_repeatMode.value == RepeatMode.ALL && media.queueList.size > 1) ||
-            (_shuffleEnabled.value && media.queueList.size > 1)
+                (_repeatMode.value == RepeatMode.ALL && media.queueList.size > 1) ||
+                (_shuffleEnabled.value && media.queueList.size > 1)
     }
 
     fun toggleShuffle() {
@@ -467,6 +480,9 @@ class PlaybackRepository(
     suspend fun openMedia(media: PlaybackMedia) {
         saveActiveProgress()
         lastHandledEndUri = null
+        lastHandledErrorUri = null
+        lastSavedPausedUri = null
+        lastSavedPausedPosMs = -1L
         manualAudioDelayMs = 0L
         clearAbRepeat()
         if (_currentMedia.value != null && _currentMedia.value?.isAudioOnly != media.isAudioOnly) {
@@ -549,8 +565,9 @@ class PlaybackRepository(
     suspend fun retryCurrent() {
         val media = _currentMedia.value ?: return
         val st = engine.state.value
-        val currentPos = st.positionMs
+        val currentPos = if (st.status == PlaybackStatus.ERROR || st.error != null) 0L else st.positionMs
         lastHandledEndUri = null
+        lastHandledErrorUri = null
         val settings = preferencesRepository.settingsFlow.first()
         engine.open(
             uri = media.uri,
@@ -612,13 +629,13 @@ class PlaybackRepository(
 
     fun onPipTransition(enteringPip: Boolean) = engine.onPipTransition(enteringPip)
 
-    fun registerSurfaceView(surfaceView: SurfaceView) = engine.registerSurfaceView(surfaceView)
-    fun unregisterSurfaceView(surfaceView: SurfaceView) = engine.unregisterSurfaceView(surfaceView)
-    fun onSurfaceViewCreated(surfaceView: SurfaceView, width: Int, height: Int) =
-        engine.onSurfaceViewCreated(surfaceView, width, height)
-    fun onSurfaceViewChanged(surfaceView: SurfaceView, width: Int, height: Int, source: String) =
-        engine.onSurfaceViewChanged(surfaceView, width, height, source)
-    fun onSurfaceViewDestroyed(surfaceView: SurfaceView) = engine.onSurfaceViewDestroyed(surfaceView)
+    fun registerSurfaceView(textureView: TextureView) = engine.registerSurfaceView(textureView)
+    fun unregisterSurfaceView(textureView: TextureView) = engine.unregisterSurfaceView(textureView)
+    fun onSurfaceViewCreated(textureView: TextureView, width: Int, height: Int) =
+        engine.onSurfaceViewCreated(textureView, width, height)
+    fun onSurfaceViewChanged(textureView: TextureView, width: Int, height: Int, source: String) =
+        engine.onSurfaceViewChanged(textureView, width, height, source)
+    fun onSurfaceViewDestroyed(textureView: TextureView) = engine.onSurfaceViewDestroyed(textureView)
     fun onTextureFrameRendered() = engine.onTextureFrameRendered()
     fun syncSurfaceSizeAndAspect(reason: String) = engine.syncSurfaceSizeAndAspect(reason)
 
@@ -687,7 +704,7 @@ class PlaybackRepository(
 
     fun togglePlayPause() {
         val wasPlaying = engine.state.value.userWantsPlaying ||
-            engine.state.value.status == PlaybackStatus.PLAYING
+                engine.state.value.status == PlaybackStatus.PLAYING
         if (wasPlaying) {
             engine.captureFrameSnapshot("UserTogglePause", allowThumbnailFallback = false)
         }
@@ -709,10 +726,8 @@ class PlaybackRepository(
     }
 
     fun seekByDeltaMs(deltaMs: Long) {
-        val st = engine.state.value
-        val maxDur = st.durationMs.takeIf { it > 0L } ?: Long.MAX_VALUE
-        val target = (st.positionMs + deltaMs).coerceIn(0L, maxDur)
-        seekTo(target, exact = false)
+        _pendingResumePromptMs.value = null
+        engine.accumulateDoubleTapSeek(deltaMs)
     }
 
     fun playNextAsync() {
@@ -1280,6 +1295,7 @@ class PlaybackRepository(
     private suspend fun saveActiveProgress() {
         val media = _currentMedia.value ?: return
         val st = engine.state.value
+        if (st.status == PlaybackStatus.ERROR || st.error != null) return
         saveCurrentPosition(media.uri.toString(), st.positionMs, st.durationMs)
     }
 

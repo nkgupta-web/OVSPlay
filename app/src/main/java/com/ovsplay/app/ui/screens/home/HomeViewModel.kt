@@ -8,10 +8,13 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.ovsplay.app.core.permissions.MediaPermissionState
 import com.ovsplay.app.core.permissions.MediaPermissionStatus
+import com.ovsplay.app.core.preferences.BadgePreferences
 import com.ovsplay.app.core.preferences.ResumePositionEntry
 import com.ovsplay.app.core.preferences.UserPreferencesRepository
 import com.ovsplay.app.core.preferences.UserPlaylist
 import com.ovsplay.app.core.preferences.UserSettings
+import com.ovsplay.app.ui.theme.LayoutPreset
+import com.ovsplay.app.ui.theme.ThumbnailSize
 import com.ovsplay.app.core.security.AppLockManager
 import com.ovsplay.app.core.updater.GitHubUpdateManager
 import com.ovsplay.app.core.updater.UpdateCheckState
@@ -54,6 +57,7 @@ enum class HomeTab(val label: String) {
     VIDEOS("Videos"),
     FOLDERS("Folders"),
     AUDIO("Audio"),
+    MORE("More"),
     VAULT("Vault")
 }
 
@@ -618,6 +622,51 @@ class HomeViewModel(
         }
     }
 
+    fun updateShowTopBarLogo(show: Boolean) {
+        viewModelScope.launch {
+            preferencesRepository.updateShowTopBarLogo(show)
+        }
+    }
+
+    fun updateShowTopBarBrandName(show: Boolean) {
+        viewModelScope.launch {
+            preferencesRepository.updateShowTopBarBrandName(show)
+        }
+    }
+
+    fun onVideosLayoutSelected(layout: LayoutPreset) {
+        controls.update {
+            it.copy(viewMode = if (layout == LayoutPreset.GRID) HomeViewMode.GRID else HomeViewMode.LIST)
+        }
+        viewModelScope.launch {
+            preferencesRepository.updateVideosLayout(layout)
+        }
+    }
+
+    fun onFoldersLayoutSelected(layout: LayoutPreset) {
+        viewModelScope.launch {
+            preferencesRepository.updateFoldersLayout(layout)
+        }
+    }
+
+    fun onAudioLayoutSelected(layout: LayoutPreset) {
+        viewModelScope.launch {
+            preferencesRepository.updateAudioLayout(layout)
+        }
+    }
+
+    fun onThumbnailSizeSelected(size: ThumbnailSize) {
+        viewModelScope.launch {
+            preferencesRepository.updateThumbnailSize(size)
+        }
+    }
+
+    fun onBadgePreferencesChanged(badges: BadgePreferences) {
+        viewModelScope.launch {
+            preferencesRepository.updateBadgePreferences(badges)
+        }
+    }
+
     fun onToggleFavoriteAudio(audio: AudioItem) {
         viewModelScope.launch {
             val isFav = preferencesRepository.toggleFavoriteAudioUri(audio.contentUri.toString())
@@ -688,9 +737,32 @@ class HomeViewModel(
     }
 
     fun onToggleViewMode() {
+        val currentState = uiState.value
+        val appearance = currentState.userSettings.appearance
+        val activeLayout = when (currentState.selectedTab) {
+            HomeTab.FOLDERS -> appearance.foldersLayout
+            HomeTab.AUDIO -> appearance.audioLayout
+            else -> appearance.videosLayout
+        }
+        val nextLayout = if (activeLayout == com.ovsplay.app.ui.theme.LayoutPreset.GRID) {
+            com.ovsplay.app.ui.theme.LayoutPreset.LIST
+        } else {
+            com.ovsplay.app.ui.theme.LayoutPreset.GRID
+        }
         controls.update {
-            val next = if (it.viewMode == HomeViewMode.LIST) HomeViewMode.GRID else HomeViewMode.LIST
-            it.copy(viewMode = next)
+            val nextMode = if (nextLayout == com.ovsplay.app.ui.theme.LayoutPreset.GRID) {
+                HomeViewMode.GRID
+            } else {
+                HomeViewMode.LIST
+            }
+            it.copy(viewMode = nextMode)
+        }
+        viewModelScope.launch {
+            when (currentState.selectedTab) {
+                HomeTab.FOLDERS -> preferencesRepository.updateFoldersLayout(nextLayout)
+                HomeTab.AUDIO -> preferencesRepository.updateAudioLayout(nextLayout)
+                else -> preferencesRepository.updateVideosLayout(nextLayout)
+            }
         }
     }
 

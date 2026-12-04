@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -27,6 +28,11 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.ui.platform.LocalConfiguration
+import com.ovsplay.app.core.preferences.BadgePreferences
+import com.ovsplay.app.ui.theme.LayoutPreset
+import com.ovsplay.app.ui.theme.ThumbnailSize
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
@@ -90,6 +96,9 @@ import com.ovsplay.app.ui.components.shareMediaUris
 import com.ovsplay.app.ui.theme.CardVisualStyle
 import com.ovsplay.app.ui.theme.LocalDesignStyle
 import com.ovsplay.app.ui.theme.LocalSemanticColors
+import com.ovsplay.app.ui.theme.OvsIcons
+import com.ovsplay.app.ui.theme.cardBorderFor
+import com.ovsplay.app.ui.theme.cardSurfaceColorFor
 import java.util.Locale
 import kotlinx.coroutines.launch
 
@@ -142,6 +151,10 @@ internal fun AudioLibraryTabContent(
 
     val activeFolder = uiState.activeAudioFolder
     val activePlaylist = uiState.activeAudioPlaylist
+    val appearance = uiState.userSettings.appearance
+    val audioLayout = appearance.audioLayout
+    val thumbSize = appearance.thumbnailSize
+    val badges = appearance.badges
 
     Column(modifier = Modifier.fillMaxSize()) {
         when {
@@ -166,6 +179,9 @@ internal fun AudioLibraryTabContent(
                     isSelectionMode = isSelectionMode,
                     selectedIds = selectedIds,
                     showAlphabetIndex = activeFolder.audios.size >= 12,
+                    layoutPreset = audioLayout,
+                    thumbnailSize = thumbSize,
+                    badges = badges,
                     onToggleSelection = onToggleSelection,
                     onEnsureSelected = onEnsureSelected,
                     onPlayTrack = { track ->
@@ -216,11 +232,12 @@ internal fun AudioLibraryTabContent(
                     )
                 } else {
                     val listState = rememberLazyListState()
+                    val designStyle = LocalDesignStyle.current
                     LazyColumn(
                         state = listState,
                         modifier = Modifier.fillMaxSize(),
-                        contentPadding = PaddingValues(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                        contentPadding = PaddingValues(designStyle.screenPadding),
+                        verticalArrangement = Arrangement.spacedBy(designStyle.itemSpacing)
                     ) {
                         itemsIndexed(tracks, key = { idx, item -> "${activePlaylist.id}_${idx}_${item.id}" }) { idx, audio ->
                             val entry = MediaEntry.Audio(audio)
@@ -234,6 +251,8 @@ internal fun AudioLibraryTabContent(
                                         isFavorite = audio.contentUri.toString() in uiState.favoriteAudioUris,
                                         isSelectionMode = isSelectionMode,
                                         isSelected = entry.id in selectedIds,
+                                        thumbnailSize = thumbSize,
+                                        badges = badges,
                                         onLongPress = { onToggleSelection(entry.id) },
                                         onClick = {
                                             if (isSelectionMode) {
@@ -297,7 +316,7 @@ internal fun AudioLibraryTabContent(
                                             modifier = Modifier.size(30.dp)
                                         ) {
                                             Icon(
-                                                imageVector = Icons.Rounded.DeleteOutline,
+                                                imageVector = OvsIcons.delete(),
                                                 contentDescription = "Remove from playlist",
                                                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                                 modifier = Modifier.size(16.dp)
@@ -314,7 +333,7 @@ internal fun AudioLibraryTabContent(
             else -> {
                 val designStyle = LocalDesignStyle.current
                 LazyRow(
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+                    contentPadding = PaddingValues(horizontal = designStyle.screenPadding, vertical = 6.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
@@ -371,6 +390,9 @@ internal fun AudioLibraryTabContent(
                                 isSelectionMode = isSelectionMode,
                                 selectedIds = selectedIds,
                                 showAlphabetIndex = uiState.audios.size >= 8,
+                                layoutPreset = audioLayout,
+                                thumbnailSize = thumbSize,
+                                badges = badges,
                                 onToggleSelection = onToggleSelection,
                                 onEnsureSelected = onEnsureSelected,
                                 onPlayTrack = { audio ->
@@ -409,8 +431,8 @@ internal fun AudioLibraryTabContent(
                         } else {
                             LazyColumn(
                                 modifier = Modifier.fillMaxSize(),
-                                contentPadding = PaddingValues(16.dp),
-                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                                contentPadding = PaddingValues(designStyle.screenPadding),
+                                verticalArrangement = Arrangement.spacedBy(designStyle.itemSpacing)
                             ) {
                                 items(uiState.audioFolders, key = { "af_${it.folderKey}" }) { folder ->
                                     val sizeLabel = Formatter.formatShortFileSize(context, folder.totalSizeBytes)
@@ -419,14 +441,14 @@ internal fun AudioLibraryTabContent(
                                             .fillMaxWidth()
                                             .clip(RoundedCornerShape(designStyle.cardCornerRadius))
                                             .clickable { onAudioFolderClicked(folder.folderKey) },
-                                        color = MaterialTheme.colorScheme.surfaceContainer,
+                                        color = cardSurfaceColorFor(designStyle),
                                         shape = RoundedCornerShape(designStyle.cardCornerRadius),
-                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                                        border = cardBorderFor(designStyle)
                                     ) {
                                         Row(
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .padding(14.dp),
+                                                .padding(designStyle.cardPadding),
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
                                             Surface(
@@ -436,7 +458,7 @@ internal fun AudioLibraryTabContent(
                                             ) {
                                                 Box(contentAlignment = Alignment.Center) {
                                                     Icon(
-                                                        imageVector = Icons.Rounded.Folder,
+                                                        imageVector = OvsIcons.folders(),
                                                         contentDescription = null,
                                                         tint = MaterialTheme.colorScheme.onPrimaryContainer
                                                     )
@@ -498,6 +520,9 @@ internal fun AudioLibraryTabContent(
                                 isSelectionMode = isSelectionMode,
                                 selectedIds = selectedIds,
                                 showAlphabetIndex = false,
+                                layoutPreset = audioLayout,
+                                thumbnailSize = thumbSize,
+                                badges = badges,
                                 onToggleSelection = onToggleSelection,
                                 onEnsureSelected = onEnsureSelected,
                                 onPlayTrack = { audio ->
@@ -532,16 +557,16 @@ internal fun AudioLibraryTabContent(
                         }
                         LazyColumn(
                             modifier = Modifier.fillMaxSize(),
-                            contentPadding = PaddingValues(16.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                            contentPadding = PaddingValues(designStyle.screenPadding),
+                            verticalArrangement = Arrangement.spacedBy(designStyle.itemSpacing)
                         ) {
                             item(key = "create_playlist_row") {
                                 OutlinedButton(
                                     onClick = { showCreatePlaylistDialog = true },
                                     modifier = Modifier.fillMaxWidth(),
-                                    shape = RoundedCornerShape(14.dp)
+                                    shape = RoundedCornerShape(designStyle.buttonCornerRadius)
                                 ) {
-                                    Icon(Icons.Rounded.Add, contentDescription = null)
+                                    Icon(OvsIcons.add(), contentDescription = null)
                                     Spacer(modifier = Modifier.width(8.dp))
                                     Text("Create New Playlist")
                                 }
@@ -564,14 +589,14 @@ internal fun AudioLibraryTabContent(
                                             .fillMaxWidth()
                                             .clip(RoundedCornerShape(designStyle.cardCornerRadius))
                                             .clickable { onPlaylistClicked(pl.id) },
-                                        color = MaterialTheme.colorScheme.surfaceContainer,
+                                        color = cardSurfaceColorFor(designStyle),
                                         shape = RoundedCornerShape(designStyle.cardCornerRadius),
-                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                                        border = cardBorderFor(designStyle)
                                     ) {
                                         Row(
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                                                .padding(designStyle.cardPadding),
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
                                             Surface(
@@ -581,7 +606,7 @@ internal fun AudioLibraryTabContent(
                                             ) {
                                                 Box(contentAlignment = Alignment.Center) {
                                                     Icon(
-                                                        imageVector = Icons.AutoMirrored.Rounded.QueueMusic,
+                                                        imageVector = OvsIcons.queue(),
                                                         contentDescription = null,
                                                         tint = MaterialTheme.colorScheme.onPrimaryContainer
                                                     )
@@ -610,7 +635,7 @@ internal fun AudioLibraryTabContent(
                                                     }
                                                 ) {
                                                     Icon(
-                                                        imageVector = Icons.Rounded.PlayArrow,
+                                                        imageVector = OvsIcons.play(),
                                                         contentDescription = "Play playlist",
                                                         tint = MaterialTheme.colorScheme.primary
                                                     )
@@ -619,7 +644,7 @@ internal fun AudioLibraryTabContent(
                                             Box {
                                                 IconButton(onClick = { plMenuExpanded = true }) {
                                                     Icon(
-                                                        imageVector = Icons.Rounded.MoreVert,
+                                                        imageVector = OvsIcons.moreVert(),
                                                         contentDescription = "Playlist actions",
                                                         tint = MaterialTheme.colorScheme.onSurfaceVariant
                                                     )
@@ -643,7 +668,7 @@ internal fun AudioLibraryTabContent(
                                                         text = { Text("Delete", color = MaterialTheme.colorScheme.error) },
                                                         leadingIcon = {
                                                             Icon(
-                                                                Icons.Rounded.DeleteOutline,
+                                                                OvsIcons.delete(),
                                                                 contentDescription = null,
                                                                 tint = MaterialTheme.colorScheme.error
                                                             )
@@ -693,6 +718,9 @@ internal fun AudioLibraryTabContent(
                                 isSelectionMode = isSelectionMode,
                                 selectedIds = selectedIds,
                                 showAlphabetIndex = false,
+                                layoutPreset = audioLayout,
+                                thumbnailSize = thumbSize,
+                                badges = badges,
                                 onToggleSelection = onToggleSelection,
                                 onEnsureSelected = onEnsureSelected,
                                 onPlayTrack = { audio ->
@@ -757,28 +785,29 @@ private fun PlayShuffleHeaderBar(
     onPlayAll: () -> Unit,
     onShuffleAll: () -> Unit
 ) {
+    val designStyle = LocalDesignStyle.current
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 4.dp),
+            .padding(horizontal = designStyle.screenPadding, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Button(
             onClick = onShuffleAll,
-            shape = RoundedCornerShape(14.dp),
+            shape = RoundedCornerShape(designStyle.buttonCornerRadius),
             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
         ) {
-            Icon(Icons.Rounded.Shuffle, contentDescription = null, modifier = Modifier.size(17.dp))
+            Icon(OvsIcons.shuffle(), contentDescription = null, modifier = Modifier.size(17.dp))
             Spacer(modifier = Modifier.width(6.dp))
             Text("Shuffle All", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold))
         }
         OutlinedButton(
             onClick = onPlayAll,
-            shape = RoundedCornerShape(14.dp),
+            shape = RoundedCornerShape(designStyle.buttonCornerRadius),
             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
         ) {
-            Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(17.dp))
+            Icon(OvsIcons.play(), contentDescription = null, modifier = Modifier.size(17.dp))
             Spacer(modifier = Modifier.width(4.dp))
             Text("Play All", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold))
         }
@@ -809,7 +838,7 @@ private fun AudioCollectionHeader(
         ) {
             IconButton(onClick = onBack) {
                 Icon(
-                    Icons.AutoMirrored.Rounded.ArrowBack,
+                    OvsIcons.back(),
                     contentDescription = "Back",
                     tint = MaterialTheme.colorScheme.onBackground
                 )
@@ -830,11 +859,11 @@ private fun AudioCollectionHeader(
             }
             if (canPlay) {
                 IconButton(onClick = onShuffleAll) {
-                    Icon(Icons.Rounded.Shuffle, contentDescription = "Shuffle all", tint = MaterialTheme.colorScheme.primary)
+                    Icon(OvsIcons.shuffle(), contentDescription = "Shuffle all", tint = MaterialTheme.colorScheme.primary)
                 }
                 IconButton(onClick = onPlayAll) {
                     Icon(
-                        Icons.Rounded.PlayArrow,
+                        OvsIcons.play(),
                         contentDescription = "Play all",
                         tint = MaterialTheme.colorScheme.onBackground
                     )
@@ -851,6 +880,9 @@ private fun AudioTrackList(
     isSelectionMode: Boolean,
     selectedIds: Set<String>,
     showAlphabetIndex: Boolean,
+    layoutPreset: LayoutPreset = LayoutPreset.LIST,
+    thumbnailSize: ThumbnailSize = ThumbnailSize.MEDIUM,
+    badges: BadgePreferences = BadgePreferences(),
     onToggleSelection: (String) -> Unit,
     onEnsureSelected: (String) -> Unit,
     onPlayTrack: (AudioItem) -> Unit,
@@ -869,10 +901,13 @@ private fun AudioTrackList(
     val listState: LazyListState = rememberLazyListState()
     val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
+    val designStyle = LocalDesignStyle.current
+    val screenWidthDp = LocalConfiguration.current.screenWidthDp
+    val gridColumns = if (screenWidthDp >= 600) 3 else 2
     val validAudioIds = remember(tracks) { tracks.mapTo(HashSet()) { it.id } }
 
-    val letterPositions = remember(tracks, showAlphabetIndex) {
-        if (!showAlphabetIndex) emptyList()
+    val letterPositions = remember(tracks, showAlphabetIndex, layoutPreset) {
+        if (!showAlphabetIndex || layoutPreset == LayoutPreset.GRID) emptyList()
         else {
             val map = linkedMapOf<Char, Int>()
             tracks.forEachIndexed { idx, audio ->
@@ -882,6 +917,12 @@ private fun AudioTrackList(
             }
             map.entries.sortedBy { if (it.key == '#') ' ' else it.key }.map { it.key to it.value }
         }
+    }
+
+    val itemSpacing = if (layoutPreset == LayoutPreset.COMPACT_LIST) {
+        (designStyle.itemSpacing * 0.5f).coerceAtLeast(4.dp)
+    } else {
+        designStyle.itemSpacing
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
@@ -896,37 +937,131 @@ private fun AudioTrackList(
                     onEnsureSelected = onEnsureSelected
                 ),
             contentPadding = PaddingValues(
-                start = 16.dp,
+                start = designStyle.screenPadding,
                 top = 8.dp,
                 bottom = 20.dp,
-                end = if (letterPositions.size >= 3) 34.dp else 16.dp
+                end = if (letterPositions.size >= 3) 34.dp else designStyle.screenPadding
             ),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            verticalArrangement = Arrangement.spacedBy(itemSpacing)
         ) {
-            items(tracks, key = { it.id }) { audio ->
-                val entry = MediaEntry.Audio(audio)
-                val itemSelected = entry.id in selectedIds
-                AudioLibraryCard(
-                    audio = audio,
-                    isFavorite = audio.contentUri.toString() in favoriteUris,
-                    isSelectionMode = isSelectionMode,
-                    isSelected = itemSelected,
-                    onLongPress = { onToggleSelection(entry.id) },
-                    onClick = {
-                        if (isSelectionMode) onToggleSelection(entry.id) else onPlayTrack(audio)
-                    },
-                    onToggleFavorite = { onToggleFavorite(audio) },
-                    onPlayNext = { onPlayNext(audio) },
-                    onAddToQueue = { onAddToQueue(audio) },
-                    onAddToPlaylist = { onAddToPlaylist(entry) },
-                    onShare = { onShare(audio) },
-                    onRename = { onRename(entry) },
-                    onSetRingtone = { onSetRingtone(audio) },
-                    onMoveToPrivate = { onLockToPrivate(entry) },
-                    onHide = { onHide(entry) },
-                    onShowInfo = { onShowInfo(entry) },
-                    onDelete = { onDelete(entry) }
-                )
+            if (layoutPreset == LayoutPreset.DASHBOARD && tracks.size >= 3) {
+                item(key = "audio_dashboard_highlights") {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = "Quick Pick",
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        LazyRow(
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            items(tracks.take(8), key = { "dash_audio_${it.id}" }) { audio ->
+                                Surface(
+                                    shape = RoundedCornerShape(designStyle.cardCornerRadius),
+                                    color = cardSurfaceColorFor(designStyle),
+                                    border = cardBorderFor(designStyle),
+                                    modifier = Modifier
+                                        .width(126.dp)
+                                        .clip(RoundedCornerShape(designStyle.cardCornerRadius))
+                                        .clickable { onPlayTrack(audio) }
+                                ) {
+                                    Column(modifier = Modifier.padding(8.dp)) {
+                                        AudioArtworkBox(
+                                            uri = audio.contentUri,
+                                            directFilePath = audio.directFilePath,
+                                            contentDescription = audio.title,
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .aspectRatio(1f),
+                                            cornerRadius = designStyle.thumbnailCornerRadius,
+                                            fallbackIconSize = 28.dp
+                                        )
+                                        Spacer(modifier = Modifier.height(6.dp))
+                                        Text(
+                                            text = audio.title,
+                                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        if (badges.showDuration) {
+                                            Text(
+                                                text = formatAudioDurationShort(audio.durationMs),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(4.dp))
+                    }
+                }
+            }
+
+            if (layoutPreset == LayoutPreset.GRID) {
+                val chunked = tracks.chunked(gridColumns)
+                items(chunked.size, key = { rowIdx -> "audio_grid_${chunked[rowIdx].first().id}" }) { rowIdx ->
+                    val rowItems = chunked[rowIdx]
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(itemSpacing)
+                    ) {
+                        rowItems.forEach { audio ->
+                            val entry = MediaEntry.Audio(audio)
+                            val itemSelected = entry.id in selectedIds
+                            AudioGridItemCard(
+                                audio = audio,
+                                isFavorite = audio.contentUri.toString() in favoriteUris,
+                                isSelectionMode = isSelectionMode,
+                                isSelected = itemSelected,
+                                badges = badges,
+                                onLongPress = { onToggleSelection(entry.id) },
+                                onClick = {
+                                    if (isSelectionMode) onToggleSelection(entry.id) else onPlayTrack(audio)
+                                },
+                                onToggleFavorite = { onToggleFavorite(audio) },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        repeat(gridColumns - rowItems.size) {
+                            Spacer(modifier = Modifier.weight(1f))
+                        }
+                    }
+                }
+            } else {
+                items(tracks, key = { it.id }) { audio ->
+                    val entry = MediaEntry.Audio(audio)
+                    val itemSelected = entry.id in selectedIds
+                    AudioLibraryCard(
+                        audio = audio,
+                        isFavorite = audio.contentUri.toString() in favoriteUris,
+                        isSelectionMode = isSelectionMode,
+                        isSelected = itemSelected,
+                        isCompact = layoutPreset == LayoutPreset.COMPACT_LIST,
+                        isLargeCard = layoutPreset == LayoutPreset.LARGE_CARDS,
+                        thumbnailSize = thumbnailSize,
+                        badges = badges,
+                        onLongPress = { onToggleSelection(entry.id) },
+                        onClick = {
+                            if (isSelectionMode) onToggleSelection(entry.id) else onPlayTrack(audio)
+                        },
+                        onToggleFavorite = { onToggleFavorite(audio) },
+                        onPlayNext = { onPlayNext(audio) },
+                        onAddToQueue = { onAddToQueue(audio) },
+                        onAddToPlaylist = { onAddToPlaylist(entry) },
+                        onShare = { onShare(audio) },
+                        onRename = { onRename(entry) },
+                        onSetRingtone = { onSetRingtone(audio) },
+                        onMoveToPrivate = { onLockToPrivate(entry) },
+                        onHide = { onHide(entry) },
+                        onShowInfo = { onShowInfo(entry) },
+                        onDelete = { onDelete(entry) }
+                    )
+                }
             }
         }
 
@@ -968,6 +1103,10 @@ internal fun AudioLibraryCard(
     isFavorite: Boolean = false,
     isSelectionMode: Boolean = false,
     isSelected: Boolean = false,
+    isCompact: Boolean = false,
+    isLargeCard: Boolean = false,
+    thumbnailSize: ThumbnailSize = ThumbnailSize.MEDIUM,
+    badges: BadgePreferences = BadgePreferences(),
     onLongPress: (() -> Unit)? = null,
     onClick: () -> Unit,
     onToggleFavorite: (() -> Unit)? = null,
@@ -998,124 +1137,134 @@ internal fun AudioLibraryCard(
 
     val designStyle = LocalDesignStyle.current
     val semantic = LocalSemanticColors.current
-    val cardColor = when {
-        isSelected -> MaterialTheme.colorScheme.primaryContainer
-        designStyle.cardStyle == CardVisualStyle.FILLED -> MaterialTheme.colorScheme.surfaceContainer
-        designStyle.cardStyle == CardVisualStyle.OUTLINED -> MaterialTheme.colorScheme.surface
-        else -> Color.Transparent
-    }
-    val cardBorder = when {
-        isSelected -> BorderStroke(1.dp, MaterialTheme.colorScheme.primary)
-        designStyle.cardStyle == CardVisualStyle.FLAT -> null
-        else -> BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+    val cardColor = cardSurfaceColorFor(designStyle, isSelected = isSelected)
+    val cardBorder = cardBorderFor(designStyle, isSelected = isSelected)
+
+    val artworkSize = when {
+        isLargeCard -> 76.dp
+        isCompact -> 38.dp
+        thumbnailSize == ThumbnailSize.SMALL -> 42.dp
+        thumbnailSize == ThumbnailSize.LARGE -> 64.dp
+        else -> 52.dp
     }
 
-    Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(designStyle.cardCornerRadius))
-            .combinedClickable(
-                onClick = onClick,
-                onLongClick = {
-                    if (onLongPress != null) {
-                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        onLongPress()
-                    }
-                }
-            ),
-        color = cardColor,
-        border = cardBorder,
-        shape = RoundedCornerShape(designStyle.cardCornerRadius)
-    ) {
-        Row(
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Surface(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-            verticalAlignment = Alignment.CenterVertically
+                .clip(RoundedCornerShape(designStyle.cardCornerRadius))
+                .combinedClickable(
+                    onClick = onClick,
+                    onLongClick = {
+                        if (onLongPress != null) {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            onLongPress()
+                        }
+                    }
+                ),
+            color = cardColor,
+            border = cardBorder,
+            shape = RoundedCornerShape(designStyle.cardCornerRadius)
         ) {
-            Box(modifier = Modifier.size(50.dp)) {
-                AudioArtworkBox(
-                    uri = audio.contentUri,
-                    directFilePath = audio.directFilePath,
-                    contentDescription = audio.title,
-                    modifier = Modifier.fillMaxSize(),
-                    cornerRadius = designStyle.thumbnailCornerRadius,
-                    fallbackIconSize = 24.dp
-                )
-                if (isSelectionMode) {
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.TopStart)
-                            .padding(2.dp)
-                            .size(18.dp)
-                            .clip(CircleShape)
-                            .background(
-                                if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.scrim.copy(alpha = 0.7f)
-                            ),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        if (isSelected) {
-                            Icon(
-                                imageVector = Icons.Rounded.Check,
-                                contentDescription = "Selected",
-                                tint = MaterialTheme.colorScheme.onPrimary,
-                                modifier = Modifier.size(12.dp)
-                            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(
+                        horizontal = if (isCompact) 8.dp else designStyle.cardPadding,
+                        vertical = if (isCompact) 6.dp else designStyle.cardPadding
+                    ),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(modifier = Modifier.size(artworkSize)) {
+                    AudioArtworkBox(
+                        uri = audio.contentUri,
+                        directFilePath = audio.directFilePath,
+                        contentDescription = audio.title,
+                        modifier = Modifier.fillMaxSize(),
+                        cornerRadius = designStyle.thumbnailCornerRadius,
+                        fallbackIconSize = if (isCompact) 18.dp else 24.dp
+                    )
+                    if (isSelectionMode) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopStart)
+                                .padding(2.dp)
+                                .size(18.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.scrim.copy(alpha = 0.7f)
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (isSelected) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Check,
+                                    contentDescription = "Selected",
+                                    tint = MaterialTheme.colorScheme.onPrimary,
+                                    modifier = Modifier.size(12.dp)
+                                )
+                            }
                         }
                     }
                 }
-            }
 
-            Spacer(modifier = Modifier.width(12.dp))
+                Spacer(modifier = Modifier.width(if (isCompact) 10.dp else 12.dp))
 
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = audio.title,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Spacer(modifier = Modifier.height(3.dp))
-                val artistOrFolder = audio.artist?.takeIf { it.isNotBlank() } ?: audio.folderName
-                val durText = formatAudioDurationShort(audio.durationMs)
-                Text(
-                    text = "$artistOrFolder • $durText",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Spacer(modifier = Modifier.height(4.dp))
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Surface(
-                        shape = RoundedCornerShape(6.dp),
-                        color = MaterialTheme.colorScheme.primaryContainer
-                    ) {
-                        Text(
-                            text = if (estKbps != null) "$formatPill • ${estKbps}k" else formatPill,
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                            color = MaterialTheme.colorScheme.onPrimaryContainer,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                        )
-                    }
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = Formatter.formatShortFileSize(context, audio.sizeBytes),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        text = audio.title,
+                        style = if (isCompact) MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium) else MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
-                    if (audio.duplicateConfidence == DuplicateConfidence.LIKELY_DUPLICATE) {
-                        Text(
-                            text = "Duplicate",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = semantic.warning
-                        )
+                    Spacer(modifier = Modifier.height(if (isCompact) 2.dp else 3.dp))
+                    val artistOrFolder = audio.artist?.takeIf { it.isNotBlank() } ?: audio.folderName
+                    val durText = if (badges.showDuration) formatAudioDurationShort(audio.durationMs) else null
+                    val subtitleParts = listOfNotNull(artistOrFolder, durText)
+                    Text(
+                        text = subtitleParts.joinToString(" • "),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (!isCompact && (badges.showResHdr || badges.showSize || audio.duplicateConfidence == DuplicateConfidence.LIKELY_DUPLICATE)) {
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (badges.showResHdr) {
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = MaterialTheme.colorScheme.primaryContainer
+                                ) {
+                                    Text(
+                                        text = if (estKbps != null) "$formatPill • ${estKbps}k" else formatPill,
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
+                            if (badges.showSize) {
+                                Text(
+                                    text = Formatter.formatShortFileSize(context, audio.sizeBytes),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            if (audio.duplicateConfidence == DuplicateConfidence.LIKELY_DUPLICATE) {
+                                Text(
+                                    text = "Duplicate",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = semantic.warning
+                                )
+                            }
+                        }
                     }
                 }
-            }
 
             if (!isSelectionMode && onToggleFavorite != null) {
                 IconButton(
@@ -1123,7 +1272,7 @@ internal fun AudioLibraryCard(
                     modifier = Modifier.size(36.dp)
                 ) {
                     Icon(
-                        imageVector = if (isFavorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
+                        imageVector = if (isFavorite) OvsIcons.favorite() else OvsIcons.favoriteBorder(),
                         contentDescription = if (isFavorite) "Remove favorite" else "Favorite",
                         tint = if (isFavorite) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(19.dp)
@@ -1138,7 +1287,7 @@ internal fun AudioLibraryCard(
                         modifier = Modifier.size(36.dp)
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.MoreVert,
+                            imageVector = OvsIcons.moreVert(),
                             contentDescription = "Actions for ${audio.displayName}",
                             tint = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -1151,7 +1300,7 @@ internal fun AudioLibraryCard(
                         onPlayNext?.let {
                             DropdownMenuItem(
                                 text = { Text("Play Next") },
-                                leadingIcon = { Icon(Icons.Rounded.PlayArrow, contentDescription = null) },
+                                leadingIcon = { Icon(OvsIcons.play(), contentDescription = null) },
                                 onClick = {
                                     menuExpanded = false
                                     it()
@@ -1161,7 +1310,7 @@ internal fun AudioLibraryCard(
                         onAddToQueue?.let {
                             DropdownMenuItem(
                                 text = { Text("Add to Queue") },
-                                leadingIcon = { Icon(Icons.AutoMirrored.Rounded.QueueMusic, contentDescription = null) },
+                                leadingIcon = { Icon(OvsIcons.queue(), contentDescription = null) },
                                 onClick = {
                                     menuExpanded = false
                                     it()
@@ -1181,7 +1330,7 @@ internal fun AudioLibraryCard(
                         onShare?.let {
                             DropdownMenuItem(
                                 text = { Text("Share") },
-                                leadingIcon = { Icon(Icons.Rounded.Share, contentDescription = null) },
+                                leadingIcon = { Icon(OvsIcons.share(), contentDescription = null) },
                                 onClick = {
                                     menuExpanded = false
                                     it()
@@ -1211,7 +1360,7 @@ internal fun AudioLibraryCard(
                                 text = { Text("Lock in Private") },
                                 leadingIcon = {
                                     Icon(
-                                        Icons.Rounded.Lock,
+                                        OvsIcons.vault(),
                                         contentDescription = null,
                                         tint = MaterialTheme.colorScheme.primary
                                     )
@@ -1227,7 +1376,7 @@ internal fun AudioLibraryCard(
                                 text = { Text("Unlock") },
                                 leadingIcon = {
                                     Icon(
-                                        Icons.Rounded.Lock,
+                                        OvsIcons.vault(),
                                         contentDescription = null,
                                         tint = MaterialTheme.colorScheme.primary
                                     )
@@ -1240,7 +1389,7 @@ internal fun AudioLibraryCard(
                         }
                         DropdownMenuItem(
                             text = { Text("Song Info") },
-                            leadingIcon = { Icon(Icons.Rounded.Info, contentDescription = null) },
+                            leadingIcon = { Icon(OvsIcons.info(), contentDescription = null) },
                             onClick = {
                                 menuExpanded = false
                                 onShowInfo()
@@ -1249,7 +1398,7 @@ internal fun AudioLibraryCard(
                         if (onUnlockFromPrivate == null) {
                             DropdownMenuItem(
                                 text = { Text("Hide from app") },
-                                leadingIcon = { Icon(Icons.Rounded.VisibilityOff, contentDescription = null) },
+                                leadingIcon = { Icon(OvsIcons.visibilityOff(), contentDescription = null) },
                                 onClick = {
                                     menuExpanded = false
                                     onHide()
@@ -1260,7 +1409,7 @@ internal fun AudioLibraryCard(
                             text = { Text("Delete", color = MaterialTheme.colorScheme.error) },
                             leadingIcon = {
                                 Icon(
-                                    Icons.Rounded.DeleteOutline,
+                                    OvsIcons.delete(),
                                     contentDescription = null,
                                     tint = MaterialTheme.colorScheme.error
                                 )
@@ -1273,6 +1422,110 @@ internal fun AudioLibraryCard(
                     }
                 }
             }
+        }
+        }
+        if (designStyle.cardStyle == CardVisualStyle.FLAT) {
+            HorizontalDivider(
+                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+                modifier = Modifier.padding(top = 4.dp)
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun AudioGridItemCard(
+    audio: AudioItem,
+    isFavorite: Boolean,
+    isSelectionMode: Boolean,
+    isSelected: Boolean,
+    badges: BadgePreferences,
+    onLongPress: () -> Unit,
+    onClick: () -> Unit,
+    onToggleFavorite: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val haptic = LocalHapticFeedback.current
+    val designStyle = LocalDesignStyle.current
+    val cardShape = RoundedCornerShape(designStyle.cardCornerRadius)
+    val cardColor = cardSurfaceColorFor(designStyle, isSelected = isSelected)
+    val cardBorder = cardBorderFor(designStyle, isSelected = isSelected)
+    Surface(
+        modifier = modifier
+            .clip(cardShape)
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    onLongPress()
+                }
+            ),
+        shape = cardShape,
+        color = cardColor,
+        border = cardBorder
+    ) {
+        Column(modifier = Modifier.padding(designStyle.cardPadding.coerceAtLeast(6.dp))) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(1f)
+            ) {
+                AudioArtworkBox(
+                    uri = audio.contentUri,
+                    directFilePath = audio.directFilePath,
+                    contentDescription = audio.title,
+                    modifier = Modifier.fillMaxSize(),
+                    cornerRadius = designStyle.thumbnailCornerRadius,
+                    fallbackIconSize = 32.dp
+                )
+                if (badges.showDuration) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(5.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.90f))
+                            .padding(horizontal = 5.dp, vertical = 2.dp)
+                    ) {
+                        Text(
+                            text = formatAudioDurationShort(audio.durationMs),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                }
+                if (!isSelectionMode) {
+                    IconButton(
+                        onClick = onToggleFavorite,
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .size(30.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (isFavorite) OvsIcons.favorite() else OvsIcons.favoriteBorder(),
+                            contentDescription = "Favorite",
+                            tint = if (isFavorite) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = audio.title,
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = audio.artist?.takeIf { it.isNotBlank() } ?: audio.folderName,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
 }
@@ -1292,7 +1545,7 @@ private fun AudioEmptyState(
     ) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Icon(
-                imageVector = Icons.Rounded.AudioFile,
+                imageVector = OvsIcons.audioFile(),
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.size(44.dp)

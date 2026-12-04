@@ -17,14 +17,21 @@ class AppearanceThemeContrastTest {
 
     @Test
     fun allBackgroundsByAllAccents_meetWcagTextAndControlContrastMinimums() {
-        val backgroundsToTest = listOf(
-            BackgroundTheme.AMOLED_BLACK to false,
-            BackgroundTheme.DARK_GREY to false,
-            BackgroundTheme.MIDNIGHT_BLUE to false,
-            BackgroundTheme.ACCENT_TINTED_DARK to false,
-            BackgroundTheme.LIGHT to false,
-            BackgroundTheme.SYSTEM to true,   // System dark
-            BackgroundTheme.SYSTEM to false   // System light
+        // All named themes + SYSTEM in both dark and light modes
+        val backgroundsToTest: List<Pair<BackgroundTheme, Boolean>> = listOf(
+            BackgroundTheme.PURE_AMOLED    to false,
+            BackgroundTheme.GRAPHITE_DARK  to false,
+            BackgroundTheme.MIDNIGHT_NAVY  to false,
+            BackgroundTheme.FOREST_DARK    to false,
+            BackgroundTheme.PLUM_DARK      to false,
+            BackgroundTheme.CARBON_DARK    to false,
+            BackgroundTheme.OBSIDIAN_SLATE to false,
+            BackgroundTheme.DEEP_MOCHA     to false,
+            BackgroundTheme.ABYSSAL_TEAL   to false,
+            BackgroundTheme.CLEAN_LIGHT    to false,
+            BackgroundTheme.WARM_LIGHT     to false,
+            BackgroundTheme.SYSTEM         to true,   // System dark
+            BackgroundTheme.SYSTEM         to false    // System light
         )
 
         for ((bg, sysDark) in backgroundsToTest) {
@@ -48,7 +55,7 @@ class AppearanceThemeContrastTest {
                 assertTrue("$tag onPrimaryContainer/primaryContainer", ContrastUtils.contrastRatio(scheme.onPrimaryContainer, scheme.primaryContainer) >= 4.5)
                 assertTrue("$tag onError/error", ContrastUtils.contrastRatio(scheme.onError, scheme.error) >= 4.5)
 
-                // Accent icon/control contrast >= 3.0:1 (even >= 4.5:1 via ContrastUtils)
+                // Accent icon/control contrast >= 3.0:1
                 assertTrue("$tag primary/background", ContrastUtils.contrastRatio(scheme.primary, scheme.background) >= 3.0)
                 assertTrue("$tag primary/surfaceContainer", ContrastUtils.contrastRatio(scheme.primary, scheme.surfaceContainer) >= 3.0)
                 assertTrue("$tag primary/surfaceContainerHigh", ContrastUtils.contrastRatio(scheme.primary, scheme.surfaceContainerHigh) >= 3.0)
@@ -58,15 +65,15 @@ class AppearanceThemeContrastTest {
     }
 
     @Test
-    fun installMigration_preservesClassicBlueAmoledForUpgrades_usesModernVioletForFreshInstalls() {
+    fun installMigration_preservesClassicElectricCobaltAmoledForUpgrades_usesCobaltModernForFreshInstalls() {
         val fresh = UserPreferencesRepository.computeInitialAppearanceDefaults(
             isExistingInstall = false,
             legacyThemeModeName = null,
             legacyAccentHex = null
         )
         assertEquals(DesignPreset.MODERN, fresh.designPreset)
-        assertEquals(BackgroundTheme.ACCENT_TINTED_DARK, fresh.backgroundTheme)
-        assertEquals(AccentOption.VIOLET, fresh.accentOption)
+        assertEquals(BackgroundTheme.PURE_AMOLED, fresh.backgroundTheme)
+        assertEquals(AccentOption.ELECTRIC_COBALT, fresh.accentOption)
         assertEquals(LayoutPreset.DASHBOARD, fresh.videosLayout)
 
         val upgrade = UserPreferencesRepository.computeInitialAppearanceDefaults(
@@ -75,8 +82,8 @@ class AppearanceThemeContrastTest {
             legacyAccentHex = null
         )
         assertEquals(DesignPreset.CLASSIC, upgrade.designPreset)
-        assertEquals(BackgroundTheme.AMOLED_BLACK, upgrade.backgroundTheme)
-        assertEquals(AccentOption.BLUE, upgrade.accentOption)
+        assertEquals(BackgroundTheme.PURE_AMOLED, upgrade.backgroundTheme)
+        assertEquals(AccentOption.ELECTRIC_COBALT, upgrade.accentOption)
         assertEquals(LayoutPreset.LIST, upgrade.videosLayout)
     }
 
@@ -87,6 +94,7 @@ class AppearanceThemeContrastTest {
         assertEquals(LayoutPreset.LIST, designStyleFor(DesignPreset.MINIMAL).defaultLayout)
         assertEquals(LayoutPreset.LARGE_CARDS, designStyleFor(DesignPreset.CINEMA).defaultLayout)
         assertEquals(LayoutPreset.COMPACT_LIST, designStyleFor(DesignPreset.COMPACT).defaultLayout)
+        assertEquals(LayoutPreset.DASHBOARD, designStyleFor(DesignPreset.FROSTED_GLASS).defaultLayout)
 
         assertEquals("OVSPlay", BrandConfig.APP_NAME)
         assertEquals("Your Media. Your Space.", BrandConfig.TAGLINE)

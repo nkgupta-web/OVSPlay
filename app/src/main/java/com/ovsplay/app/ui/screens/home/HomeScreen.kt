@@ -4,6 +4,7 @@ import android.text.format.DateFormat
 import android.text.format.Formatter
 import androidx.activity.compose.BackHandler
 import androidx.fragment.app.FragmentActivity
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -14,6 +15,8 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -37,8 +40,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.automirrored.rounded.ViewList
+import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
@@ -115,8 +120,14 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.unit.Dp
+import com.ovsplay.app.core.preferences.BadgePreferences
+import com.ovsplay.app.ui.theme.ChipVisualStyle
+import com.ovsplay.app.ui.theme.LayoutPreset
+import com.ovsplay.app.ui.theme.ThumbnailSize
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -149,6 +160,7 @@ import com.ovsplay.app.playback.model.PlaybackMedia
 import com.ovsplay.app.playback.model.toPlaybackQueueItem
 import com.ovsplay.app.ui.components.AudioArtworkBox
 import com.ovsplay.app.ui.components.BrandLogo
+import com.ovsplay.app.ui.components.BrandWordmark
 import com.ovsplay.app.ui.screens.lock.PrivateFolderPinScreen
 import com.ovsplay.app.ui.screens.lock.PrivatePinSetupScreen
 import com.ovsplay.app.ui.theme.CardVisualStyle
@@ -156,6 +168,11 @@ import com.ovsplay.app.ui.theme.LocalDesignStyle
 import com.ovsplay.app.ui.theme.LocalSemanticColors
 import com.ovsplay.app.ui.theme.NavVisualStyle
 import com.ovsplay.app.ui.theme.OVSPlayForcedDarkTheme
+import com.ovsplay.app.ui.theme.OvsIcons
+import com.ovsplay.app.ui.theme.cardBorderFor
+import com.ovsplay.app.ui.theme.cardSurfaceColorFor
+import com.ovsplay.app.ui.theme.sheetBorderFor
+import com.ovsplay.app.ui.theme.sheetSurfaceColorFor
 import com.ovsplay.app.core.branding.BrandConfig
 import kotlinx.coroutines.flow.SharedFlow
 import java.util.Date
@@ -180,6 +197,13 @@ fun HomeScreen(
     events: SharedFlow<HomeEvent>,
     onTabSelected: (HomeTab) -> Unit,
     onToggleViewMode: () -> Unit,
+    onVideosLayoutSelected: (LayoutPreset) -> Unit = {},
+    onFoldersLayoutSelected: (LayoutPreset) -> Unit = {},
+    onAudioLayoutSelected: (LayoutPreset) -> Unit = {},
+    onThumbnailSizeSelected: (ThumbnailSize) -> Unit = {},
+    onBadgePreferencesChanged: (BadgePreferences) -> Unit = {},
+    onShowTopBarLogoChanged: (Boolean) -> Unit = {},
+    onShowTopBarBrandNameChanged: (Boolean) -> Unit = {},
     onAutoPipOnExitToggled: (Boolean) -> Unit,
     onShowContinueWatchingToggled: (Boolean) -> Unit,
     onAutoResumeToggled: (Boolean) -> Unit,
@@ -638,7 +662,9 @@ fun HomeScreen(
                 Column(modifier = Modifier.fillMaxWidth()) {
                     if (miniPlayerMedia != null && !uiState.isPrivateVaultUnlocked && !miniPlayerMedia.isPrivate) {
                         OVSPlayForcedDarkTheme(
-                            accentOption = uiState.userSettings.appearance.accentOption
+                            accentOption = uiState.userSettings.appearance.accentOption,
+                            accentHex = uiState.userSettings.appearance.accentHex,
+                            useDynamicColor = uiState.userSettings.appearance.useDynamicColor
                         ) {
                             FloatingMiniPlayerDock(
                                 media = miniPlayerMedia,
@@ -650,7 +676,12 @@ fun HomeScreen(
                             )
                         }
                     }
-                    if (!uiState.isPrivateVaultUnlocked || uiState.privateVaultFolder == null) {
+                    val designStyle = LocalDesignStyle.current
+                    val isTopNav = designStyle.navStyle == NavVisualStyle.TOP_TABS ||
+                        designStyle.navStyle == NavVisualStyle.TOP_FILLED_PILL
+                    if (!isTopNav &&
+                        (!uiState.isPrivateVaultUnlocked || uiState.privateVaultFolder == null)
+                    ) {
                         HomeBottomNavigationBar(
                             selectedTab = if (uiState.isPrivateVaultUnlocked) HomeTab.VAULT else uiState.selectedTab,
                             isVaultUnlocked = uiState.isPrivateVaultUnlocked,
@@ -771,7 +802,7 @@ fun HomeScreen(
                                 }
                             ) {
                                 Icon(
-                                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                                    imageVector = OvsIcons.back(),
                                     contentDescription = stringResource(R.string.cd_back),
                                     tint = MaterialTheme.colorScheme.onBackground
                                 )
@@ -804,7 +835,7 @@ fun HomeScreen(
                             Box {
                                 IconButton(onClick = { showVaultOverflowMenu = true }) {
                                     Icon(
-                                        imageVector = Icons.Rounded.MoreVert,
+                                        imageVector = OvsIcons.moreVert(),
                                         contentDescription = "Private Folder options",
                                         tint = MaterialTheme.colorScheme.onBackground
                                     )
@@ -877,7 +908,7 @@ fun HomeScreen(
                         uiState.activeFolder != null -> {
                             IconButton(onClick = onBackFromFolder) {
                                 Icon(
-                                    imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                                    imageVector = OvsIcons.back(),
                                     contentDescription = "Back to Folders",
                                     tint = MaterialTheme.colorScheme.onBackground
                                 )
@@ -912,9 +943,9 @@ fun HomeScreen(
                             }) {
                                 Icon(
                                     imageVector = if (showSearchField || uiState.searchQuery.isNotEmpty()) {
-                                        Icons.Rounded.Close
+                                        OvsIcons.close()
                                     } else {
-                                        Icons.Rounded.Search
+                                        OvsIcons.search()
                                     },
                                     contentDescription = "Search library"
                                 )
@@ -923,7 +954,7 @@ fun HomeScreen(
                                 IconButton(onClick = { showOverflowMenu = true }) {
                                     Box {
                                         Icon(
-                                            imageVector = Icons.Rounded.MoreVert,
+                                            imageVector = OvsIcons.moreVert(),
                                             contentDescription = "Library Options"
                                         )
                                         if (uiState.isUpdateAvailable) {
@@ -991,26 +1022,34 @@ fun HomeScreen(
                         }
 
                         else -> {
-                            BrandLogo(
-                                size = 28.dp,
-                                cornerRadius = 8.dp,
-                                modifier = Modifier.padding(start = 10.dp)
-                            )
-                            Text(
-                                text = BrandConfig.APP_NAME,
-                                style = MaterialTheme.typography.headlineMedium.copy(
-                                    fontWeight = FontWeight.Bold
-                                ),
-                                color = MaterialTheme.colorScheme.onBackground,
-                                maxLines = 1,
-                                softWrap = false,
-                                overflow = TextOverflow.Clip,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .padding(start = 8.dp)
-                            )
+                            val showTopBarLogo = uiState.userSettings.appearance.showTopBarLogo
+                            val showTopBarBrandName = uiState.userSettings.appearance.showTopBarBrandName
+                            if (showTopBarLogo) {
+                                BrandLogo(
+                                    size = 28.dp,
+                                    cornerRadius = 8.dp,
+                                    modifier = Modifier.padding(start = 10.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                            }
+                            if (showTopBarBrandName) {
+                                BrandWordmark(
+                                    style = MaterialTheme.typography.headlineMedium.copy(
+                                        fontWeight = FontWeight.Bold
+                                    ),
+                                    ovsColor = MaterialTheme.colorScheme.onBackground,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Clip,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .padding(start = if (showTopBarLogo) 0.dp else 10.dp)
+                                )
+                            } else {
+                                Spacer(modifier = Modifier.weight(1f))
+                            }
 
-                            // Strictly 3 balanced action icons on the right: Search, Layout Toggle, More (⋮)
+                            // Balanced action icons on the right: Search, Layout Toggle
                             IconButton(onClick = {
                                 if (showSearchField && uiState.searchQuery.isNotEmpty()) {
                                     onSearchQueryChanged("")
@@ -1020,9 +1059,9 @@ fun HomeScreen(
                             }) {
                                 Icon(
                                     imageVector = if (showSearchField || uiState.searchQuery.isNotEmpty()) {
-                                        Icons.Rounded.Close
+                                        OvsIcons.close()
                                     } else {
-                                        Icons.Rounded.Search
+                                        OvsIcons.search()
                                     },
                                     contentDescription = "Search library"
                                 )
@@ -1031,88 +1070,23 @@ fun HomeScreen(
                             IconButton(
                                 onClick = {
                                     onToggleViewMode()
-                                    if (uiState.selectedTab != HomeTab.VIDEOS) {
+                                    if (uiState.selectedTab == HomeTab.MORE) {
                                         onTabSelected(HomeTab.VIDEOS)
                                     }
                                 }
                             ) {
+                                val currentTabLayout = when (uiState.selectedTab) {
+                                    HomeTab.FOLDERS -> uiState.userSettings.appearance.foldersLayout
+                                    HomeTab.AUDIO -> uiState.userSettings.appearance.audioLayout
+                                    else -> uiState.userSettings.appearance.videosLayout
+                                }
                                 Icon(
-                                    imageVector = if (uiState.viewMode == HomeViewMode.LIST) {
-                                        Icons.Rounded.GridView
+                                    imageVector = if (currentTabLayout != LayoutPreset.GRID) {
+                                        OvsIcons.grid()
                                     } else {
-                                        Icons.AutoMirrored.Rounded.ViewList
+                                        OvsIcons.list()
                                     },
                                     contentDescription = "Toggle List or Grid view"
-                                )
-                            }
-
-                            Box {
-                                IconButton(onClick = { showOverflowMenu = true }) {
-                                    Box {
-                                        Icon(
-                                            imageVector = Icons.Rounded.MoreVert,
-                                            contentDescription = "Library Options"
-                                        )
-                                        if (uiState.isUpdateAvailable) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .align(Alignment.TopEnd)
-                                                    .size(8.dp)
-                                                    .clip(CircleShape)
-                                                    .background(MaterialTheme.colorScheme.background)
-                                                    .padding(1.dp)
-                                                    .clip(CircleShape)
-                                                    .background(MaterialTheme.colorScheme.primary)
-                                            )
-                                        }
-                                    }
-                                }
-                                HomeOverflowMenus(
-                                    showOverflowMenu = showOverflowMenu,
-                                    showSortMenu = showSortMenu,
-                                    uiState = uiState,
-                                    onDismissOverflow = { showOverflowMenu = false },
-                                    onDismissSort = { showSortMenu = false },
-                                    onOpenSort = {
-                                        showOverflowMenu = false
-                                        showSortMenu = true
-                                    },
-                                    onSortFieldSelected = { field ->
-                                        onSortFieldSelected(field)
-                                        showSortMenu = false
-                                    },
-                                    onToggleSortDirection = {
-                                        onToggleSortDirection()
-                                        showSortMenu = false
-                                    },
-                                    onAddFolder = {
-                                        showOverflowMenu = false
-                                        onPickSafFolder()
-                                    },
-                                    onRefreshLibrary = {
-                                        showOverflowMenu = false
-                                        onRefreshRequested()
-                                    },
-                                    onOpenHiddenMedia = {
-                                        showOverflowMenu = false
-                                        showHiddenSheet = true
-                                    },
-                                    onOpenPrivateFolder = {
-                                        showOverflowMenu = false
-                                        openPrivateFolderGate()
-                                    },
-                                    onOpenAppSettings = {
-                                        showOverflowMenu = false
-                                        showAppSettingsSheet = true
-                                    },
-                                    onOpenAbout = {
-                                        showOverflowMenu = false
-                                        onOpenAbout()
-                                    },
-                                    onOpenUpdateRelease = {
-                                        showOverflowMenu = false
-                                        onOpenUpdateReleaseInBrowser()
-                                    }
                                 )
                             }
                         }
@@ -1127,6 +1101,32 @@ fun HomeScreen(
                 .background(MaterialTheme.colorScheme.background)
                 .padding(innerPadding)
         ) {
+            val designStyle = LocalDesignStyle.current
+            val isTopNav = designStyle.navStyle == NavVisualStyle.TOP_TABS ||
+                designStyle.navStyle == NavVisualStyle.TOP_FILLED_PILL
+            if (isTopNav &&
+                !isSelectionMode &&
+                (!uiState.isPrivateVaultUnlocked || uiState.privateVaultFolder == null)
+            ) {
+                HomeTopTabBar(
+                    selectedTab = if (uiState.isPrivateVaultUnlocked) HomeTab.VAULT else uiState.selectedTab,
+                    isVaultUnlocked = uiState.isPrivateVaultUnlocked,
+                    showVaultTab = uiState.showVaultInBottomBar,
+                    isFilledPill = designStyle.navStyle == NavVisualStyle.TOP_FILLED_PILL,
+                    onSelectTab = { tab ->
+                        if (tab == HomeTab.VAULT) {
+                            if (!uiState.isPrivateVaultUnlocked) {
+                                openPrivateFolderGate()
+                            }
+                        } else {
+                            if (uiState.isPrivateVaultUnlocked) {
+                                onExitPrivateVault()
+                            }
+                            onTabSelected(tab)
+                        }
+                    }
+                )
+            }
             if (uiState.isScanning) {
                 LinearProgressIndicator(
                     modifier = Modifier.fillMaxWidth(),
@@ -1191,8 +1191,12 @@ fun HomeScreen(
 
                     when {
                         uiState.activeFolder != null -> {
+                            val folderAppearance = uiState.userSettings.appearance
                             FolderDetailList(
                                 folder = uiState.activeFolder,
+                                thumbnailWidth = folderAppearance.thumbnailSize.listWidthDp.dp,
+                                thumbnailSize = folderAppearance.thumbnailSize,
+                                badges = folderAppearance.badges,
                                 isSelectionMode = isSelectionMode,
                                 selectedIds = activeSelectedIds,
                                 onToggleSelection = toggleSelection,
@@ -1226,10 +1230,13 @@ fun HomeScreen(
                         val isSeriesRoot = uiState.videoFilter == VideoFilterPreset.SERIES
                         val activeSeries = uiState.activeSeries
                         if (isSeriesRoot && activeSeries != null) {
+                            val seriesAppearance = uiState.userSettings.appearance
                             SeriesDetailView(
                                 series = activeSeries,
                                 watchedVideoUris = uiState.watchedVideoUris,
                                 videoProgressByUri = uiState.videoProgressByUri,
+                                thumbnailWidth = seriesAppearance.thumbnailSize.listWidthDp.dp,
+                                badges = seriesAppearance.badges,
                                 isSelectionMode = isSelectionMode,
                                 selectedIds = activeSelectedIds,
                                 onBack = onBackFromSeries,
@@ -1265,7 +1272,7 @@ fun HomeScreen(
                             )
                         } else if (uiState.videos.isEmpty() && uiState.videoFilter == VideoFilterPreset.ALL) {
                             EmptyLibraryView(
-                                icon = Icons.Rounded.VideoLibrary,
+                                icon = OvsIcons.videos(),
                                 title = if (uiState.searchQuery.isNotBlank()) "No matching videos" else "No videos found",
                                 subtitle = if (!uiState.permissionStatus.canReadVideos) {
                                     "Grant video access or add a SAF folder to browse videos."
@@ -1286,7 +1293,19 @@ fun HomeScreen(
                         } else {
                             val videosListState = rememberLazyListState()
                             val haptic = LocalHapticFeedback.current
+                            val designStyle = LocalDesignStyle.current
+                            val appearance = uiState.userSettings.appearance
+                            val videosLayout = appearance.videosLayout
+                            val thumbWidth = appearance.thumbnailSize.listWidthDp.dp
+                            val badges = appearance.badges
+                            val screenWidthDp = LocalConfiguration.current.screenWidthDp
+                            val gridColumns = if (screenWidthDp >= 600) 3 else 2
                             val validVideoIds = remember(uiState.videos) { uiState.videos.mapTo(HashSet()) { it.id } }
+                            val itemSpacing = if (videosLayout == LayoutPreset.COMPACT_LIST) {
+                                (designStyle.itemSpacing * 0.5f).coerceAtLeast(4.dp)
+                            } else {
+                                designStyle.itemSpacing
+                            }
                             LazyColumn(
                                 state = videosListState,
                                 modifier = Modifier
@@ -1300,11 +1319,10 @@ fun HomeScreen(
                                         },
                                         onEnsureSelected = ensureSelected
                                     ),
-                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
-                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                                contentPadding = PaddingValues(horizontal = designStyle.screenPadding, vertical = 10.dp),
+                                verticalArrangement = Arrangement.spacedBy(itemSpacing)
                             ) {
                                 item(key = "video_filter_chips") {
-                                    val designStyle = LocalDesignStyle.current
                                     val chipShape = RoundedCornerShape(designStyle.chipCornerRadius)
                                     LazyRow(
                                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1313,16 +1331,33 @@ fun HomeScreen(
                                         items(VideoFilterPreset.entries.size, key = { VideoFilterPreset.entries[it].name }) { idx ->
                                             val preset = VideoFilterPreset.entries[idx]
                                             val selected = uiState.videoFilter == preset
-                                            val unselectedFill = when (designStyle.cardStyle) {
-                                                CardVisualStyle.OUTLINED -> Color.Transparent
+                                            val unselectedFill = when {
+                                                designStyle.chipStyle == ChipVisualStyle.FLAT_TEXT -> Color.Transparent
+                                                designStyle.cardStyle == CardVisualStyle.OUTLINED -> Color.Transparent
                                                 else -> MaterialTheme.colorScheme.surfaceContainer
+                                            }
+                                            val chipFill = when {
+                                                selected && designStyle.chipStyle == ChipVisualStyle.FLAT_TEXT -> MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                                                selected -> MaterialTheme.colorScheme.primary
+                                                else -> unselectedFill
+                                            }
+                                            val chipTextColor = when {
+                                                selected && designStyle.chipStyle == ChipVisualStyle.FLAT_TEXT -> MaterialTheme.colorScheme.primary
+                                                selected -> MaterialTheme.colorScheme.onPrimary
+                                                else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                            }
+                                            val chipBorder = when {
+                                                selected -> null
+                                                designStyle.chipStyle == ChipVisualStyle.FLAT_TEXT -> null
+                                                designStyle.cardStyle == CardVisualStyle.OUTLINED || designStyle.chipStyle == ChipVisualStyle.COMPACT_RECT -> {
+                                                    androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                                                }
+                                                else -> null
                                             }
                                             Surface(
                                                 shape = chipShape,
-                                                color = if (selected) MaterialTheme.colorScheme.primary else unselectedFill,
-                                                border = if (!selected && designStyle.cardStyle == CardVisualStyle.OUTLINED) {
-                                                    androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-                                                } else null,
+                                                color = chipFill,
+                                                border = chipBorder,
                                                 modifier = Modifier
                                                     .clip(chipShape)
                                                     .clickable { onVideoFilterSelected(preset) }
@@ -1332,8 +1367,11 @@ fun HomeScreen(
                                                     style = MaterialTheme.typography.labelMedium.copy(
                                                         fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
                                                     ),
-                                                    color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
+                                                    color = chipTextColor,
+                                                    modifier = Modifier.padding(
+                                                        horizontal = if (designStyle.chipStyle == ChipVisualStyle.COMPACT_RECT) 10.dp else 14.dp,
+                                                        vertical = if (designStyle.chipStyle == ChipVisualStyle.COMPACT_RECT) 5.dp else 7.dp
+                                                    )
                                                 )
                                             }
                                         }
@@ -1343,7 +1381,7 @@ fun HomeScreen(
                                     if (uiState.videoSeries.isEmpty()) {
                                         item(key = "empty_series_list") {
                                             EmptyLibraryView(
-                                                icon = Icons.Rounded.VideoLibrary,
+                                                icon = OvsIcons.videos(),
                                                 title = "No series detected",
                                                 subtitle = "Place 2 or more episodes (e.g. S01E01, Ep 01, [01]) in your library to group them automatically.",
                                                 actionLabel = "Show All",
@@ -1354,6 +1392,8 @@ fun HomeScreen(
                                         items(uiState.videoSeries, key = { "series_${it.seriesKey}" }) { series ->
                                             SeriesGroupCard(
                                                 series = series,
+                                                thumbnailWidth = thumbWidth,
+                                                badges = badges,
                                                 onClick = { onSeriesClicked(series.seriesKey) }
                                             )
                                         }
@@ -1361,7 +1401,7 @@ fun HomeScreen(
                                 } else if (uiState.videos.isEmpty()) {
                                     item(key = "empty_filtered_videos") {
                                         EmptyLibraryView(
-                                            icon = Icons.Rounded.VideoLibrary,
+                                            icon = OvsIcons.videos(),
                                             title = when (uiState.videoFilter) {
                                                 VideoFilterPreset.CONTINUE -> "No videos in progress"
                                                 else -> "No ${uiState.videoFilter.label} videos"
@@ -1375,112 +1415,184 @@ fun HomeScreen(
                                             onAction = { onVideoFilterSelected(VideoFilterPreset.ALL) }
                                         )
                                     }
-                                } else if (uiState.viewMode == HomeViewMode.GRID) {
-                                    val chunked = uiState.videos.chunked(2)
-                                    items(chunked.size, key = { rowIdx -> "grid_${chunked[rowIdx].first().id}" }) { rowIdx ->
-                                        val rowItems = chunked[rowIdx]
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                        ) {
-                                            rowItems.forEach { video ->
-                                                val entry = MediaEntry.Video(video)
-                                                val itemSelected = entry.id in activeSelectedIds
-                                                val uri = video.contentUri.toString()
-                                                val isWatched = uri in uiState.watchedVideoUris
-                                                val resumeEntry = uiState.videoProgressByUri[uri]
-                                                val effectiveDur = video.durationMs.takeIf { it > 0L } ?: (resumeEntry?.durationMs ?: 0L)
-                                                val inProgress = !isWatched &&
-                                                    resumeEntry != null &&
-                                                    resumeEntry.positionMs > 0L &&
-                                                    effectiveDur > 0L &&
-                                                    !UserPreferencesRepository.isResumeFinished(resumeEntry.positionMs, effectiveDur)
-                                                val progressFraction = if (inProgress) {
-                                                    (resumeEntry!!.positionMs.toFloat() / effectiveDur.toFloat()).coerceIn(0f, 1f)
-                                                } else 0f
-                                                val remainingLabel = if (inProgress) {
-                                                    "${formatRemainingTime((effectiveDur - resumeEntry!!.positionMs).coerceAtLeast(0L))} left"
-                                                } else null
-                                                VideoGridItemCard(
-                                                    video = video,
-                                                    isWatched = isWatched,
-                                                    progressFraction = progressFraction,
-                                                    remainingLabel = remainingLabel,
-                                                    isSelectionMode = isSelectionMode,
-                                                    isSelected = itemSelected,
-                                                    onLongPress = { toggleSelection(entry.id) },
-                                                    onClick = {
-                                                        if (isSelectionMode) {
-                                                            toggleSelection(entry.id)
-                                                        } else {
-                                                            PlaybackMedia.fromVideos(uiState.videos, video.id)
-                                                                ?.let(onPlayMedia)
-                                                        }
-                                                    },
-                                                    onRename = { runOrPromptAllFilesAccess { renameTarget = entry } },
-                                                    onDelete = {
-                                                        runOrPromptAllFilesAccess {
-                                                            if (MediaPermissionHelper.hasAllFilesAccess(context)) {
-                                                                pendingBatchDeleteEntries = listOf(entry)
-                                                                showBatchDeleteDialog = true
-                                                            } else {
-                                                                handleDeleteTrigger(
-                                                                    entry = entry,
-                                                                    onRequireInAppConfirm = { deleteConfirmTarget = it },
-                                                                    onDirectDelete = onDeleteConfirmed
-                                                                )
-                                                            }
-                                                        }
-                                                    },
-                                                    onHide = { onHideRequested(entry) },
-                                                    onShowInfo = { infoTarget = entry },
-                                                    onMoveToPrivate = { requestLockMedia(entry) },
-                                                    onToggleWatched = { watched -> onToggleWatchedVideo(video, watched) },
-                                                    modifier = Modifier.weight(1f)
+                                } else {
+                                    if (videosLayout == LayoutPreset.DASHBOARD &&
+                                        uiState.videoFilter == VideoFilterPreset.ALL &&
+                                        uiState.showContinueWatching &&
+                                        uiState.continueWatching.isNotEmpty()
+                                    ) {
+                                        item(key = "dashboard_continue_watching") {
+                                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                Text(
+                                                    text = "Continue Watching",
+                                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                                    color = MaterialTheme.colorScheme.primary
                                                 )
-                                            }
-                                            if (rowItems.size == 1) {
-                                                Spacer(modifier = Modifier.weight(1f))
+                                                LazyRow(
+                                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                                    modifier = Modifier.fillMaxWidth()
+                                                ) {
+                                                    items(uiState.continueWatching.take(10), key = { "cw_${it.video.id}" }) { cw ->
+                                                        VideoDashboardCard(
+                                                            video = cw.video,
+                                                            progressFraction = cw.progressFraction,
+                                                            remainingLabel = "${formatRemainingTime(cw.remainingMs)} left",
+                                                            badges = badges,
+                                                            onClick = {
+                                                                PlaybackMedia.fromVideos(uiState.videos, cw.video.id)
+                                                                    ?.let(onPlayMedia)
+                                                            }
+                                                        )
+                                                    }
+                                                }
                                             }
                                         }
                                     }
-                                } else {
-                                    items(uiState.videos, key = { it.id }) { video ->
-                                        val entry = MediaEntry.Video(video)
-                                        val itemSelected = entry.id in activeSelectedIds
-                                        val uri = video.contentUri.toString()
-                                        val isWatched = uri in uiState.watchedVideoUris
-                                        val resumeEntry = uiState.videoProgressByUri[uri]
-                                        val effectiveDur = video.durationMs.takeIf { it > 0L } ?: (resumeEntry?.durationMs ?: 0L)
-                                        val inProgress = !isWatched &&
-                                            resumeEntry != null &&
-                                            resumeEntry.positionMs > 0L &&
-                                            effectiveDur > 0L &&
-                                            !UserPreferencesRepository.isResumeFinished(resumeEntry.positionMs, effectiveDur)
-                                        val progressFraction = if (inProgress) {
-                                            (resumeEntry!!.positionMs.toFloat() / effectiveDur.toFloat()).coerceIn(0f, 1f)
-                                        } else 0f
-                                        val remainingLabel = if (inProgress) {
-                                            "${formatRemainingTime((effectiveDur - resumeEntry!!.positionMs).coerceAtLeast(0L))} left"
-                                        } else null
-                                        VideoItemCard(
-                                            video = video,
-                                            isWatched = isWatched,
-                                            progressFraction = progressFraction,
-                                            remainingLabel = remainingLabel,
-                                            isSelectionMode = isSelectionMode,
-                                            isSelected = itemSelected,
-                                            onLongPress = { toggleSelection(entry.id) },
-                                            onClick = {
+                                    if (videosLayout == LayoutPreset.DASHBOARD && uiState.videoFilter == VideoFilterPreset.ALL) {
+                                        val nowSec = System.currentTimeMillis() / 1000L
+                                        val recentVideos = uiState.videos.filter {
+                                            HomeViewModel.isVideoRecentWithin7Days(it.dateModifiedSec, nowSec)
+                                        }.take(10)
+                                        if (recentVideos.isNotEmpty()) {
+                                            item(key = "dashboard_recent_videos") {
+                                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                    Text(
+                                                        text = "Recently Added",
+                                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                                        color = MaterialTheme.colorScheme.onSurface
+                                                    )
+                                                    LazyRow(
+                                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                                        modifier = Modifier.fillMaxWidth()
+                                                    ) {
+                                                        items(recentVideos, key = { "rec_${it.id}" }) { video ->
+                                                            VideoDashboardCard(
+                                                                video = video,
+                                                                progressFraction = 0f,
+                                                                remainingLabel = null,
+                                                                badges = badges,
+                                                                onClick = {
+                                                                    PlaybackMedia.fromVideos(uiState.videos, video.id)
+                                                                        ?.let(onPlayMedia)
+                                                                }
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        item(key = "dashboard_all_header") {
+                                            Text(
+                                                text = "All Videos",
+                                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                                color = MaterialTheme.colorScheme.onSurface
+                                            )
+                                        }
+                                    }
+                                    val renderAsGrid = videosLayout == LayoutPreset.GRID ||
+                                        (videosLayout != LayoutPreset.LIST &&
+                                            videosLayout != LayoutPreset.COMPACT_LIST &&
+                                            videosLayout != LayoutPreset.LARGE_CARDS &&
+                                            videosLayout != LayoutPreset.DASHBOARD &&
+                                            uiState.viewMode == HomeViewMode.GRID)
+                                    if (renderAsGrid) {
+                                        val chunked = uiState.videos.chunked(gridColumns)
+                                        items(chunked.size, key = { rowIdx -> "grid_${chunked[rowIdx].first().id}" }) { rowIdx ->
+                                            val rowItems = chunked[rowIdx]
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.spacedBy(itemSpacing)
+                                            ) {
+                                                rowItems.forEach { video ->
+                                                    val entry = MediaEntry.Video(video)
+                                                    val itemSelected = entry.id in activeSelectedIds
+                                                    val uri = video.contentUri.toString()
+                                                    val isWatched = uri in uiState.watchedVideoUris
+                                                    val resumeEntry = uiState.videoProgressByUri[uri]
+                                                    val effectiveDur = video.durationMs.takeIf { it > 0L } ?: (resumeEntry?.durationMs ?: 0L)
+                                                    val inProgress = !isWatched &&
+                                                        resumeEntry != null &&
+                                                        resumeEntry.positionMs > 0L &&
+                                                        effectiveDur > 0L &&
+                                                        !UserPreferencesRepository.isResumeFinished(resumeEntry.positionMs, effectiveDur)
+                                                    val progressFraction = if (inProgress) {
+                                                        (resumeEntry!!.positionMs.toFloat() / effectiveDur.toFloat()).coerceIn(0f, 1f)
+                                                    } else 0f
+                                                    val remainingLabel = if (inProgress) {
+                                                        "${formatRemainingTime((effectiveDur - resumeEntry!!.positionMs).coerceAtLeast(0L))} left"
+                                                    } else null
+                                                    VideoGridItemCard(
+                                                        video = video,
+                                                        isWatched = isWatched,
+                                                        progressFraction = progressFraction,
+                                                        remainingLabel = remainingLabel,
+                                                        badges = badges,
+                                                        isSelectionMode = isSelectionMode,
+                                                        isSelected = itemSelected,
+                                                        onLongPress = { toggleSelection(entry.id) },
+                                                        onClick = {
+                                                            if (isSelectionMode) {
+                                                                toggleSelection(entry.id)
+                                                            } else {
+                                                                PlaybackMedia.fromVideos(uiState.videos, video.id)
+                                                                    ?.let(onPlayMedia)
+                                                            }
+                                                        },
+                                                        onRename = { runOrPromptAllFilesAccess { renameTarget = entry } },
+                                                        onDelete = {
+                                                            runOrPromptAllFilesAccess {
+                                                                if (MediaPermissionHelper.hasAllFilesAccess(context)) {
+                                                                    pendingBatchDeleteEntries = listOf(entry)
+                                                                    showBatchDeleteDialog = true
+                                                                } else {
+                                                                    handleDeleteTrigger(
+                                                                        entry = entry,
+                                                                        onRequireInAppConfirm = { deleteConfirmTarget = it },
+                                                                        onDirectDelete = onDeleteConfirmed
+                                                                    )
+                                                                }
+                                                            }
+                                                        },
+                                                        onHide = { onHideRequested(entry) },
+                                                        onShowInfo = { infoTarget = entry },
+                                                        onMoveToPrivate = { requestLockMedia(entry) },
+                                                        onToggleWatched = { watched -> onToggleWatchedVideo(video, watched) },
+                                                        modifier = Modifier.weight(1f)
+                                                    )
+                                                }
+                                                repeat(gridColumns - rowItems.size) {
+                                                    Spacer(modifier = Modifier.weight(1f))
+                                                }
+                                            }
+                                        }
+                                    } else {
+                                        items(uiState.videos, key = { it.id }) { video ->
+                                            val entry = MediaEntry.Video(video)
+                                            val itemSelected = entry.id in activeSelectedIds
+                                            val uri = video.contentUri.toString()
+                                            val isWatched = uri in uiState.watchedVideoUris
+                                            val resumeEntry = uiState.videoProgressByUri[uri]
+                                            val effectiveDur = video.durationMs.takeIf { it > 0L } ?: (resumeEntry?.durationMs ?: 0L)
+                                            val inProgress = !isWatched &&
+                                                resumeEntry != null &&
+                                                resumeEntry.positionMs > 0L &&
+                                                effectiveDur > 0L &&
+                                                !UserPreferencesRepository.isResumeFinished(resumeEntry.positionMs, effectiveDur)
+                                            val progressFraction = if (inProgress) {
+                                                (resumeEntry!!.positionMs.toFloat() / effectiveDur.toFloat()).coerceIn(0f, 1f)
+                                            } else 0f
+                                            val remainingLabel = if (inProgress) {
+                                                "${formatRemainingTime((effectiveDur - resumeEntry!!.positionMs).coerceAtLeast(0L))} left"
+                                            } else null
+                                            val onVideoClick: () -> Unit = {
                                                 if (isSelectionMode) {
                                                     toggleSelection(entry.id)
                                                 } else {
                                                     PlaybackMedia.fromVideos(uiState.videos, video.id)
                                                         ?.let(onPlayMedia)
                                                 }
-                                            },
-                                            onRename = { runOrPromptAllFilesAccess { renameTarget = entry } },
-                                            onDelete = {
+                                            }
+                                            val onVideoDelete: () -> Unit = {
                                                 runOrPromptAllFilesAccess {
                                                     if (MediaPermissionHelper.hasAllFilesAccess(context)) {
                                                         pendingBatchDeleteEntries = listOf(entry)
@@ -1493,12 +1605,64 @@ fun HomeScreen(
                                                         )
                                                     }
                                                 }
-                                            },
-                                            onHide = { onHideRequested(entry) },
-                                            onShowInfo = { infoTarget = entry },
-                                            onMoveToPrivate = { requestLockMedia(entry) },
-                                            onToggleWatched = { watched -> onToggleWatchedVideo(video, watched) }
-                                        )
+                                            }
+                                            when (videosLayout) {
+                                                LayoutPreset.LARGE_CARDS -> VideoLargeCard(
+                                                    video = video,
+                                                    isWatched = isWatched,
+                                                    progressFraction = progressFraction,
+                                                    remainingLabel = remainingLabel,
+                                                    badges = badges,
+                                                    isSelectionMode = isSelectionMode,
+                                                    isSelected = itemSelected,
+                                                    onLongPress = { toggleSelection(entry.id) },
+                                                    onClick = onVideoClick,
+                                                    onRename = { runOrPromptAllFilesAccess { renameTarget = entry } },
+                                                    onDelete = onVideoDelete,
+                                                    onHide = { onHideRequested(entry) },
+                                                    onShowInfo = { infoTarget = entry },
+                                                    onMoveToPrivate = { requestLockMedia(entry) },
+                                                    onToggleWatched = { watched -> onToggleWatchedVideo(video, watched) }
+                                                )
+                                                LayoutPreset.COMPACT_LIST -> VideoItemCard(
+                                                    video = video,
+                                                    isWatched = isWatched,
+                                                    progressFraction = progressFraction,
+                                                    remainingLabel = remainingLabel,
+                                                    thumbnailWidth = (thumbWidth * 0.72f).coerceAtLeast(76.dp),
+                                                    isCompact = true,
+                                                    badges = badges,
+                                                    isSelectionMode = isSelectionMode,
+                                                    isSelected = itemSelected,
+                                                    onLongPress = { toggleSelection(entry.id) },
+                                                    onClick = onVideoClick,
+                                                    onRename = { runOrPromptAllFilesAccess { renameTarget = entry } },
+                                                    onDelete = onVideoDelete,
+                                                    onHide = { onHideRequested(entry) },
+                                                    onShowInfo = { infoTarget = entry },
+                                                    onMoveToPrivate = { requestLockMedia(entry) },
+                                                    onToggleWatched = { watched -> onToggleWatchedVideo(video, watched) }
+                                                )
+                                                else -> VideoItemCard(
+                                                    video = video,
+                                                    isWatched = isWatched,
+                                                    progressFraction = progressFraction,
+                                                    remainingLabel = remainingLabel,
+                                                    thumbnailWidth = thumbWidth,
+                                                    badges = badges,
+                                                    isSelectionMode = isSelectionMode,
+                                                    isSelected = itemSelected,
+                                                    onLongPress = { toggleSelection(entry.id) },
+                                                    onClick = onVideoClick,
+                                                    onRename = { runOrPromptAllFilesAccess { renameTarget = entry } },
+                                                    onDelete = onVideoDelete,
+                                                    onHide = { onHideRequested(entry) },
+                                                    onShowInfo = { infoTarget = entry },
+                                                    onMoveToPrivate = { requestLockMedia(entry) },
+                                                    onToggleWatched = { watched -> onToggleWatchedVideo(video, watched) }
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -1508,7 +1672,7 @@ fun HomeScreen(
                     uiState.selectedTab == HomeTab.FOLDERS -> {
                         if (uiState.folders.isEmpty()) {
                             EmptyLibraryView(
-                                icon = Icons.Rounded.Folder,
+                                icon = OvsIcons.folders(),
                                 title = if (uiState.searchQuery.isNotBlank()) "No matching folders" else "No media folders yet",
                                 subtitle = "Link any device or SD card folder with Storage Access Framework.",
                                 actionLabel = "Add SAF Folder",
@@ -1517,6 +1681,15 @@ fun HomeScreen(
                         } else {
                             val foldersListState = rememberLazyListState()
                             val haptic = LocalHapticFeedback.current
+                            val designStyle = LocalDesignStyle.current
+                            val foldersLayout = uiState.userSettings.appearance.foldersLayout
+                            val screenWidthDp = LocalConfiguration.current.screenWidthDp
+                            val gridColumns = if (screenWidthDp >= 600) 3 else 2
+                            val folderSpacing = if (foldersLayout == LayoutPreset.COMPACT_LIST) {
+                                (designStyle.itemSpacing * 0.5f).coerceAtLeast(4.dp)
+                            } else {
+                                designStyle.itemSpacing
+                            }
                             LazyColumn(
                                 state = foldersListState,
                                 modifier = Modifier
@@ -1527,35 +1700,83 @@ fun HomeScreen(
                                         keyToSelectionId = { key -> (key as? String)?.let { "folder_$it" } },
                                         onEnsureSelected = ensureSelected
                                     ),
-                                contentPadding = PaddingValues(16.dp),
-                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                                contentPadding = PaddingValues(designStyle.screenPadding),
+                                verticalArrangement = Arrangement.spacedBy(folderSpacing)
                             ) {
-                                items(uiState.folders, key = { it.folderKey }) { folder ->
-                                    val selKey = "folder_${folder.folderKey}"
-                                    val itemSelected = selKey in activeSelectedIds
-                                    FolderGroupCard(
-                                        folder = folder,
-                                        isLocked = false,
-                                        isSelectionMode = isSelectionMode,
-                                        isSelected = itemSelected,
-                                        onLongPress = { toggleSelection(selKey) },
-                                        onClick = {
-                                            if (isSelectionMode) {
-                                                toggleSelection(selKey)
-                                            } else if (!folder.isSafUnavailable) {
-                                                onFolderClicked(folder.folderKey)
+                                if (foldersLayout == LayoutPreset.GRID) {
+                                    val chunked = uiState.folders.chunked(gridColumns)
+                                    items(chunked.size, key = { rowIdx -> "fgrid_${chunked[rowIdx].first().folderKey}" }) { rowIdx ->
+                                        val rowItems = chunked[rowIdx]
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(folderSpacing)
+                                        ) {
+                                            rowItems.forEach { folder ->
+                                                val selKey = "folder_${folder.folderKey}"
+                                                val itemSelected = selKey in activeSelectedIds
+                                                FolderGridCard(
+                                                    folder = folder,
+                                                    isSelectionMode = isSelectionMode,
+                                                    isSelected = itemSelected,
+                                                    onLongPress = { toggleSelection(selKey) },
+                                                    onClick = {
+                                                        if (isSelectionMode) {
+                                                            toggleSelection(selKey)
+                                                        } else if (!folder.isSafUnavailable) {
+                                                            onFolderClicked(folder.folderKey)
+                                                        }
+                                                    },
+                                                    modifier = Modifier.weight(1f)
+                                                )
                                             }
-                                        },
-                                        onRemoveSaf = folder.safTreeUri?.let { uri ->
-                                            { onRemoveSafFolder(uri) }
-                                        },
-                                        onLockToPrivate = {
-                                            requestLockFolder(folder.folderKey, folder.name)
+                                            repeat(gridColumns - rowItems.size) {
+                                                Spacer(modifier = Modifier.weight(1f))
+                                            }
                                         }
-                                    )
+                                    }
+                                } else {
+                                    items(uiState.folders, key = { it.folderKey }) { folder ->
+                                        val selKey = "folder_${folder.folderKey}"
+                                        val itemSelected = selKey in activeSelectedIds
+                                        FolderGroupCard(
+                                            folder = folder,
+                                            isLocked = false,
+                                            isCompact = foldersLayout == LayoutPreset.COMPACT_LIST,
+                                            isLargeCard = foldersLayout == LayoutPreset.LARGE_CARDS,
+                                            isSelectionMode = isSelectionMode,
+                                            isSelected = itemSelected,
+                                            onLongPress = { toggleSelection(selKey) },
+                                            onClick = {
+                                                if (isSelectionMode) {
+                                                    toggleSelection(selKey)
+                                                } else if (!folder.isSafUnavailable) {
+                                                    onFolderClicked(folder.folderKey)
+                                                }
+                                            },
+                                            onRemoveSaf = folder.safTreeUri?.let { uri ->
+                                                { onRemoveSafFolder(uri) }
+                                            },
+                                            onLockToPrivate = {
+                                                requestLockFolder(folder.folderKey, folder.name)
+                                            }
+                                        )
+                                    }
                                 }
                             }
                         }
+                    }
+
+                    uiState.selectedTab == HomeTab.MORE -> {
+                        HomeMoreTabContent(
+                            uiState = uiState,
+                            onOpenAppearance = onOpenAppearance,
+                            onOpenPrivateVault = openPrivateFolderGate,
+                            onOpenAppSettings = { showAppSettingsSheet = true },
+                            onOpenHiddenMedia = { showHiddenSheet = true },
+                            onOpenAbout = onOpenAbout,
+                            onPickSafFolder = onPickSafFolder,
+                            onRefreshLibrary = onRefreshRequested
+                        )
                     }
 
                     uiState.selectedTab == HomeTab.AUDIO -> {
@@ -1785,6 +2006,13 @@ fun HomeScreen(
             onDismiss = { showAppSettingsSheet = false },
             onAutoPipOnExitToggled = onAutoPipOnExitToggled,
             onAutoResumeToggled = onAutoResumeToggled,
+            onVideosLayoutSelected = onVideosLayoutSelected,
+            onFoldersLayoutSelected = onFoldersLayoutSelected,
+            onAudioLayoutSelected = onAudioLayoutSelected,
+            onThumbnailSizeSelected = onThumbnailSizeSelected,
+            onBadgePreferencesChanged = onBadgePreferencesChanged,
+            onShowTopBarLogoChanged = onShowTopBarLogoChanged,
+            onShowTopBarBrandNameChanged = onShowTopBarBrandNameChanged,
             onShowContinueWatchingToggled = onShowContinueWatchingToggled,
             onShowVaultInBottomBarToggled = onShowVaultInBottomBarToggled,
             onWhereAreVaultFiles = {
@@ -1794,10 +2022,6 @@ fun HomeScreen(
             },
             onRebuildVaultIndex = {
                 onRebuildVaultIndex()
-            },
-            onOpenAppearance = {
-                showAppSettingsSheet = false
-                onOpenAppearance()
             },
             onOpenAbout = {
                 showAppSettingsSheet = false
@@ -1984,8 +2208,10 @@ fun HomeScreen(
     }
 
     val activeAccent = uiState.userSettings.appearance.accentOption
+    val activeAccentHex = uiState.userSettings.appearance.accentHex
+    val activeDynamic = uiState.userSettings.appearance.useDynamicColor
     if (showPrivateVaultAuthGate) {
-        OVSPlayForcedDarkTheme(accentOption = activeAccent, updateSystemBars = true) {
+        OVSPlayForcedDarkTheme(accentOption = activeAccent, accentHex = activeAccentHex, useDynamicColor = activeDynamic, updateSystemBars = true) {
             PrivateFolderPinScreen(
                 title = "Private Folder",
                 biometricEnabled = uiState.userSettings.appLockBiometricEnabled,
@@ -2013,7 +2239,7 @@ fun HomeScreen(
     }
 
     if (showForgotPinResetScreen) {
-        OVSPlayForcedDarkTheme(accentOption = activeAccent, updateSystemBars = true) {
+        OVSPlayForcedDarkTheme(accentOption = activeAccent, accentHex = activeAccentHex, useDynamicColor = activeDynamic, updateSystemBars = true) {
             PrivatePinSetupScreen(
                 isChangePin = true,
                 initialBiometricEnabled = uiState.userSettings.appLockBiometricEnabled,
@@ -2033,7 +2259,7 @@ fun HomeScreen(
     }
 
     if (showVaultChangePin) {
-        OVSPlayForcedDarkTheme(accentOption = activeAccent, updateSystemBars = true) {
+        OVSPlayForcedDarkTheme(accentOption = activeAccent, accentHex = activeAccentHex, useDynamicColor = activeDynamic, updateSystemBars = true) {
             PrivatePinSetupScreen(
                 isChangePin = true,
                 showBiometricToggle = false,
@@ -2105,7 +2331,7 @@ fun HomeScreen(
     }
 
     pendingPinSetupAction?.let { action ->
-        OVSPlayForcedDarkTheme(accentOption = activeAccent, updateSystemBars = true) {
+        OVSPlayForcedDarkTheme(accentOption = activeAccent, accentHex = activeAccentHex, useDynamicColor = activeDynamic, updateSystemBars = true) {
             PrivatePinSetupScreen(
                 isChangePin = false,
                 initialBiometricEnabled = true,
@@ -2270,28 +2496,28 @@ private fun HomeOverflowMenus(
         DropdownMenuItem(
             text = { Text("Add Folder") },
             leadingIcon = {
-                Icon(Icons.Rounded.Add, contentDescription = null)
+                Icon(OvsIcons.add(), contentDescription = null)
             },
             onClick = onAddFolder
         )
         DropdownMenuItem(
             text = { Text("Sort (${uiState.sortConfig.field.label})") },
             leadingIcon = {
-                Icon(Icons.AutoMirrored.Rounded.Sort, contentDescription = null)
+                Icon(OvsIcons.sort(), contentDescription = null)
             },
             onClick = onOpenSort
         )
         DropdownMenuItem(
             text = { Text("Refresh Library") },
             leadingIcon = {
-                Icon(Icons.Rounded.Refresh, contentDescription = null)
+                Icon(OvsIcons.refresh(), contentDescription = null)
             },
             onClick = onRefreshLibrary
         )
         DropdownMenuItem(
             text = { Text("Hidden Media (${uiState.hiddenCount})") },
             leadingIcon = {
-                Icon(Icons.Rounded.Visibility, contentDescription = null)
+                Icon(OvsIcons.visibility(), contentDescription = null)
             },
             onClick = onOpenHiddenMedia
         )
@@ -2299,7 +2525,7 @@ private fun HomeOverflowMenus(
             text = { Text("Private Folder") },
             leadingIcon = {
                 Icon(
-                    imageVector = Icons.Rounded.Lock,
+                    imageVector = OvsIcons.vault(),
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.primary
                 )
@@ -2309,7 +2535,7 @@ private fun HomeOverflowMenus(
         DropdownMenuItem(
             text = { Text("App Settings") },
             leadingIcon = {
-                Icon(Icons.Rounded.Settings, contentDescription = null)
+                Icon(OvsIcons.settings(), contentDescription = null)
             },
             onClick = onOpenAppSettings
         )
@@ -2441,61 +2667,220 @@ private fun HomeBottomNavigationBar(
 ) {
     val visibleTabs = remember(showVaultTab) {
         if (showVaultTab) {
-            HomeTab.entries
+            listOf(HomeTab.VIDEOS, HomeTab.FOLDERS, HomeTab.AUDIO, HomeTab.VAULT, HomeTab.MORE)
         } else {
-            listOf(HomeTab.VIDEOS, HomeTab.FOLDERS, HomeTab.AUDIO)
+            listOf(HomeTab.VIDEOS, HomeTab.FOLDERS, HomeTab.AUDIO, HomeTab.MORE)
         }
     }
     val designStyle = LocalDesignStyle.current
-    val usePillNav = designStyle.navStyle == NavVisualStyle.BOTTOM_PILL
-    val pillRadius = if (usePillNav) 999.dp else 14.dp
+    val isFloatingPill = designStyle.navStyle == NavVisualStyle.BOTTOM_PILL
+
+    @Composable
+    fun NavItemsRow(modifier: Modifier = Modifier) {
+        Row(
+            modifier = modifier
+                .fillMaxWidth()
+                .padding(horizontal = if (isFloatingPill) 6.dp else 8.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.SpaceEvenly,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            visibleTabs.forEach { tab ->
+                val selected = selectedTab == tab || (tab == HomeTab.VAULT && isVaultUnlocked)
+                val icon = when (tab) {
+                    HomeTab.VIDEOS -> OvsIcons.videos()
+                    HomeTab.FOLDERS -> OvsIcons.folders()
+                    HomeTab.AUDIO -> OvsIcons.audio()
+                    HomeTab.MORE -> OvsIcons.more()
+                    HomeTab.VAULT -> OvsIcons.vault()
+                }
+                val label = when (tab) {
+                    HomeTab.VIDEOS -> stringResource(R.string.nav_videos)
+                    HomeTab.FOLDERS -> stringResource(R.string.nav_folders)
+                    HomeTab.AUDIO -> stringResource(R.string.nav_audio)
+                    HomeTab.MORE -> stringResource(R.string.nav_more)
+                    HomeTab.VAULT -> stringResource(R.string.nav_vault)
+                }
+                val itemRadius = if (isFloatingPill) 999.dp else 12.dp
+                Surface(
+                    shape = RoundedCornerShape(itemRadius),
+                    color = if (selected && isFloatingPill) {
+                        MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+                    } else {
+                        Color.Transparent
+                    },
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(horizontal = 3.dp)
+                        .clip(RoundedCornerShape(itemRadius))
+                        .clickable { onSelectTab(tab) }
+                ) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier.padding(vertical = 6.dp)
+                    ) {
+                        Icon(
+                            imageVector = icon,
+                            contentDescription = label,
+                            tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(21.dp)
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                            ),
+                            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    if (isFloatingPill) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = 14.dp, vertical = 10.dp)
+        ) {
+            Surface(
+                shape = RoundedCornerShape(999.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                border = BorderStroke(
+                    width = 1.dp,
+                    color = if (designStyle.cardStyle == CardVisualStyle.NEON) {
+                        MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+                    } else {
+                        MaterialTheme.colorScheme.outlineVariant
+                    }
+                ),
+                tonalElevation = 6.dp,
+                shadowElevation = 8.dp,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                NavItemsRow()
+            }
+        }
+    } else {
+        Surface(
+            color = MaterialTheme.colorScheme.surface,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(modifier = Modifier.navigationBarsPadding()) {
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                NavItemsRow()
+            }
+        }
+    }
+}
+
+@Composable
+private fun HomeTopTabBar(
+    selectedTab: HomeTab,
+    isVaultUnlocked: Boolean,
+    showVaultTab: Boolean,
+    isFilledPill: Boolean = false,
+    onSelectTab: (HomeTab) -> Unit
+) {
+    val visibleTabs = remember(showVaultTab) {
+        if (showVaultTab) {
+            listOf(HomeTab.VIDEOS, HomeTab.FOLDERS, HomeTab.AUDIO, HomeTab.VAULT, HomeTab.MORE)
+        } else {
+            listOf(HomeTab.VIDEOS, HomeTab.FOLDERS, HomeTab.AUDIO, HomeTab.MORE)
+        }
+    }
     Surface(
         color = MaterialTheme.colorScheme.surface,
         modifier = Modifier.fillMaxWidth()
     ) {
-        Column(modifier = Modifier.navigationBarsPadding()) {
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+        Column {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 8.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.SpaceEvenly,
+                    .padding(
+                        horizontal = if (isFilledPill) 10.dp else 8.dp,
+                        vertical = if (isFilledPill) 6.dp else 0.dp
+                    ),
+                horizontalArrangement = if (isFilledPill) Arrangement.spacedBy(6.dp) else Arrangement.SpaceEvenly,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 visibleTabs.forEach { tab ->
                     val selected = selectedTab == tab || (tab == HomeTab.VAULT && isVaultUnlocked)
                     val icon = when (tab) {
-                        HomeTab.VIDEOS -> Icons.Rounded.VideoLibrary
-                        HomeTab.FOLDERS -> Icons.Rounded.Folder
-                        HomeTab.AUDIO -> Icons.Rounded.AudioFile
-                        HomeTab.VAULT -> Icons.Rounded.Lock
+                        HomeTab.VIDEOS -> OvsIcons.videos()
+                        HomeTab.FOLDERS -> OvsIcons.folders()
+                        HomeTab.AUDIO -> OvsIcons.audio()
+                        HomeTab.MORE -> OvsIcons.more()
+                        HomeTab.VAULT -> OvsIcons.vault()
                     }
-                    Surface(
-                        shape = RoundedCornerShape(pillRadius),
-                        color = if (selected && usePillNav) {
-                            MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
-                        } else {
-                            Color.Transparent
-                        },
-                        modifier = Modifier
-                            .weight(1f)
-                            .padding(horizontal = 4.dp)
-                            .clip(RoundedCornerShape(pillRadius))
-                            .clickable { onSelectTab(tab) }
-                    ) {
+                    val label = when (tab) {
+                        HomeTab.VIDEOS -> stringResource(R.string.nav_videos)
+                        HomeTab.FOLDERS -> stringResource(R.string.nav_folders)
+                        HomeTab.AUDIO -> stringResource(R.string.nav_audio)
+                        HomeTab.MORE -> stringResource(R.string.nav_more)
+                        HomeTab.VAULT -> stringResource(R.string.nav_vault)
+                    }
+                    if (isFilledPill) {
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = if (selected) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.65f)
+                            },
+                            border = if (selected) {
+                                null
+                            } else {
+                                BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(999.dp))
+                                .clickable { onSelectTab(tab) }
+                        ) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = icon,
+                                    contentDescription = label,
+                                    tint = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.height(2.dp))
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                    ),
+                                    color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                        }
+                    } else {
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
-                            modifier = Modifier.padding(vertical = 6.dp)
+                            modifier = Modifier
+                                .weight(1f)
+                                .clickable { onSelectTab(tab) }
+                                .padding(top = 6.dp)
                         ) {
                             Icon(
                                 imageVector = icon,
-                                contentDescription = tab.label,
+                                contentDescription = null,
                                 tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(21.dp)
+                                modifier = Modifier.size(17.dp)
                             )
                             Spacer(modifier = Modifier.height(2.dp))
                             Text(
-                                text = tab.label,
+                                text = label,
                                 style = MaterialTheme.typography.labelSmall.copy(
                                     fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
                                 ),
@@ -2503,11 +2888,184 @@ private fun HomeBottomNavigationBar(
                                 maxLines = 1,
                                 softWrap = false
                             )
+                            Spacer(modifier = Modifier.height(5.dp))
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth(0.65f)
+                                    .height(2.5.dp)
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(if (selected) MaterialTheme.colorScheme.primary else Color.Transparent)
+                            )
                         }
                     }
                 }
             }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
         }
+    }
+}
+
+@Composable
+private fun HomeMoreTabContent(
+    uiState: HomeUiState,
+    onOpenAppearance: () -> Unit,
+    onOpenPrivateVault: () -> Unit,
+    onOpenAppSettings: () -> Unit,
+    onOpenHiddenMedia: () -> Unit,
+    onOpenAbout: () -> Unit,
+    onPickSafFolder: () -> Unit,
+    onRefreshLibrary: () -> Unit
+) {
+    val designStyle = LocalDesignStyle.current
+    val cardShape = RoundedCornerShape(designStyle.cardCornerRadius)
+    val cardColor = cardSurfaceColorFor(designStyle)
+    val cardBorder = cardBorderFor(designStyle)
+
+    val itemsList = listOf(
+        Triple(
+            OvsIcons.palette(),
+            stringResource(R.string.appearance_entry_title),
+            stringResource(R.string.appearance_entry_subtitle)
+        ) to onOpenAppearance,
+        Triple(
+            OvsIcons.vault(),
+            "Private Vault",
+            if (uiState.userSettings.encryptedPinPayload.isNullOrBlank()) {
+                "Set up a PIN to hide private videos & folders"
+            } else {
+                "PIN-protected media vault"
+            }
+        ) to onOpenPrivateVault,
+        Triple(
+            OvsIcons.settings(),
+            stringResource(R.string.settings_title),
+            "Playback, PiP, resume, permissions & vault options"
+        ) to onOpenAppSettings,
+        Triple(
+            OvsIcons.visibilityOff(),
+            "Hidden Media (${uiState.hiddenCount})",
+            "Manage files hidden from the library"
+        ) to onOpenHiddenMedia,
+        Triple(
+            OvsIcons.addFolder(),
+            "Add SAF Folder",
+            "Link an external SD card or custom folder"
+        ) to onPickSafFolder,
+        Triple(
+            OvsIcons.refresh(),
+            "Refresh Library",
+            "Rescan device media and SAF folders"
+        ) to onRefreshLibrary,
+        Triple(
+            OvsIcons.info(),
+            stringResource(R.string.about_title),
+            if (uiState.isUpdateAvailable) "Update available • Tap for details" else "Version, privacy & updates"
+        ) to onOpenAbout
+    )
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(designStyle.screenPadding),
+        verticalArrangement = Arrangement.spacedBy(designStyle.itemSpacing)
+    ) {
+        item(key = "more_header") {
+            Text(
+                text = stringResource(R.string.nav_more),
+                style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                color = MaterialTheme.colorScheme.onBackground,
+                modifier = Modifier.padding(bottom = 4.dp)
+            )
+        }
+
+        items(itemsList.size, key = { "more_row_$it" }) { idx ->
+            val (meta, action) = itemsList[idx]
+            val (icon, title, subtitle) = meta
+            Column {
+                Surface(
+                    shape = cardShape,
+                    color = cardColor,
+                    border = cardBorder,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(cardShape)
+                        .clickable(onClick = action)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = (designStyle.cardPadding * 1.15f).coerceAtLeast(10.dp)),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(RoundedCornerShape(designStyle.thumbnailCornerRadius))
+                                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = icon,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(14.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = title,
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = subtitle,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        Icon(
+                            imageVector = OvsIcons.chevronRight(),
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                if (designStyle.cardStyle == CardVisualStyle.FLAT) {
+                    HorizontalDivider(
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+                        modifier = Modifier.padding(top = 4.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MoreSettingsSwitchRow(
+    label: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 40.dp)
+            .clickable { onCheckedChange(!checked) },
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurface,
+            modifier = Modifier.weight(1f).padding(end = 12.dp)
+        )
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
     }
 }
 
@@ -2517,9 +3075,10 @@ private fun SearchBarField(
     onQueryChange: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val designStyle = LocalDesignStyle.current
     Surface(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(24.dp),
+        shape = RoundedCornerShape(designStyle.cardCornerRadius),
         color = MaterialTheme.colorScheme.surfaceContainer
     ) {
         TextField(
@@ -2527,7 +3086,7 @@ private fun SearchBarField(
             onValueChange = onQueryChange,
             modifier = Modifier.fillMaxWidth(),
             singleLine = true,
-            shape = RoundedCornerShape(24.dp),
+            shape = RoundedCornerShape(designStyle.cardCornerRadius),
             colors = TextFieldDefaults.colors(
                 focusedContainerColor = Color.Transparent,
                 unfocusedContainerColor = Color.Transparent,
@@ -2547,7 +3106,7 @@ private fun SearchBarField(
             },
             leadingIcon = {
                 Icon(
-                    imageVector = Icons.Rounded.Search,
+                    imageVector = OvsIcons.search(),
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(20.dp)
@@ -2557,7 +3116,7 @@ private fun SearchBarField(
                 if (query.isNotEmpty()) {
                     IconButton(onClick = { onQueryChange("") }) {
                         Icon(
-                            imageVector = Icons.Rounded.Close,
+                            imageVector = OvsIcons.close(),
                             contentDescription = "Clear search",
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(18.dp)
@@ -2632,6 +3191,7 @@ private fun FloatingMiniPlayerDock(
     onClose: () -> Unit
 ) {
     val context = LocalContext.current
+    val designStyle = LocalDesignStyle.current
     val totalDuration = engineState.durationMs.takeIf { it > 0L } ?: media.durationMs
     val progress = if (totalDuration > 0L) {
         (engineState.positionMs.toFloat() / totalDuration.toFloat()).coerceIn(0f, 1f)
@@ -2647,9 +3207,9 @@ private fun FloatingMiniPlayerDock(
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(16.dp))
+                .clip(RoundedCornerShape(designStyle.cardCornerRadius))
                 .clickable(onClick = onExpand),
-            shape = RoundedCornerShape(16.dp),
+            shape = RoundedCornerShape(designStyle.cardCornerRadius),
             color = MaterialTheme.colorScheme.surfaceContainerHigh,
             border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
         ) {
@@ -2663,7 +3223,7 @@ private fun FloatingMiniPlayerDock(
                     Box(
                         modifier = Modifier
                             .size(48.dp)
-                            .clip(RoundedCornerShape(10.dp))
+                            .clip(RoundedCornerShape(designStyle.thumbnailCornerRadius))
                             .background(MaterialTheme.colorScheme.surfaceContainer),
                         contentAlignment = Alignment.Center
                     ) {
@@ -2673,7 +3233,7 @@ private fun FloatingMiniPlayerDock(
                                 directFilePath = media.directFilePath,
                                 contentDescription = media.title,
                                 modifier = Modifier.fillMaxSize(),
-                                cornerRadius = 10.dp,
+                                cornerRadius = designStyle.thumbnailCornerRadius,
                                 fallbackIconSize = 24.dp
                             )
                         } else {
@@ -2715,7 +3275,7 @@ private fun FloatingMiniPlayerDock(
                         modifier = Modifier.size(40.dp)
                     ) {
                         Icon(
-                            imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                            imageVector = if (isPlaying) OvsIcons.pause() else OvsIcons.play(),
                             contentDescription = if (isPlaying) "Pause" else "Play",
                             tint = MaterialTheme.colorScheme.onSurface
                         )
@@ -2727,7 +3287,7 @@ private fun FloatingMiniPlayerDock(
                             modifier = Modifier.size(40.dp)
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.SkipNext,
+                                imageVector = OvsIcons.skipNext(),
                                 contentDescription = "Next track",
                                 tint = MaterialTheme.colorScheme.onSurface
                             )
@@ -2739,7 +3299,7 @@ private fun FloatingMiniPlayerDock(
                         modifier = Modifier.size(40.dp)
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.Close,
+                            imageVector = OvsIcons.close(),
                             contentDescription = "Close mini-player",
                             tint = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -2777,11 +3337,15 @@ private fun PrivateVaultContent(
     onShowInfo: (MediaEntry) -> Unit
 ) {
     val haptic = LocalHapticFeedback.current
+    val designStyle = LocalDesignStyle.current
+    val vaultAppearance = uiState.userSettings.appearance
+    val vaultThumbWidth = vaultAppearance.thumbnailSize.listWidthDp.dp
+    val vaultBadges = vaultAppearance.badges
     val activeVaultFolder = uiState.privateVaultFolder
     if (activeVaultFolder != null) {
         if (activeVaultFolder.videos.isEmpty() && activeVaultFolder.audios.isEmpty()) {
             EmptyLibraryView(
-                icon = Icons.Rounded.Folder,
+                icon = OvsIcons.folders(),
                 title = "Folder is empty",
                 subtitle = "No private media files in ${activeVaultFolder.name}.",
                 actionLabel = "Unlock",
@@ -2805,13 +3369,15 @@ private fun PrivateVaultContent(
                     keyToSelectionId = { key -> (key as? String)?.takeIf { it in validIds } },
                     onEnsureSelected = onEnsureSelected
                 ),
-            contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            contentPadding = PaddingValues(designStyle.screenPadding),
+            verticalArrangement = Arrangement.spacedBy(designStyle.itemSpacing)
         ) {
             items(activeVaultFolder.videos, key = { it.id }) { video ->
                 val entry = MediaEntry.Video(video)
                 VideoItemCard(
                     video = video,
+                    thumbnailWidth = vaultThumbWidth,
+                    badges = vaultBadges,
                     isSelectionMode = isSelectionMode,
                     isSelected = entry.id in selectedIds,
                     onLongPress = { onToggleSelection(entry.id) },
@@ -2834,6 +3400,8 @@ private fun PrivateVaultContent(
                 val entry = MediaEntry.Audio(audio)
                 AudioItemCard(
                     audio = audio,
+                    thumbnailSize = vaultAppearance.thumbnailSize,
+                    badges = vaultBadges,
                     isSelectionMode = isSelectionMode,
                     isSelected = entry.id in selectedIds,
                     onLongPress = { onToggleSelection(entry.id) },
@@ -2860,7 +3428,7 @@ private fun PrivateVaultContent(
         uiState.lockedAudiosInVault.isEmpty()
     ) {
         EmptyLibraryView(
-            icon = Icons.Rounded.Lock,
+            icon = OvsIcons.vault(),
             title = "Private Folder is empty",
             subtitle = "Use \"Move to Private\" on any folder or media file to hide it here.",
             actionLabel = null,
@@ -2888,8 +3456,8 @@ private fun PrivateVaultContent(
                 },
                 onEnsureSelected = onEnsureSelected
             ),
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+        contentPadding = PaddingValues(designStyle.screenPadding),
+        verticalArrangement = Arrangement.spacedBy(designStyle.itemSpacing)
     ) {
         if (uiState.lockedFoldersInVault.isNotEmpty()) {
             item(key = "vault_folders_header") {
@@ -2937,6 +3505,8 @@ private fun PrivateVaultContent(
                 val entry = MediaEntry.Video(video)
                 VideoItemCard(
                     video = video,
+                    thumbnailWidth = vaultThumbWidth,
+                    badges = vaultBadges,
                     isSelectionMode = isSelectionMode,
                     isSelected = entry.id in selectedIds,
                     onLongPress = { onToggleSelection(entry.id) },
@@ -2972,6 +3542,8 @@ private fun PrivateVaultContent(
                 val entry = MediaEntry.Audio(audio)
                 AudioLibraryCard(
                     audio = audio,
+                    thumbnailSize = vaultAppearance.thumbnailSize,
+                    badges = vaultBadges,
                     isSelectionMode = isSelectionMode,
                     isSelected = entry.id in selectedIds,
                     onLongPress = { onToggleSelection(entry.id) },
@@ -3003,6 +3575,9 @@ internal fun VideoItemCard(
     isWatched: Boolean = false,
     progressFraction: Float = 0f,
     remainingLabel: String? = null,
+    thumbnailWidth: Dp = 124.dp,
+    isCompact: Boolean = false,
+    badges: BadgePreferences = BadgePreferences(),
     isSelectionMode: Boolean = false,
     isSelected: Boolean = false,
     onLongPress: (() -> Unit)? = null,
@@ -3020,18 +3595,13 @@ internal fun VideoItemCard(
     var menuExpanded by remember { mutableStateOf(false) }
     val designStyle = LocalDesignStyle.current
     val cardShape = RoundedCornerShape(designStyle.cardCornerRadius)
-    val cardContainer = when {
-        isSelected -> MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
-        designStyle.cardStyle == CardVisualStyle.OUTLINED -> MaterialTheme.colorScheme.surfaceContainerLow
-        designStyle.cardStyle == CardVisualStyle.FLAT -> Color.Transparent
-        else -> MaterialTheme.colorScheme.surfaceContainer
-    }
-    val cardBorder = when {
-        isSelected -> androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.7f))
-        designStyle.cardStyle == CardVisualStyle.OUTLINED -> androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-        else -> null
+    val cardContainer = cardSurfaceColorFor(designStyle, isSelected = isSelected)
+    val cardBorder = cardBorderFor(designStyle, isSelected = isSelected)
+    val isNewVideo = remember(video.dateModifiedSec, isWatched, badges.showNew) {
+        badges.showNew && !isWatched && HomeViewModel.isVideoRecentWithin7Days(video.dateModifiedSec, System.currentTimeMillis() / 1000L)
     }
 
+    Column(modifier = Modifier.fillMaxWidth()) {
     Surface(
         modifier = Modifier
             .fillMaxWidth()
@@ -3052,12 +3622,12 @@ internal fun VideoItemCard(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(designStyle.cardPadding),
+                .padding(if (isCompact) 6.dp else designStyle.cardPadding),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Box(
                 modifier = Modifier
-                    .width(124.dp)
+                    .width(thumbnailWidth)
                     .aspectRatio(16f / 9f)
                     .clip(RoundedCornerShape(designStyle.thumbnailCornerRadius))
                     .background(MaterialTheme.colorScheme.surfaceContainerHigh),
@@ -3072,8 +3642,8 @@ internal fun VideoItemCard(
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()
                 )
-                val badgeTag = formatVideoBadgePill(video)
-                if (badgeTag != null && !isSelectionMode) {
+                val badgeTag = if (badges.showResHdr) formatVideoBadgePill(video) else null
+                if (badgeTag != null && !isSelectionMode && !isCompact) {
                     Box(
                         modifier = Modifier
                             .align(Alignment.TopStart)
@@ -3086,6 +3656,22 @@ internal fun VideoItemCard(
                             text = badgeTag,
                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                             color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
+                if (isNewVideo && !isSelectionMode && !isCompact) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(5.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(MaterialTheme.colorScheme.primary)
+                            .padding(horizontal = 5.dp, vertical = 2.dp)
+                    ) {
+                        Text(
+                            text = stringResource(R.string.appearance_preview_badge_new),
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.onPrimary
                         )
                     }
                 }
@@ -3113,19 +3699,21 @@ internal fun VideoItemCard(
                         )
                     }
                 }
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .padding(start = 5.dp, end = 5.dp, bottom = if (progressFraction > 0f && !isWatched) 7.dp else 5.dp)
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.90f))
-                        .padding(horizontal = 6.dp, vertical = 2.dp)
-                ) {
-                    Text(
-                        text = formatDuration(video.durationMs),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
+                if (badges.showDuration) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(start = 5.dp, end = 5.dp, bottom = if (progressFraction > 0f && !isWatched) 7.dp else 5.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.90f))
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                    ) {
+                        Text(
+                            text = formatDuration(video.durationMs),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
                 }
                 if (progressFraction > 0f && !isWatched) {
                     LinearProgressIndicator(
@@ -3140,22 +3728,22 @@ internal fun VideoItemCard(
                 }
             }
 
-            Spacer(modifier = Modifier.width(12.dp))
+            Spacer(modifier = Modifier.width(if (isCompact) 10.dp else 12.dp))
 
             val cleanTitle = displayTitleOverride ?: VideoSeriesParser.formatCleanVideoTitle(video.title)
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = cleanTitle,
-                    style = MaterialTheme.typography.titleMedium,
+                    style = if (isCompact) MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium) else MaterialTheme.typography.titleMedium,
                     color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 2,
+                    maxLines = if (isCompact) 1 else 2,
                     overflow = TextOverflow.Ellipsis
                 )
-                Spacer(modifier = Modifier.height(5.dp))
+                Spacer(modifier = Modifier.height(if (isCompact) 2.dp else 5.dp))
 
                 val dateLabel = formatShortDate(video.dateModifiedSec)
-                val resTag = formatResolutionTag(video.width, video.height)
-                val sizeLabel = Formatter.formatShortFileSize(context, video.sizeBytes)
+                val resTag = if (badges.showResHdr) formatResolutionTag(video.width, video.height) else null
+                val sizeLabel = if (badges.showSize) Formatter.formatShortFileSize(context, video.sizeBytes) else null
                 val metaText = subtitleOverride ?: listOfNotNull(remainingLabel, dateLabel, resTag, sizeLabel).joinToString(" • ")
 
                 Text(
@@ -3171,7 +3759,7 @@ internal fun VideoItemCard(
                     overflow = TextOverflow.Ellipsis
                 )
 
-                if (video.duplicateConfidence == DuplicateConfidence.LIKELY_DUPLICATE) {
+                if (!isCompact && video.duplicateConfidence == DuplicateConfidence.LIKELY_DUPLICATE) {
                     Spacer(modifier = Modifier.height(6.dp))
                     LikelyDuplicateBadge()
                 }
@@ -3184,7 +3772,7 @@ internal fun VideoItemCard(
                         modifier = Modifier.size(36.dp)
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.MoreVert,
+                            imageVector = OvsIcons.moreVert(),
                             contentDescription = "Actions for ${video.displayName}",
                             tint = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -3204,6 +3792,13 @@ internal fun VideoItemCard(
                 }
             }
         }
+    }
+    if (designStyle.cardStyle == CardVisualStyle.FLAT) {
+        HorizontalDivider(
+            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+            modifier = Modifier.padding(top = 4.dp)
+        )
+    }
     }
 }
 
@@ -3238,6 +3833,7 @@ private fun VideoGridItemCard(
     isWatched: Boolean = false,
     progressFraction: Float = 0f,
     remainingLabel: String? = null,
+    badges: BadgePreferences = BadgePreferences(),
     isSelectionMode: Boolean = false,
     isSelected: Boolean = false,
     onLongPress: (() -> Unit)? = null,
@@ -3255,16 +3851,10 @@ private fun VideoGridItemCard(
     var menuExpanded by remember { mutableStateOf(false) }
     val designStyle = LocalDesignStyle.current
     val cardShape = RoundedCornerShape(designStyle.cardCornerRadius)
-    val cardContainer = when {
-        isSelected -> MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
-        designStyle.cardStyle == CardVisualStyle.OUTLINED -> MaterialTheme.colorScheme.surfaceContainerLow
-        designStyle.cardStyle == CardVisualStyle.FLAT -> Color.Transparent
-        else -> MaterialTheme.colorScheme.surfaceContainer
-    }
-    val cardBorder = when {
-        isSelected -> androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.7f))
-        designStyle.cardStyle == CardVisualStyle.OUTLINED -> androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-        else -> null
+    val cardContainer = cardSurfaceColorFor(designStyle, isSelected = isSelected)
+    val cardBorder = cardBorderFor(designStyle, isSelected = isSelected)
+    val isNewVideo = remember(video.dateModifiedSec, isWatched, badges.showNew) {
+        badges.showNew && !isWatched && HomeViewModel.isVideoRecentWithin7Days(video.dateModifiedSec, System.currentTimeMillis() / 1000L)
     }
 
     Surface(
@@ -3287,7 +3877,9 @@ private fun VideoGridItemCard(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .padding(start = 6.dp, top = 6.dp, end = 6.dp)
                     .aspectRatio(16f / 9f)
+                    .clip(RoundedCornerShape(designStyle.thumbnailCornerRadius))
                     .background(MaterialTheme.colorScheme.surfaceContainerHigh)
             ) {
                 AsyncImage(
@@ -3299,7 +3891,7 @@ private fun VideoGridItemCard(
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()
                 )
-                val badgeTag = formatVideoBadgePill(video)
+                val badgeTag = if (badges.showResHdr) formatVideoBadgePill(video) else null
                 if (badgeTag != null && !isSelectionMode) {
                     Box(
                         modifier = Modifier
@@ -3313,6 +3905,22 @@ private fun VideoGridItemCard(
                             text = badgeTag,
                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                             color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
+                if (isNewVideo && !isSelectionMode) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(6.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(MaterialTheme.colorScheme.primary)
+                            .padding(horizontal = 5.dp, vertical = 2.dp)
+                    ) {
+                        Text(
+                            text = stringResource(R.string.appearance_preview_badge_new),
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.onPrimary
                         )
                     }
                 }
@@ -3340,19 +3948,21 @@ private fun VideoGridItemCard(
                         )
                     }
                 }
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .padding(start = 6.dp, end = 6.dp, bottom = if (progressFraction > 0f && !isWatched) 8.dp else 6.dp)
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.90f))
-                        .padding(horizontal = 6.dp, vertical = 2.dp)
-                ) {
-                    Text(
-                        text = formatDuration(video.durationMs),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
+                if (badges.showDuration) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(start = 6.dp, end = 6.dp, bottom = if (progressFraction > 0f && !isWatched) 8.dp else 6.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.90f))
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                    ) {
+                        Text(
+                            text = formatDuration(video.durationMs),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
                 }
                 if (progressFraction > 0f && !isWatched) {
                     LinearProgressIndicator(
@@ -3381,8 +3991,8 @@ private fun VideoGridItemCard(
                         overflow = TextOverflow.Ellipsis
                     )
                     Spacer(modifier = Modifier.height(3.dp))
-                    val resTag = formatResolutionTag(video.width, video.height)
-                    val sizeLabel = Formatter.formatShortFileSize(context, video.sizeBytes)
+                    val resTag = if (badges.showResHdr) formatResolutionTag(video.width, video.height) else null
+                    val sizeLabel = if (badges.showSize) Formatter.formatShortFileSize(context, video.sizeBytes) else null
                     Text(
                         text = listOfNotNull(remainingLabel, resTag, sizeLabel).joinToString(" · "),
                         style = MaterialTheme.typography.labelSmall,
@@ -3399,7 +4009,7 @@ private fun VideoGridItemCard(
                             modifier = Modifier.size(32.dp)
                         ) {
                             Icon(
-                                imageVector = Icons.Rounded.MoreVert,
+                                imageVector = OvsIcons.moreVert(),
                                 contentDescription = "Actions",
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.size(18.dp)
@@ -3423,22 +4033,314 @@ private fun VideoGridItemCard(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun VideoDashboardCard(
+    video: VideoItem,
+    progressFraction: Float,
+    remainingLabel: String?,
+    badges: BadgePreferences,
+    onClick: () -> Unit
+) {
+    val context = LocalContext.current
+    val designStyle = LocalDesignStyle.current
+    val cardShape = RoundedCornerShape(designStyle.cardCornerRadius)
+    val cardColor = cardSurfaceColorFor(designStyle)
+    val cardBorder = cardBorderFor(designStyle)
+
+    Surface(
+        shape = cardShape,
+        color = cardColor,
+        border = cardBorder,
+        modifier = Modifier
+            .width(188.dp)
+            .clip(cardShape)
+            .clickable(onClick = onClick)
+    ) {
+        Column {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 6.dp, top = 6.dp, end = 6.dp)
+                    .aspectRatio(16f / 9f)
+                    .clip(RoundedCornerShape(designStyle.thumbnailCornerRadius))
+                    .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+            ) {
+                AsyncImage(
+                    model = ImageRequest.Builder(context)
+                        .data(video.contentUri)
+                        .crossfade(true)
+                        .build(),
+                    contentDescription = video.title,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+                if (badges.showDuration) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(start = 6.dp, end = 6.dp, bottom = if (progressFraction > 0f) 8.dp else 6.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.90f))
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                    ) {
+                        Text(
+                            text = formatDuration(video.durationMs),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                }
+                if (progressFraction > 0f) {
+                    LinearProgressIndicator(
+                        progress = { progressFraction.coerceIn(0f, 1f) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(3.dp)
+                            .align(Alignment.BottomCenter),
+                        color = MaterialTheme.colorScheme.primary,
+                        trackColor = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.72f)
+                    )
+                }
+            }
+            Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
+                Text(
+                    text = VideoSeriesParser.formatCleanVideoTitle(video.title),
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (remainingLabel != null) {
+                    Text(
+                        text = remainingLabel,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun VideoLargeCard(
+    video: VideoItem,
+    isWatched: Boolean = false,
+    progressFraction: Float = 0f,
+    remainingLabel: String? = null,
+    badges: BadgePreferences = BadgePreferences(),
+    isSelectionMode: Boolean = false,
+    isSelected: Boolean = false,
+    onLongPress: (() -> Unit)? = null,
+    onClick: () -> Unit,
+    onRename: () -> Unit,
+    onDelete: () -> Unit,
+    onHide: () -> Unit,
+    onShowInfo: () -> Unit,
+    onMoveToPrivate: (() -> Unit)? = null,
+    onToggleWatched: ((Boolean) -> Unit)? = null
+) {
+    val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
+    var menuExpanded by remember { mutableStateOf(false) }
+    val designStyle = LocalDesignStyle.current
+    val cardShape = RoundedCornerShape(designStyle.cardCornerRadius)
+    val isNewVideo = remember(video.dateModifiedSec, isWatched, badges.showNew) {
+        badges.showNew && !isWatched && HomeViewModel.isVideoRecentWithin7Days(video.dateModifiedSec, System.currentTimeMillis() / 1000L)
+    }
+    val cardBorder = cardBorderFor(designStyle, isSelected = isSelected)
+
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(cardShape)
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = {
+                    if (onLongPress != null) {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        onLongPress()
+                    }
+                }
+            ),
+        shape = cardShape,
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        border = cardBorder
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(16f / 9f)
+                .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+        ) {
+            AsyncImage(
+                model = ImageRequest.Builder(context)
+                    .data(video.contentUri)
+                    .crossfade(true)
+                    .build(),
+                contentDescription = video.title,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            colors = listOf(
+                                Color.Transparent,
+                                MaterialTheme.colorScheme.scrim.copy(alpha = 0.25f),
+                                MaterialTheme.colorScheme.scrim.copy(alpha = 0.88f)
+                            )
+                        )
+                    )
+            )
+            val badgeTag = if (badges.showResHdr) formatVideoBadgePill(video) else null
+            Row(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                if (isSelectionMode) {
+                    SelectionCheckBadge(isSelected = isSelected)
+                }
+                if (badgeTag != null && !isSelectionMode) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.88f))
+                            .padding(horizontal = 7.dp, vertical = 3.dp)
+                    ) {
+                        Text(
+                            text = badgeTag,
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
+                if (isNewVideo && !isSelectionMode) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(MaterialTheme.colorScheme.primary)
+                            .padding(horizontal = 7.dp, vertical = 3.dp)
+                    ) {
+                        Text(
+                            text = stringResource(R.string.appearance_preview_badge_new),
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.onPrimary
+                        )
+                    }
+                }
+            }
+            if (!isSelectionMode) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(6.dp)
+                ) {
+                    IconButton(onClick = { menuExpanded = true }) {
+                        Icon(
+                            imageVector = OvsIcons.moreVert(),
+                            contentDescription = "Actions",
+                            tint = Color.White
+                        )
+                    }
+                    ItemActionsMenu(
+                        expanded = menuExpanded,
+                        onDismiss = { menuExpanded = false },
+                        onRename = onRename,
+                        onDelete = onDelete,
+                        onHide = onHide,
+                        onShowInfo = onShowInfo,
+                        onMoveToPrivate = onMoveToPrivate,
+                        isWatched = isWatched,
+                        onToggleWatched = onToggleWatched
+                    )
+                }
+            }
+            Column(
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .fillMaxWidth()
+                    .padding(start = 14.dp, end = 14.dp, bottom = if (progressFraction > 0f && !isWatched) 12.dp else 10.dp)
+            ) {
+                Text(
+                    text = VideoSeriesParser.formatCleanVideoTitle(video.title),
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                    color = Color.White,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(modifier = Modifier.height(3.dp))
+                val durText = if (badges.showDuration) formatDuration(video.durationMs) else null
+                val resTag = if (badges.showResHdr) formatResolutionTag(video.width, video.height) else null
+                val sizeLabel = if (badges.showSize) Formatter.formatShortFileSize(context, video.sizeBytes) else null
+                val meta = listOfNotNull(remainingLabel, durText, resTag, sizeLabel).joinToString(" • ")
+                if (meta.isNotEmpty()) {
+                    Text(
+                        text = meta,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (remainingLabel != null) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.85f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            if (progressFraction > 0f && !isWatched) {
+                LinearProgressIndicator(
+                    progress = { progressFraction.coerceIn(0f, 1f) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(3.5.dp)
+                        .align(Alignment.BottomCenter),
+                    color = MaterialTheme.colorScheme.primary,
+                    trackColor = Color.White.copy(alpha = 0.25f)
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 private fun AppSettingsBottomSheet(
     uiState: HomeUiState,
     onDismiss: () -> Unit,
     onAutoPipOnExitToggled: (Boolean) -> Unit,
     onAutoResumeToggled: (Boolean) -> Unit,
+    onVideosLayoutSelected: (LayoutPreset) -> Unit,
+    onFoldersLayoutSelected: (LayoutPreset) -> Unit,
+    onAudioLayoutSelected: (LayoutPreset) -> Unit,
+    onThumbnailSizeSelected: (ThumbnailSize) -> Unit,
+    onBadgePreferencesChanged: (BadgePreferences) -> Unit,
+    onShowTopBarLogoChanged: (Boolean) -> Unit,
+    onShowTopBarBrandNameChanged: (Boolean) -> Unit,
     onShowContinueWatchingToggled: (Boolean) -> Unit,
     onShowVaultInBottomBarToggled: (Boolean) -> Unit,
     onWhereAreVaultFiles: () -> Unit,
     onRebuildVaultIndex: () -> Unit,
-    onOpenAppearance: () -> Unit,
     onOpenAbout: () -> Unit,
     onManagePermissions: () -> Unit,
     onOpenSystemSettings: () -> Unit
 ) {
+    val designStyle = LocalDesignStyle.current
+    val appearance = uiState.userSettings.appearance
+    var layoutTabIdx by remember { mutableStateOf(0) }
+    val activeLayoutPreset = when (layoutTabIdx) {
+        1 -> appearance.foldersLayout
+        2 -> appearance.audioLayout
+        else -> appearance.videosLayout
+    }
+    val availableLayouts = if (layoutTabIdx == 1) {
+        listOf(LayoutPreset.LIST, LayoutPreset.COMPACT_LIST, LayoutPreset.GRID, LayoutPreset.LARGE_CARDS)
+    } else {
+        LayoutPreset.entries
+    }
+
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
@@ -3447,6 +4349,7 @@ private fun AppSettingsBottomSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .navigationBarsPadding()
                 .padding(horizontal = 20.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -3457,42 +4360,6 @@ private fun AppSettingsBottomSheet(
                 color = MaterialTheme.colorScheme.onSurface
             )
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-
-            Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
-                border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
-                    .clickable(onClick = onOpenAppearance)
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Palette,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary
-                    )
-                    Spacer(modifier = Modifier.width(12.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = stringResource(R.string.appearance_entry_title),
-                            style = MaterialTheme.typography.titleSmall,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                        Text(
-                            text = stringResource(R.string.appearance_entry_subtitle),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-            }
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -3509,6 +4376,230 @@ private fun AppSettingsBottomSheet(
             ) {
                 Text("Resume playback automatically", color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.weight(1f))
                 Switch(checked = uiState.resumePlaybackAutomatically, onCheckedChange = onAutoResumeToggled)
+            }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            Text(
+                text = "LIBRARY & TOP BAR",
+                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                color = MaterialTheme.colorScheme.primary
+            )
+
+            // 1. Layout & View Mode
+            Text(
+                text = stringResource(R.string.appearance_section_layout),
+                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                listOf("Videos", "Folders", "Audio").forEachIndexed { idx, tabLabel ->
+                    val selected = layoutTabIdx == idx
+                    Surface(
+                        shape = RoundedCornerShape(designStyle.chipCornerRadius),
+                        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainer,
+                        border = if (selected) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(designStyle.chipCornerRadius))
+                            .clickable { layoutTabIdx = idx }
+                    ) {
+                        Text(
+                            text = tabLabel,
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                            ),
+                            color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            modifier = Modifier.padding(vertical = 8.dp, horizontal = 8.dp),
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                        )
+                    }
+                }
+            }
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                availableLayouts.forEach { layout ->
+                    val selected = activeLayoutPreset == layout
+                    Surface(
+                        shape = RoundedCornerShape(designStyle.chipCornerRadius),
+                        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainer,
+                        border = if (selected) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(designStyle.chipCornerRadius))
+                            .clickable {
+                                when (layoutTabIdx) {
+                                    1 -> onFoldersLayoutSelected(layout)
+                                    2 -> onAudioLayoutSelected(layout)
+                                    else -> onVideosLayoutSelected(layout)
+                                }
+                            }
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (layout == LayoutPreset.GRID) OvsIcons.grid() else OvsIcons.list(),
+                                contentDescription = null,
+                                tint = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Text(
+                                text = stringResource(layout.labelRes),
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                ),
+                                color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+                }
+            }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+            // 2. Thumbnail Size
+            Text(
+                text = stringResource(R.string.appearance_thumb_size_label),
+                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                ThumbnailSize.entries.forEach { size ->
+                    val selected = appearance.thumbnailSize == size
+                    Surface(
+                        shape = RoundedCornerShape(designStyle.chipCornerRadius),
+                        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainer,
+                        border = if (selected) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(designStyle.chipCornerRadius))
+                            .clickable { onThumbnailSizeSelected(size) }
+                    ) {
+                        Text(
+                            text = stringResource(size.labelRes),
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                            ),
+                            color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            modifier = Modifier.padding(vertical = 8.dp, horizontal = 8.dp),
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                        )
+                    }
+                }
+            }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+            // 3. Card Info & Badges
+            Text(
+                text = stringResource(R.string.appearance_badges_label),
+                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            MoreSettingsSwitchRow(
+                label = stringResource(R.string.appearance_badge_res_hdr),
+                checked = appearance.badges.showResHdr,
+                onCheckedChange = { checked ->
+                    onBadgePreferencesChanged(appearance.badges.copy(showResHdr = checked))
+                }
+            )
+            MoreSettingsSwitchRow(
+                label = stringResource(R.string.appearance_badge_new),
+                checked = appearance.badges.showNew,
+                onCheckedChange = { checked ->
+                    onBadgePreferencesChanged(appearance.badges.copy(showNew = checked))
+                }
+            )
+            MoreSettingsSwitchRow(
+                label = stringResource(R.string.appearance_badge_duration),
+                checked = appearance.badges.showDuration,
+                onCheckedChange = { checked ->
+                    onBadgePreferencesChanged(appearance.badges.copy(showDuration = checked))
+                }
+            )
+            MoreSettingsSwitchRow(
+                label = stringResource(R.string.appearance_badge_size),
+                checked = appearance.badges.showSize,
+                onCheckedChange = { checked ->
+                    onBadgePreferencesChanged(appearance.badges.copy(showSize = checked))
+                }
+            )
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+            // 4. Top Bar Branding
+            Text(
+                text = "Top Bar Branding",
+                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 42.dp)
+                    .clickable { onShowTopBarLogoChanged(!appearance.showTopBarLogo) },
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    modifier = Modifier.weight(1f).padding(end = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    BrandLogo(size = 20.dp, cornerRadius = 5.dp)
+                    Text(
+                        text = "Show Logo in Top Bar",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+                Switch(
+                    checked = appearance.showTopBarLogo,
+                    onCheckedChange = onShowTopBarLogoChanged
+                )
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 42.dp)
+                    .clickable { onShowTopBarBrandNameChanged(!appearance.showTopBarBrandName) },
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    modifier = Modifier.weight(1f).padding(end = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Show Brand Name (",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    BrandWordmark(
+                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
+                        ovsColor = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = ")",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+                Switch(
+                    checked = appearance.showTopBarBrandName,
+                    onCheckedChange = onShowTopBarBrandNameChanged
+                )
             }
 
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
@@ -3572,6 +4663,8 @@ private fun AppSettingsBottomSheet(
 @Composable
 private fun AudioItemCard(
     audio: AudioItem,
+    thumbnailSize: ThumbnailSize = ThumbnailSize.MEDIUM,
+    badges: BadgePreferences = BadgePreferences(),
     isSelectionMode: Boolean = false,
     isSelected: Boolean = false,
     onLongPress: (() -> Unit)? = null,
@@ -3587,6 +4680,11 @@ private fun AudioItemCard(
 
     val designStyle = LocalDesignStyle.current
     val cardShape = RoundedCornerShape(designStyle.cardCornerRadius)
+    val artworkSize = when (thumbnailSize) {
+        ThumbnailSize.SMALL -> 42.dp
+        ThumbnailSize.MEDIUM -> 52.dp
+        ThumbnailSize.LARGE -> 64.dp
+    }
     Surface(
         modifier = Modifier
             .fillMaxWidth()
@@ -3600,34 +4698,25 @@ private fun AudioItemCard(
                     }
                 }
             ),
-        color = when {
-            isSelected -> MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
-            designStyle.cardStyle == CardVisualStyle.OUTLINED -> MaterialTheme.colorScheme.surfaceContainerLow
-            designStyle.cardStyle == CardVisualStyle.FLAT -> Color.Transparent
-            else -> MaterialTheme.colorScheme.surfaceContainer
-        },
-        border = when {
-            isSelected -> androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.7f))
-            designStyle.cardStyle == CardVisualStyle.OUTLINED -> androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-            else -> null
-        },
+        color = cardSurfaceColorFor(designStyle, isSelected = isSelected),
+        border = cardBorderFor(designStyle, isSelected = isSelected),
         shape = cardShape
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(12.dp),
+                .padding(designStyle.cardPadding),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Box(
                 modifier = Modifier
-                    .size(48.dp)
-                    .clip(RoundedCornerShape(12.dp))
+                    .size(artworkSize)
+                    .clip(RoundedCornerShape(designStyle.thumbnailCornerRadius))
                     .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.AudioFile,
+                    imageVector = OvsIcons.audioFile(),
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.primary
                 )
@@ -3652,16 +4741,19 @@ private fun AudioItemCard(
                     overflow = TextOverflow.Ellipsis
                 )
                 Spacer(modifier = Modifier.height(3.dp))
-                val artistPart = audio.artist?.let { "$it • " } ?: ""
-                val sizeLabel = Formatter.formatShortFileSize(context, audio.sizeBytes)
-                Text(
-                    text = "$artistPart${formatDuration(audio.durationMs)} • $sizeLabel",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    softWrap = false,
-                    overflow = TextOverflow.Ellipsis
-                )
+                val durPart = if (badges.showDuration) formatDuration(audio.durationMs) else null
+                val sizePart = if (badges.showSize) Formatter.formatShortFileSize(context, audio.sizeBytes) else null
+                val metaText = listOfNotNull(audio.artist?.takeIf { it.isNotBlank() }, durPart, sizePart).joinToString(" • ")
+                if (metaText.isNotEmpty()) {
+                    Text(
+                        text = metaText,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
 
                 if (audio.duplicateConfidence == DuplicateConfidence.LIKELY_DUPLICATE) {
                     Spacer(modifier = Modifier.height(6.dp))
@@ -3673,7 +4765,7 @@ private fun AudioItemCard(
                 Box {
                     IconButton(onClick = { menuExpanded = true }) {
                         Icon(
-                            imageVector = Icons.Rounded.MoreVert,
+                            imageVector = OvsIcons.moreVert(),
                             contentDescription = "Actions for ${audio.displayName}",
                             tint = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -3690,6 +4782,79 @@ private fun AudioItemCard(
             }
         }
     }
+    if (designStyle.cardStyle == CardVisualStyle.FLAT) {
+        HorizontalDivider(
+            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+            modifier = Modifier.padding(top = 4.dp)
+        )
+    }
+    }
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun FolderGridCard(
+    folder: FolderGroup,
+    isSelectionMode: Boolean,
+    isSelected: Boolean,
+    onLongPress: () -> Unit,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val haptic = LocalHapticFeedback.current
+    val designStyle = LocalDesignStyle.current
+    val cardShape = RoundedCornerShape(designStyle.cardCornerRadius)
+    Surface(
+        modifier = modifier
+            .clip(cardShape)
+            .combinedClickable(
+                enabled = !folder.isSafUnavailable || isSelectionMode,
+                onClick = onClick,
+                onLongClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    onLongPress()
+                }
+            ),
+        color = cardSurfaceColorFor(designStyle, isSelected = isSelected),
+        shape = cardShape,
+        border = cardBorderFor(designStyle, isSelected = isSelected, isError = folder.isSafUnavailable)
+    ) {
+        Column(
+            modifier = Modifier.padding(designStyle.cardPadding),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(44.dp)
+                    .clip(RoundedCornerShape(designStyle.thumbnailCornerRadius))
+                    .background(
+                        if (folder.isSafUnavailable) MaterialTheme.colorScheme.error.copy(alpha = 0.14f)
+                        else MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = if (folder.isSafUnavailable) OvsIcons.folderOff() else OvsIcons.folders(),
+                    contentDescription = null,
+                    tint = if (folder.isSafUnavailable) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(24.dp)
+                )
+            }
+            Text(
+                text = folder.name,
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = "${folder.videos.size} videos · ${folder.audios.size} audio",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -3697,6 +4862,8 @@ private fun AudioItemCard(
 private fun FolderGroupCard(
     folder: FolderGroup,
     isLocked: Boolean = false,
+    isCompact: Boolean = false,
+    isLargeCard: Boolean = false,
     isSelectionMode: Boolean = false,
     isSelected: Boolean = false,
     onLongPress: (() -> Unit)? = null,
@@ -3723,40 +4890,28 @@ private fun FolderGroupCard(
                     }
                 }
             ),
-        color = when {
-            isSelected -> MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
-            designStyle.cardStyle == CardVisualStyle.OUTLINED -> MaterialTheme.colorScheme.surfaceContainerLow
-            designStyle.cardStyle == CardVisualStyle.FLAT -> Color.Transparent
-            else -> MaterialTheme.colorScheme.surfaceContainer
-        },
+        color = cardSurfaceColorFor(designStyle, isSelected = isSelected),
         shape = cardShape,
-        border = when {
-            isSelected -> androidx.compose.foundation.BorderStroke(
-                1.dp,
-                MaterialTheme.colorScheme.primary.copy(alpha = 0.7f)
-            )
-            folder.isSafUnavailable -> androidx.compose.foundation.BorderStroke(
-                1.dp,
-                MaterialTheme.colorScheme.error.copy(alpha = 0.5f)
-            )
-            designStyle.cardStyle == CardVisualStyle.OUTLINED -> androidx.compose.foundation.BorderStroke(
-                1.dp,
-                MaterialTheme.colorScheme.outlineVariant
-            )
-            else -> null
-        }
+        border = cardBorderFor(designStyle, isSelected = isSelected, isError = folder.isSafUnavailable)
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = 58.dp)
-                .padding(horizontal = 12.dp, vertical = 9.dp),
+                .heightIn(min = when {
+                    isCompact -> 46.dp
+                    isLargeCard -> 76.dp
+                    else -> 58.dp
+                })
+                .padding(
+                    horizontal = if (isCompact) 10.dp else designStyle.cardPadding,
+                    vertical = if (isCompact) 6.dp else if (isLargeCard) 14.dp else (designStyle.cardPadding * 0.85f).coerceAtLeast(6.dp)
+                ),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Box(
                 modifier = Modifier
-                    .size(40.dp)
-                    .clip(RoundedCornerShape(12.dp))
+                    .size(if (isCompact) 32.dp else if (isLargeCard) 50.dp else 40.dp)
+                    .clip(RoundedCornerShape(designStyle.thumbnailCornerRadius))
                     .background(
                         if (folder.isSafUnavailable) {
                             MaterialTheme.colorScheme.error.copy(alpha = 0.14f)
@@ -3768,12 +4923,12 @@ private fun FolderGroupCard(
             ) {
                 Icon(
                     imageVector = when {
-                        folder.isSafUnavailable -> Icons.Rounded.FolderOff
-                        isLocked -> Icons.Rounded.Lock
-                        else -> Icons.Rounded.Folder
+                        folder.isSafUnavailable -> OvsIcons.folderOff()
+                        isLocked -> OvsIcons.vault()
+                        else -> OvsIcons.folders()
                     },
                     contentDescription = null,
-                    modifier = Modifier.size(22.dp),
+                    modifier = Modifier.size(if (isCompact) 18.dp else if (isLargeCard) 26.dp else 22.dp),
                     tint = if (folder.isSafUnavailable) {
                         MaterialTheme.colorScheme.error
                     } else {
@@ -3858,7 +5013,7 @@ private fun FolderGroupCard(
                         modifier = Modifier.size(34.dp)
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.MoreVert,
+                            imageVector = OvsIcons.moreVert(),
                             contentDescription = "Folder actions",
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(18.dp)
@@ -3874,7 +5029,7 @@ private fun FolderGroupCard(
                                 text = { Text("Move to Private") },
                                 leadingIcon = {
                                     Icon(
-                                        Icons.Rounded.Lock,
+                                        OvsIcons.vault(),
                                         contentDescription = null,
                                         tint = MaterialTheme.colorScheme.primary
                                     )
@@ -3890,7 +5045,7 @@ private fun FolderGroupCard(
                                 text = { Text("Unlock") },
                                 leadingIcon = {
                                     Icon(
-                                        Icons.Rounded.Lock,
+                                        OvsIcons.vault(),
                                         contentDescription = null,
                                         tint = MaterialTheme.colorScheme.primary
                                     )
@@ -3906,7 +5061,7 @@ private fun FolderGroupCard(
                                 text = { Text("Unlink SAF folder") },
                                 leadingIcon = {
                                     Icon(
-                                        Icons.Rounded.Close,
+                                        OvsIcons.close(),
                                         contentDescription = null,
                                         tint = if (folder.isSafUnavailable) {
                                             MaterialTheme.colorScheme.error
@@ -3931,6 +5086,9 @@ private fun FolderGroupCard(
 @Composable
 private fun FolderDetailList(
     folder: FolderGroup,
+    thumbnailWidth: Dp = 124.dp,
+    thumbnailSize: ThumbnailSize = ThumbnailSize.MEDIUM,
+    badges: BadgePreferences = BadgePreferences(),
     isSelectionMode: Boolean = false,
     selectedIds: Set<String> = emptySet(),
     onToggleSelection: (String) -> Unit = {},
@@ -3942,9 +5100,10 @@ private fun FolderDetailList(
     onShowInfo: (MediaEntry) -> Unit,
     onMoveVideoToPrivate: ((MediaEntry) -> Unit)? = null
 ) {
+    val designStyle = LocalDesignStyle.current
     if (folder.videos.isEmpty() && folder.audios.isEmpty()) {
         EmptyLibraryView(
-            icon = Icons.Rounded.Folder,
+            icon = OvsIcons.folders(),
             title = "Folder is empty",
             subtitle = "No matching media files in ${folder.name}.",
             actionLabel = null,
@@ -3968,13 +5127,15 @@ private fun FolderDetailList(
                 keyToSelectionId = { key -> (key as? String)?.takeIf { it in validIds } },
                 onEnsureSelected = onEnsureSelected
             ),
-        contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+        contentPadding = PaddingValues(designStyle.screenPadding),
+        verticalArrangement = Arrangement.spacedBy(designStyle.itemSpacing)
     ) {
         items(folder.videos, key = { it.id }) { video ->
             val entry = MediaEntry.Video(video)
             VideoItemCard(
                 video = video,
+                thumbnailWidth = thumbnailWidth,
+                badges = badges,
                 isSelectionMode = isSelectionMode,
                 isSelected = entry.id in selectedIds,
                 onLongPress = { onToggleSelection(entry.id) },
@@ -3992,6 +5153,8 @@ private fun FolderDetailList(
             val entry = MediaEntry.Audio(audio)
             AudioItemCard(
                 audio = audio,
+                thumbnailSize = thumbnailSize,
+                badges = badges,
                 isSelectionMode = isSelectionMode,
                 isSelected = entry.id in selectedIds,
                 onLongPress = { onToggleSelection(entry.id) },
@@ -4058,7 +5221,7 @@ private fun ItemActionsMenu(
                 text = { Text(if (isWatched) "Mark as unwatched" else "Mark as watched") },
                 leadingIcon = {
                     Icon(
-                        Icons.Rounded.CheckCircle,
+                        OvsIcons.checkCircle(),
                         contentDescription = null,
                         tint = if (isWatched) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.primary
                     )
@@ -4074,7 +5237,7 @@ private fun ItemActionsMenu(
                 text = { Text("Move to Private") },
                 leadingIcon = {
                     Icon(
-                        Icons.Rounded.Lock,
+                        OvsIcons.vault(),
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.primary
                     )
@@ -4090,7 +5253,7 @@ private fun ItemActionsMenu(
                 text = { Text("Unlock") },
                 leadingIcon = {
                     Icon(
-                        Icons.Rounded.Lock,
+                        OvsIcons.vault(),
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.primary
                     )
@@ -4115,7 +5278,7 @@ private fun ItemActionsMenu(
             text = { Text("Delete", color = MaterialTheme.colorScheme.error) },
             leadingIcon = {
                 Icon(
-                    Icons.Rounded.DeleteOutline,
+                    OvsIcons.delete(),
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.error
                 )
@@ -4129,7 +5292,7 @@ private fun ItemActionsMenu(
             DropdownMenuItem(
                 text = { Text("Hide from app") },
                 leadingIcon = {
-                    Icon(Icons.Rounded.VisibilityOff, contentDescription = null)
+                    Icon(OvsIcons.visibilityOff(), contentDescription = null)
                 },
                 onClick = {
                     onDismiss()
@@ -4140,7 +5303,7 @@ private fun ItemActionsMenu(
         DropdownMenuItem(
             text = { Text("File Info") },
             leadingIcon = {
-                Icon(Icons.Rounded.Info, contentDescription = null)
+                Icon(OvsIcons.info(), contentDescription = null)
             },
             onClick = {
                 onDismiss()
@@ -4214,6 +5377,7 @@ private fun HiddenMediaBottomSheet(
     onUnhideAll: () -> Unit
 ) {
     val context = LocalContext.current
+    val designStyle = LocalDesignStyle.current
     var selectedUris by remember(hiddenEntries) {
         val validUris = hiddenEntries.mapTo(HashSet()) { it.contentUri.toString() }
         mutableStateOf(emptySet<String>().intersect(validUris))
@@ -4222,7 +5386,8 @@ private fun HiddenMediaBottomSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
+        shape = RoundedCornerShape(topStart = designStyle.sheetCornerRadius, topEnd = designStyle.sheetCornerRadius),
+        containerColor = sheetSurfaceColorFor(designStyle)
     ) {
         Column(
             modifier = Modifier
@@ -4275,7 +5440,7 @@ private fun HiddenMediaBottomSheet(
                         Surface(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
+                                .clip(RoundedCornerShape(designStyle.cardCornerRadius))
                                 .clickable {
                                     selectedUris = if (isChecked) {
                                         selectedUris - uriString
@@ -4283,16 +5448,10 @@ private fun HiddenMediaBottomSheet(
                                         selectedUris + uriString
                                     }
                                 },
-                            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                            shape = RoundedCornerShape(12.dp),
-                            border = androidx.compose.foundation.BorderStroke(
-                                width = 1.dp,
-                                color = if (isChecked) {
-                                    MaterialTheme.colorScheme.primary
-                                } else {
-                                    MaterialTheme.colorScheme.outline
-                                }
-                            )
+                            color = cardSurfaceColorFor(designStyle, isSelected = isChecked),
+                            shape = RoundedCornerShape(designStyle.cardCornerRadius),
+                            border = cardBorderFor(designStyle, isSelected = isChecked)
+                                ?: androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
                         ) {
                             Row(
                                 modifier = Modifier
@@ -4312,9 +5471,9 @@ private fun HiddenMediaBottomSheet(
                                 )
                                 Icon(
                                     imageVector = if (isVideo) {
-                                        Icons.Rounded.VideoLibrary
+                                        OvsIcons.videos()
                                     } else {
-                                        Icons.Rounded.AudioFile
+                                        OvsIcons.audioFile()
                                     },
                                     contentDescription = null,
                                     tint = MaterialTheme.colorScheme.primary,
@@ -4494,14 +5653,15 @@ private fun PermissionDeniedView(
     onOpenSettings: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val designStyle = LocalDesignStyle.current
     Box(
         modifier = modifier.padding(24.dp),
         contentAlignment = Alignment.Center
     ) {
         Surface(
-            shape = RoundedCornerShape(20.dp),
-            color = MaterialTheme.colorScheme.surfaceContainer,
-            border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+            shape = RoundedCornerShape(designStyle.cardCornerRadius),
+            color = cardSurfaceColorFor(designStyle),
+            border = cardBorderFor(designStyle) ?: androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
         ) {
             Column(
                 modifier = Modifier.padding(24.dp),
@@ -4515,7 +5675,7 @@ private fun PermissionDeniedView(
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.Lock,
+                        imageVector = OvsIcons.vault(),
                         contentDescription = null,
                         tint = MaterialTheme.colorScheme.primary
                     )

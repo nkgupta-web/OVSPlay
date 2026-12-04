@@ -72,6 +72,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -82,7 +83,7 @@ import com.ovsplay.app.BuildConfig
 import com.ovsplay.app.R
 import com.ovsplay.app.core.branding.BrandConfig
 import com.ovsplay.app.core.updater.UpdateCheckState
-import com.ovsplay.app.ui.components.BrandLogo
+import com.ovsplay.app.ui.components.BrandWordmark
 import com.ovsplay.app.ui.theme.LocalDesignStyle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -259,18 +260,19 @@ fun AboutScreen(
                         .padding(horizontal = 20.dp, vertical = 22.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    BrandLogo(
-                        size = 76.dp,
-                        cornerRadius = 20.dp
+                    Image(
+                        painter = painterResource(id = R.drawable.ovsplay_logo_new),
+                        contentDescription = BrandConfig.APP_NAME,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .size(76.dp)
+                            .clip(RoundedCornerShape(20.dp))
                     )
 
                     Spacer(modifier = Modifier.height(14.dp))
-                    Text(
-                        text = BrandConfig.APP_NAME,
+                    BrandWordmark(
                         style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        softWrap = false
+                        ovsColor = MaterialTheme.colorScheme.onSurface
                     )
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
@@ -738,10 +740,9 @@ fun AboutScreen(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
-                Text(
-                    text = BrandConfig.APP_NAME,
+                BrandWordmark(
                     style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                    color = MaterialTheme.colorScheme.onBackground
+                    ovsColor = MaterialTheme.colorScheme.onBackground
                 )
                 Text(
                     text = BrandConfig.TAGLINE,

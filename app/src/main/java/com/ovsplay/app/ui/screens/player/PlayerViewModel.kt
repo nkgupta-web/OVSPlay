@@ -3,7 +3,7 @@ package com.ovsplay.app.ui.screens.player
 import android.content.pm.ActivityInfo
 import android.graphics.Bitmap
 import android.net.Uri
-import android.view.SurfaceView
+import android.view.TextureView
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -42,6 +42,8 @@ private data class PlayerViewControls(
     val lockOverlayVisible: Boolean = false,
     val isHold2xActive: Boolean = false,
     val isInPictureInPictureMode: Boolean = false,
+    val isUserScrubbing: Boolean = false,
+    val frozenScrubPositionMs: Long? = null,
     val sessionOrientationOverride: PlayerOrientationPreference? = null
 )
 
@@ -118,9 +120,14 @@ class PlayerViewModel(
         preferencesRepository.settingsFlow,
         viewControls
     ) { snap, isMinimized, settings: UserSettings, ctrls ->
+        val effectiveEngineState = if (ctrls.isUserScrubbing && ctrls.frozenScrubPositionMs != null) {
+            snap.engineState.copy(positionMs = ctrls.frozenScrubPositionMs)
+        } else {
+            snap.engineState
+        }
         PlayerUiState(
             media = snap.media,
-            engineState = snap.engineState,
+            engineState = effectiveEngineState,
             hasPrevious = playbackRepository.hasPrevious(),
             hasNext = playbackRepository.hasNext(),
             pendingResumePromptMs = snap.resumePromptMs,
@@ -143,7 +150,7 @@ class PlayerViewModel(
             isHold2xActive = ctrls.isHold2xActive,
             isMinimized = isMinimized,
             isCurrentMediaPrivate = snap.media?.isPrivate == true ||
-                (snap.media != null && snap.media.uri.toString() in settings.lockedMediaUris),
+                    (snap.media != null && snap.media.uri.toString() in settings.lockedMediaUris),
             isInPictureInPictureMode = ctrls.isInPictureInPictureMode,
             isFullscreen = ctrls.isFullscreen,
             isLocked = ctrls.isLocked,
@@ -179,11 +186,23 @@ class PlayerViewModel(
         playbackRepository.togglePlayPause()
     }
 
+    fun onScrubbingChanged(scrubbing: Boolean) {
+        val currentPos = playbackRepository.engineState.value.positionMs
+        viewControls.update {
+            it.copy(
+                isUserScrubbing = scrubbing,
+                frozenScrubPositionMs = if (scrubbing) (it.frozenScrubPositionMs ?: currentPos) else null
+            )
+        }
+    }
+
     fun onSeekTo(positionMs: Long) {
+        viewControls.update { it.copy(isUserScrubbing = false, frozenScrubPositionMs = null) }
         playbackRepository.seekTo(positionMs, exact = false)
     }
 
     fun onJumpToTime(positionMs: Long) {
+        viewControls.update { it.copy(isUserScrubbing = false, frozenScrubPositionMs = null) }
         playbackRepository.seekTo(positionMs, exact = true)
     }
 
@@ -233,24 +252,24 @@ class PlayerViewModel(
         }
     }
 
-    fun onRegisterSurfaceView(surfaceView: SurfaceView) {
-        playbackRepository.registerSurfaceView(surfaceView)
+    fun onRegisterSurfaceView(textureView: TextureView) {
+        playbackRepository.registerSurfaceView(textureView)
     }
 
-    fun onUnregisterSurfaceView(surfaceView: SurfaceView) {
-        playbackRepository.unregisterSurfaceView(surfaceView)
+    fun onUnregisterSurfaceView(textureView: TextureView) {
+        playbackRepository.unregisterSurfaceView(textureView)
     }
 
-    fun onSurfaceViewCreated(surfaceView: SurfaceView, width: Int, height: Int) {
-        playbackRepository.onSurfaceViewCreated(surfaceView, width, height)
+    fun onSurfaceViewCreated(textureView: TextureView, width: Int, height: Int) {
+        playbackRepository.onSurfaceViewCreated(textureView, width, height)
     }
 
-    fun onSurfaceViewChanged(surfaceView: SurfaceView, width: Int, height: Int, source: String) {
-        playbackRepository.onSurfaceViewChanged(surfaceView, width, height, source)
+    fun onSurfaceViewChanged(textureView: TextureView, width: Int, height: Int, source: String) {
+        playbackRepository.onSurfaceViewChanged(textureView, width, height, source)
     }
 
-    fun onSurfaceViewDestroyed(surfaceView: SurfaceView) {
-        playbackRepository.onSurfaceViewDestroyed(surfaceView)
+    fun onSurfaceViewDestroyed(textureView: TextureView) {
+        playbackRepository.onSurfaceViewDestroyed(textureView)
     }
 
     fun onTextureFrameRendered() {

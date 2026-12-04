@@ -2,6 +2,7 @@ package com.ovsplay.app.playback.engine
 
 import android.graphics.Bitmap
 import android.net.Uri
+import android.view.TextureView
 import android.view.SurfaceView
 import androidx.media3.common.Player
 import com.ovsplay.app.core.preferences.SoundSettings
@@ -134,6 +135,11 @@ interface PlaybackEngine {
     fun onSurfaceViewCreated(surfaceView: SurfaceView, width: Int, height: Int) {}
     fun onSurfaceViewChanged(surfaceView: SurfaceView, width: Int, height: Int, source: String) {}
     fun onSurfaceViewDestroyed(surfaceView: SurfaceView) {}
+    fun registerSurfaceView(textureView: TextureView) {}
+    fun unregisterSurfaceView(textureView: TextureView) {}
+    fun onSurfaceViewCreated(textureView: TextureView, width: Int, height: Int) {}
+    fun onSurfaceViewChanged(textureView: TextureView, width: Int, height: Int, source: String) {}
+    fun onSurfaceViewDestroyed(textureView: TextureView) {}
     fun onTextureFrameRendered()
     fun syncSurfaceSizeAndAspect(reason: String)
     fun onBackgrounded(keepAudioInBackground: Boolean = false)

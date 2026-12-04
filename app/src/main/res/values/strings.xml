@@ -22,7 +22,7 @@
     <!-- Appearance Screen -->
     <string name="appearance_title">Appearance</string>
     <string name="appearance_entry_title">Appearance &amp; Theme</string>
-    <string name="appearance_entry_subtitle">Design style, accent colours, and library layout</string>
+    <string name="appearance_entry_subtitle">Design styles, 48+ accent colours, themes &amp; player UI</string>
     <string name="appearance_live_preview">LIVE PREVIEW</string>
     <string name="appearance_preview_sample_title">Severance S01E01 • 4K HDR</string>
     <string name="appearance_preview_sample_meta">Today • 4K • 1.8 GB</string>
@@ -32,51 +32,67 @@
     <string name="appearance_preview_badge_hdr">4K HDR</string>
     <string name="appearance_preview_badge_dur">48:12</string>
     <string name="appearance_preview_badge_size">1.8 GB</string>
-    <string name="appearance_section_design">1. Design</string>
-    <string name="appearance_section_colours">2. Colours</string>
-    <string name="appearance_section_layout">3. Layout</string>
+    <string name="appearance_section_design">01 — Design Presets</string>
+    <string name="appearance_section_layout">Layout &amp; View Mode</string>
+    <string name="appearance_section_colours">02 — Accent Colour Library</string>
+    <string name="appearance_section_backgrounds">03 — Background Themes</string>
+    <string name="appearance_section_interface">04 — Interface Customization</string>
+    <string name="appearance_section_player_ui">05 — Player UI &amp; Controls</string>
     <string name="appearance_accent_label">Accent Colour</string>
-    <string name="appearance_background_label">Background Palette</string>
+    <string name="appearance_background_label">Background Surface</string>
     <string name="appearance_layout_tab_label">Apply Layout To Tab</string>
     <string name="appearance_thumb_size_label">Thumbnail Size</string>
-    <string name="appearance_badges_label">Visible Badges</string>
+    <string name="appearance_badges_label">Card Info &amp; Badges</string>
     <string name="appearance_badge_res_hdr">Resolution / HDR</string>
     <string name="appearance_badge_duration">Duration</string>
     <string name="appearance_badge_new">NEW badge</string>
     <string name="appearance_badge_size">File size</string>
     <string name="appearance_reset_default">Reset to default</string>
-    <string name="appearance_reset_confirm">Appearance reset to Modern defaults</string>
+    <string name="appearance_reset_confirm">Appearance reset to Modern Ocean defaults</string>
 
-    <!-- 5 Design Styles -->
+    <!-- 8 Design Presets -->
     <string name="design_classic_title">Classic</string>
-    <string name="design_classic_desc">Balanced AMOLED cards, clean list density, familiar bottom bar</string>
+    <string name="design_classic_desc">Structured lists, crisp 1dp borders, 12dp corners &amp; clear dividers</string>
     <string name="design_modern_title">Modern</string>
-    <string name="design_modern_desc">Rounded outlined cards, pill chips, glow headers, pill-tab sheets</string>
+    <string name="design_modern_desc">Rounded 16dp elevated tonal surfaces, glow header &amp; pill indicators</string>
     <string name="design_minimal_title">Minimal</string>
-    <string name="design_minimal_desc">Flat text-first rows, thin dividers, crisp radii, open spacing</string>
-    <string name="design_cinema_title">Cinema</string>
-    <string name="design_cinema_desc">Widescreen streaming cards with gradient titles and large player controls</string>
+    <string name="design_minimal_desc">Borderless flat surfaces, reduced chrome &amp; generous whitespace</string>
+    <string name="design_cinema_title">Cinematic</string>
+    <string name="design_cinema_desc">16:9 poster cards, immersive contrast &amp; bold player controls</string>
+    <string name="design_frosted_glass_title">Frosted Glass</string>
+    <string name="design_frosted_glass_desc">Translucent tinted surface layers with subtle hairline borders</string>
     <string name="design_compact_title">Compact</string>
-    <string name="design_compact_desc">High-density MX-style rows, compact metadata, and top tabs</string>
+    <string name="design_compact_desc">Tighter vertical padding, denser lists &amp; top tab navigation</string>
+    <string name="design_neon_cyber_title">Neon Cyber</string>
+    <string name="design_neon_cyber_desc">High-contrast dark edges, glowing accent borders, 10dp corners &amp; pill nav</string>
+    <string name="design_editorial_title">Editorial</string>
+    <string name="design_editorial_desc">Clean card separation, generous spacing &amp; refined 16dp hierarchy</string>
 
-    <!-- 8 Accent Colours -->
-    <string name="accent_violet">Violet</string>
-    <string name="accent_blue">Blue</string>
-    <string name="accent_magenta">Magenta</string>
-    <string name="accent_green">Green</string>
-    <string name="accent_orange">Orange</string>
-    <string name="accent_red">Red</string>
-    <string name="accent_teal">Teal</string>
-    <string name="accent_yellow">Yellow</string>
+    <!-- Legacy Accent Names -->
+    <string name="accent_cyber_violet">Cyber Violet</string>
+    <string name="accent_electric_cobalt">Ocean Blue</string>
+    <string name="accent_arctic_cyan">Arctic Cyan</string>
+    <string name="accent_emerald_mint">Emerald Mint</string>
+    <string name="accent_molten_gold">Molten Gold</string>
+    <string name="accent_sunset_coral">Sunset Coral</string>
+    <string name="accent_rose_crimson">Rose Crimson</string>
+    <string name="accent_neon_lime">Neon Lime</string>
+    <string name="accent_orchid_magenta">Orchid Magenta</string>
+    <string name="accent_titanium_silver">Titanium Silver</string>
 
-    <!-- 7 Backgrounds -->
-    <string name="bg_amoled_black">AMOLED Black</string>
-    <string name="bg_dark_grey">Dark Grey</string>
-    <string name="bg_midnight_blue">Midnight Blue</string>
-    <string name="bg_accent_tinted_dark">Accent-Tinted Dark</string>
-    <string name="bg_light">Light</string>
+    <!-- 11 Curated Background Themes + System (12 total, even 2-col grid) -->
+    <string name="bg_pure_amoled">Pure AMOLED</string>
+    <string name="bg_graphite_dark">Graphite Dark</string>
+    <string name="bg_midnight_navy">Midnight Navy</string>
+    <string name="bg_forest_dark">Forest Dark</string>
+    <string name="bg_plum_dark">Plum Dark</string>
+    <string name="bg_carbon_dark">Carbon Dark</string>
+    <string name="bg_obsidian_slate">Obsidian Slate</string>
+    <string name="bg_deep_mocha">Deep Mocha</string>
+    <string name="bg_abyssal_teal">Abyssal Teal</string>
+    <string name="bg_clean_light">Clean Light</string>
+    <string name="bg_warm_light">Warm Light</string>
     <string name="bg_system">System</string>
-    <string name="bg_material_you">Material You</string>
 
     <!-- 5 Layouts & Thumbnail Sizes -->
     <string name="layout_dashboard">Dashboard</string>
@@ -93,6 +109,7 @@
     <string name="nav_folders">Folders</string>
     <string name="nav_audio">Audio</string>
     <string name="nav_vault">Vault</string>
+    <string name="nav_more">More</string>
     <string name="settings_title">App Settings</string>
     <string name="about_title">About OVSPlay</string>
     <string name="about_privacy_summary">No ads, no tracking, no login. Internet is used only to check for app updates.</string>
