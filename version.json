@@ -1,9 +1,9 @@
 {
-  "versionCode": 3,
-  "versionName": "1.2.0",
-  "apkUrl": "https://github.com/nkgupta-web/OVSPlay/releases/download/v1.2.0/OVSPlay-v1.2.0-universal.apk",
-  "releaseNotes": "OVSPlay v1.2.0: Media3 + NextLib 4K HEVC/MKV/AVI playback engine, persistent Zero-Wipe Private Vault (/storage/emulated/0/.OVSPlayVault/) with MX-style multi-select & 1-second atomic move, full offline Music & Audio Player (Playlists, Favorites, 5-Band EQ, Sleep Timer, Queue, Ringtone), automatic TV/Web Series episode grouping & Continue/Recent/Unwatched/4K filters, and clean AMOLED navigation.",
-  "sha256": "e3c68a8bd7d241ebdad2cac0a7264a45dc9acfb7695d5efb2c53da2e1fec8c9c",
-  "sha256Arm64": "def1b91eaacb2bfd03c47960fa7af3550aa7dff9bf0778fe500574cda1e997a",
+  "versionCode": 4,
+  "versionName": "1.3.0",
+  "apkUrl": "https://github.com/nkgupta-web/OVSPlay/releases/download/v1.3.0/OVSPlay-v1.3.0-universal.apk",
+  "releaseNotes": "OVSPlay v1.3.0: 64-bit large MKV/MP4 (>4GB) playback & seeking, unindexed MKV cluster binary-search seeking, Media3 playback & decoder recovery improvements, PiP exit window-inset & background audio session fixes, and custom Hex/RGB theme color picker.",
+  "sha256": "6ff612a1ed874897b199eb48588ab1763721e20ce2ff1610813172a913a79fbe",
+  "sha256Arm64": "0e2bbbe3fa6e5bf416554f175206c082a2f34e7b95f51b17caf0c0274edf060c",
   "forceUpdate": false
 }
