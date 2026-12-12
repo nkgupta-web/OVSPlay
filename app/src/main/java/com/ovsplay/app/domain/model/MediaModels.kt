@@ -167,6 +167,37 @@ data class FolderGroup(
     val totalItemCount: Int get() = videoCount + audioCount
 }
 
+enum class FolderMediaFilter(val label: String) {
+    ALL("All"),
+    VIDEOS("Videos"),
+    AUDIO("Audio")
+}
+
+fun filterFoldersByMediaType(
+    folders: List<FolderGroup>,
+    filter: FolderMediaFilter
+): List<FolderGroup> = when (filter) {
+    FolderMediaFilter.ALL -> folders
+    FolderMediaFilter.VIDEOS -> folders.filter { it.videoCount > 0 || it.isSafUnavailable }
+    FolderMediaFilter.AUDIO -> folders.filter { it.audioCount > 0 || it.isSafUnavailable }
+}
+
+fun formatFolderDisambiguationPath(folder: FolderGroup): String {
+    val cleaned = folder.relativePath
+        ?.trim('/')
+        ?.takeIf { it.isNotBlank() }
+    if (cleaned != null) return cleaned
+    return if (folder.origin == MediaOrigin.SAF_TREE) "SAF Storage" else "Internal Storage"
+}
+
+fun disambiguateFolderSubtitles(folders: List<FolderGroup>): Map<String, String?> {
+    val nameCounts = folders.groupingBy { it.name.lowercase() }.eachCount()
+    return folders.associate { folder ->
+        val isDuplicateName = (nameCounts[folder.name.lowercase()] ?: 0) > 1
+        folder.folderKey to if (isDuplicateName) formatFolderDisambiguationPath(folder) else null
+    }
+}
+
 data class SafFolderStatus(
     val treeUri: String,
     val displayName: String,

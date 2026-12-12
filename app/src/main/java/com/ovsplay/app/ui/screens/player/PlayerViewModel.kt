@@ -13,6 +13,8 @@ import com.ovsplay.app.core.preferences.SoundProfilePreset
 import com.ovsplay.app.core.preferences.UserPreferencesRepository
 import com.ovsplay.app.core.preferences.UserSettings
 import com.ovsplay.app.playback.engine.DecoderMode
+import com.ovsplay.app.playback.engine.SubtitleAppearanceOverrides
+import com.ovsplay.app.playback.engine.SubtitleCueSyncEngine
 import com.ovsplay.app.playback.model.AspectRatioMode
 import com.ovsplay.app.playback.repository.AbRepeatState
 import com.ovsplay.app.playback.repository.PlaybackRepository
@@ -147,6 +149,7 @@ class PlayerViewModel(
             sessionOrientationOverride = ctrls.sessionOrientationOverride,
             soundSettings = snap.engineState.soundSettings,
             subtitlesEnabled = settings.subtitlesEnabled,
+            subtitleStyle = settings.subtitleStyle,
             isHold2xActive = ctrls.isHold2xActive,
             isMinimized = isMinimized,
             isCurrentMediaPrivate = snap.media?.isPrivate == true ||
@@ -199,6 +202,15 @@ class PlayerViewModel(
     fun onSeekTo(positionMs: Long) {
         viewControls.update { it.copy(isUserScrubbing = false, frozenScrubPositionMs = null) }
         playbackRepository.seekTo(positionMs, exact = false)
+    }
+
+    fun onSkipCorruptedSection(nextValidPosMs: Long) {
+        viewControls.update { it.copy(isUserScrubbing = false, frozenScrubPositionMs = null) }
+        playbackRepository.seekRecovery(nextValidPosMs)
+    }
+
+    fun onDismissCorruptedSectionDialog() {
+        playbackRepository.dismissCorruptionRecoveryDialog()
     }
 
     fun onJumpToTime(positionMs: Long) {
@@ -309,6 +321,14 @@ class PlayerViewModel(
         viewControls.update { it.copy(isHold2xActive = false) }
         playbackRepository.setSpeed(speed)
         onDismissPanel()
+    }
+
+    fun onPitchCorrectionToggled(enabled: Boolean) {
+        playbackRepository.setPitchCorrectionEnabled(enabled)
+    }
+
+    fun onSaveQueueAsPlaylist(name: String) {
+        playbackRepository.saveActiveQueueAsPlaylist(name)
     }
 
     fun onStartHold2x() {
@@ -427,19 +447,62 @@ class PlayerViewModel(
             return
         }
         viewModelScope.launch {
-            val loaded = playbackRepository.addExternalSubtitle(uri)
-            val msg = if (loaded) {
-                "External subtitle loaded."
-            } else {
-                "Unable to load external subtitle file."
-            }
+            val result = playbackRepository.addExternalSubtitle(uri)
+            val msg = result.fold(
+                onSuccess = { name -> "External subtitle loaded: $name" },
+                onFailure = { err -> err.message ?: "Unable to load external subtitle file." }
+            )
             _events.emit(PlayerEvent.ShowMessage(msg))
         }
     }
 
+    fun onRemoveExternalSubtitle() {
+        viewModelScope.launch {
+            val removed = playbackRepository.removeExternalSubtitle()
+            if (removed) {
+                _events.emit(PlayerEvent.ShowMessage("External subtitle removed."))
+            }
+        }
+    }
+
+    fun onSubtitleAppearanceChanged(overrides: SubtitleAppearanceOverrides) {
+        viewModelScope.launch {
+            playbackRepository.updateSubtitleAppearance(overrides)
+        }
+    }
+
+    fun onExternalAudioPicked(uri: Uri?) {
+        if (uri == null) {
+            _events.tryEmit(PlayerEvent.ShowMessage("Audio track selection cancelled."))
+            return
+        }
+        viewModelScope.launch {
+            val result = playbackRepository.addExternalAudio(uri)
+            val msg = result.fold(
+                onSuccess = { name -> "External audio loaded: $name" },
+                onFailure = { err -> err.message ?: "Unable to load external audio file." }
+            )
+            _events.emit(PlayerEvent.ShowMessage(msg))
+        }
+    }
+
+    fun onRemoveExternalAudio() {
+        viewModelScope.launch {
+            val removed = playbackRepository.removeExternalAudio()
+            if (removed) {
+                _events.emit(PlayerEvent.ShowMessage("External audio removed. Embedded audio restored."))
+            }
+        }
+    }
+
     fun onAudioDelayChanged(deltaMs: Long) {
-        val next = playbackRepository.engineState.value.audioDelayMs + deltaMs
+        val next = (playbackRepository.engineState.value.audioDelayMs + deltaMs)
+            .coerceIn(-5_000L, 5_000L)
         playbackRepository.setAudioDelayMs(next)
+    }
+
+    fun onAudioDelaySet(delayMs: Long) {
+        playbackRepository.setAudioDelayMs(delayMs.coerceIn(-5_000L, 5_000L))
     }
 
     fun onAudioDelayReset() {
@@ -447,8 +510,14 @@ class PlayerViewModel(
     }
 
     fun onSubtitleDelayChanged(deltaMs: Long) {
-        val next = playbackRepository.engineState.value.subtitleDelayMs + deltaMs
+        val next = SubtitleCueSyncEngine.clampDelayMs(
+            playbackRepository.engineState.value.subtitleDelayMs + deltaMs
+        )
         playbackRepository.setSubtitleDelayMs(next)
+    }
+
+    fun onSubtitleDelaySet(delayMs: Long) {
+        playbackRepository.setSubtitleDelayMs(SubtitleCueSyncEngine.clampDelayMs(delayMs))
     }
 
     fun onSubtitleDelayReset() {

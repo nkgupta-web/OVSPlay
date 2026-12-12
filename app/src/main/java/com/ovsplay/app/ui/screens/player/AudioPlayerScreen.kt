@@ -2,6 +2,8 @@ package com.ovsplay.app.ui.screens.player
 
 import android.text.format.Formatter
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
@@ -41,6 +43,7 @@ import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.Lyrics
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -51,6 +54,7 @@ import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -60,6 +64,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
@@ -71,6 +76,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -88,6 +94,8 @@ import androidx.compose.ui.unit.dp
 import com.ovsplay.app.core.preferences.AudioChannelMode
 import com.ovsplay.app.core.preferences.SoundProfilePreset
 import com.ovsplay.app.core.preferences.SoundSettings
+import com.ovsplay.app.playback.engine.LrcLine
+import com.ovsplay.app.playback.engine.LrcLyricsSupport
 import com.ovsplay.app.playback.engine.PlaybackStatus
 import com.ovsplay.app.playback.repository.RepeatMode
 import com.ovsplay.app.playback.repository.SleepTimerOption
@@ -112,6 +120,7 @@ fun AudioPlayerScreen(
     onToggleShuffle: () -> Unit,
     onCycleRepeatMode: () -> Unit,
     onSpeedSelected: (Float) -> Unit,
+    onPitchCorrectionToggled: (Boolean) -> Unit = {},
     onToggleMute: () -> Unit,
     onSoftwareVolumeBoostChanged: (Int) -> Unit,
     onSleepTimerSelected: (SleepTimerOption) -> Unit,
@@ -128,6 +137,7 @@ fun AudioPlayerScreen(
     onRemoveQueueIndex: (Int) -> Unit = {},
     onMoveQueueItem: (Int, Int) -> Unit = { _, _ -> },
     onClearUpcomingQueue: () -> Unit = {},
+    onSaveQueueAsPlaylist: (String) -> Unit = {},
     onBackgroundPlayToggled: (Boolean) -> Unit = {},
     onMinimize: () -> Unit
 ) {
@@ -139,6 +149,29 @@ fun AudioPlayerScreen(
     var showQueueSheet by remember { mutableStateOf(false) }
     var showMoreSheet by remember { mutableStateOf(false) }
     var showSpeedStrip by remember { mutableStateOf(false) }
+    var showLyricsSheet by remember { mutableStateOf(false) }
+    var showSaveQueueDialog by remember { mutableStateOf(false) }
+    var saveQueueName by remember { mutableStateOf("Now Playing Queue") }
+    var lrcLines by remember(media?.uri) { mutableStateOf<List<LrcLine>>(emptyList()) }
+    var plainEmbeddedLyrics by remember(media?.uri) { mutableStateOf<String?>(null) }
+    var lrcOffsetMs by remember(media?.uri) { mutableLongStateOf(0L) }
+    val lrcPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            val raw = runCatching {
+                context.contentResolver.openInputStream(uri)?.use { it.bufferedReader(Charsets.UTF_8).readText() }
+            }.getOrNull().orEmpty()
+            val parsed = LrcLyricsSupport.parseLrc(raw)
+            if (parsed.isNotEmpty()) {
+                lrcLines = parsed
+                plainEmbeddedLyrics = null
+            } else if (raw.isNotBlank()) {
+                lrcLines = emptyList()
+                plainEmbeddedLyrics = raw.trim()
+            }
+        }
+    }
     var isScrubbing by remember { mutableStateOf(false) }
     var scrubValue by remember { mutableFloatStateOf(0f) }
     var customTimerMinutes by remember(uiState.sleepTimerState.customMinutes) {
@@ -147,6 +180,9 @@ fun AudioPlayerScreen(
 
     BackHandler {
         when {
+            showSaveQueueDialog -> showSaveQueueDialog = false
+            showLyricsSheet -> showLyricsSheet = false
+            showSpeedStrip -> showSpeedStrip = false
             showQueueSheet -> showQueueSheet = false
             showMoreSheet -> showMoreSheet = false
             else -> onMinimize()
@@ -488,7 +524,7 @@ fun AudioPlayerScreen(
 
         Spacer(modifier = Modifier.height(18.dp))
 
-        // Bottom Utility Pills: Speed, Mute, Sound & EQ, Queue
+        // Bottom Utility Pills: Speed, Mute, EQ, Lyrics, Queue
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -498,7 +534,7 @@ fun AudioPlayerScreen(
                 icon = Icons.Rounded.Speed,
                 label = formatAudioSpeed(engineState.speed),
                 active = abs(engineState.speed - 1.0f) > 0.01f,
-                onClick = { showSpeedStrip = !showSpeedStrip },
+                onClick = { showSpeedStrip = true },
                 modifier = Modifier.weight(1f)
             )
             AudioUtilityPill(
@@ -513,6 +549,13 @@ fun AudioPlayerScreen(
                 label = "EQ",
                 active = !uiState.soundSettings.isEqDefault,
                 onClick = { showMoreSheet = true },
+                modifier = Modifier.weight(1f)
+            )
+            AudioUtilityPill(
+                icon = Icons.Rounded.Lyrics,
+                label = "Lyrics",
+                active = lrcLines.isNotEmpty() || !plainEmbeddedLyrics.isNullOrBlank(),
+                onClick = { showLyricsSheet = true },
                 modifier = Modifier.weight(1f)
             )
             AudioUtilityPill(
@@ -552,6 +595,9 @@ fun AudioPlayerScreen(
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Row(verticalAlignment = Alignment.CenterVertically) {
+                        TextButton(onClick = { showSaveQueueDialog = true }) {
+                            Text("Save", color = MaterialTheme.colorScheme.primary)
+                        }
                         if (media.queueList.size > 1) {
                             TextButton(onClick = onClearUpcomingQueue) {
                                 Text("Clear", color = MaterialTheme.colorScheme.primary)
@@ -713,9 +759,9 @@ fun AudioPlayerScreen(
                     }
                 }
                 Slider(
-                    value = boost.toFloat(),
+                    value = boost.coerceIn(0, 200).toFloat(),
                     onValueChange = { onSoftwareVolumeBoostChanged(it.roundToInt()) },
-                    valueRange = 100f..200f
+                    valueRange = 0f..200f
                 )
 
                 HorizontalDivider(color = MaterialTheme.colorScheme.outline)
@@ -764,7 +810,8 @@ fun AudioPlayerScreen(
                         SoundProfilePreset.POP,
                         SoundProfilePreset.ROCK,
                         SoundProfilePreset.CLEAR_VOICE,
-                        SoundProfilePreset.CLASSICAL
+                        SoundProfilePreset.CLASSICAL,
+                        SoundProfilePreset.CUSTOM
                     ).forEach { profile ->
                         FilterChip(
                             selected = sound.profile == profile,
@@ -887,6 +934,176 @@ fun AudioPlayerScreen(
                 Text("Location: ${media.sourceInfo.displayLocation}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
             }
         }
+    }
+
+    if (showSpeedStrip) {
+        ModalBottomSheet(
+            onDismissRequest = { showSpeedStrip = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            shape = RoundedCornerShape(topStart = designStyle.sheetCornerRadius, topEnd = designStyle.sheetCornerRadius),
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp, vertical = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Playback Speed (${formatAudioSpeed(engineState.speed)})", style = MaterialTheme.typography.titleLarge)
+                    TextButton(enabled = abs(engineState.speed - 1.0f) > 0.01f, onClick = { onSpeedSelected(1.0f) }) {
+                        Text("Reset (1.0x)")
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedButton(onClick = { onSpeedSelected(LrcLyricsSupport.clampSpeed(engineState.speed - 0.05f)) }) {
+                        Text("-0.05x")
+                    }
+                    Slider(
+                        value = engineState.speed.coerceIn(0.25f, 4.0f),
+                        onValueChange = { onSpeedSelected(LrcLyricsSupport.clampSpeed((it * 20f).roundToInt() / 20f)) },
+                        valueRange = 0.25f..4.0f,
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedButton(onClick = { onSpeedSelected(LrcLyricsSupport.clampSpeed(engineState.speed + 0.05f)) }) {
+                        Text("+0.05x")
+                    }
+                }
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f, 3.0f, 4.0f).forEach { spd ->
+                        FilterChip(
+                            selected = abs(engineState.speed - spd) < 0.02f,
+                            onClick = { onSpeedSelected(spd) },
+                            label = { Text(formatAudioSpeed(spd)) }
+                        )
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Pitch Correction", style = MaterialTheme.typography.titleSmall)
+                        Text("Keep natural vocal pitch at faster/slower speeds", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Switch(
+                        checked = engineState.pitchCorrectionEnabled,
+                        onCheckedChange = onPitchCorrectionToggled
+                    )
+                }
+            }
+        }
+    }
+
+    if (showLyricsSheet) {
+        ModalBottomSheet(
+            onDismissRequest = { showLyricsSheet = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            shape = RoundedCornerShape(topStart = designStyle.sheetCornerRadius, topEnd = designStyle.sheetCornerRadius),
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
+        ) {
+            val activeIdx = LrcLyricsSupport.findActiveLineIndex(lrcLines, engineState.positionMs, lrcOffsetMs)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 20.dp, vertical = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Lyrics", style = MaterialTheme.typography.titleLarge)
+                    OutlinedButton(onClick = { runCatching { lrcPickerLauncher.launch(arrayOf("*/*")) } }) {
+                        Text("Load .lrc")
+                    }
+                }
+                if (lrcLines.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Sync: ${if (lrcOffsetMs >= 0) "+${lrcOffsetMs / 1000.0}s" else "${lrcOffsetMs / 1000.0}s"}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            OutlinedButton(onClick = { lrcOffsetMs -= 500L }) { Text("-0.5s") }
+                            TextButton(enabled = lrcOffsetMs != 0L, onClick = { lrcOffsetMs = 0L }) { Text("0s") }
+                            OutlinedButton(onClick = { lrcOffsetMs += 500L }) { Text("+0.5s") }
+                        }
+                    }
+                    LazyColumn(modifier = Modifier.fillMaxWidth().heightIn(max = 320.dp)) {
+                        itemsIndexed(lrcLines) { idx, line ->
+                            val isActive = idx == activeIdx
+                            Text(
+                                text = line.text,
+                                style = if (isActive) MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold) else MaterialTheme.typography.bodyMedium,
+                                color = if (isActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onSeekTo((line.timestampMs - lrcOffsetMs).coerceAtLeast(0L)) }
+                                    .padding(vertical = 6.dp)
+                            )
+                        }
+                    }
+                } else if (!plainEmbeddedLyrics.isNullOrBlank()) {
+                    Text(
+                        text = plainEmbeddedLyrics.orEmpty(),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.verticalScroll(rememberScrollState()).heightIn(max = 320.dp)
+                    )
+                } else {
+                    Text(
+                        text = "No embedded lyrics found. Tap \"Load .lrc\" to open a local synced lyrics file.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(vertical = 20.dp)
+                    )
+                }
+            }
+        }
+    }
+
+    if (showSaveQueueDialog) {
+        AlertDialog(
+            onDismissRequest = { showSaveQueueDialog = false },
+            title = { Text("Save Queue as Playlist") },
+            text = {
+                OutlinedTextField(
+                    value = saveQueueName,
+                    onValueChange = { saveQueueName = it },
+                    label = { Text("Playlist name") },
+                    singleLine = true
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onSaveQueueAsPlaylist(saveQueueName)
+                        showSaveQueueDialog = false
+                    }
+                ) { Text("Save") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showSaveQueueDialog = false }) { Text("Cancel") }
+            }
+        )
     }
 }
 

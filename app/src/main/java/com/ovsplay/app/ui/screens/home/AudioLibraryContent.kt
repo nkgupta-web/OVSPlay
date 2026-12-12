@@ -54,10 +54,14 @@ import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Shuffle
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -84,6 +88,7 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.ovsplay.app.core.preferences.UserPlaylist
 import com.ovsplay.app.domain.model.AudioItem
 import com.ovsplay.app.domain.model.DuplicateConfidence
@@ -103,6 +108,152 @@ import java.util.Locale
 import kotlinx.coroutines.launch
 
 @Composable
+private fun AudioCollectionDetailView(
+    title: String,
+    subtitle: String,
+    tracks: List<AudioItem>,
+    onBack: () -> Unit,
+    favoriteUris: Set<String>,
+    isSelectionMode: Boolean,
+    selectedIds: Set<String>,
+    layoutPreset: LayoutPreset,
+    thumbnailSize: ThumbnailSize,
+    badges: BadgePreferences,
+    onToggleSelection: (String) -> Unit,
+    onEnsureSelected: (String) -> Unit,
+    onPlayMedia: (PlaybackMedia) -> Unit,
+    onToggleFavorite: (AudioItem) -> Unit,
+    onPlayNext: (AudioItem) -> Unit,
+    onAddToQueue: (AudioItem) -> Unit,
+    onAddToPlaylist: (MediaEntry) -> Unit,
+    onRename: (MediaEntry) -> Unit,
+    onLockToPrivate: (MediaEntry) -> Unit,
+    onHide: (MediaEntry) -> Unit,
+    onShowInfo: (MediaEntry) -> Unit,
+    onDelete: (MediaEntry) -> Unit
+) {
+    val context = LocalContext.current
+    AudioCollectionHeader(
+        title = title,
+        subtitle = subtitle,
+        onBack = onBack,
+        canPlay = tracks.isNotEmpty(),
+        onPlayAll = {
+            PlaybackMedia.fromAudios(tracks, tracks.first().id)?.let(onPlayMedia)
+        },
+        onShuffleAll = {
+            val shuffled = tracks.shuffled()
+            PlaybackMedia.fromAudios(shuffled, shuffled.first().id)?.let(onPlayMedia)
+        }
+    )
+    AudioTrackList(
+        tracks = tracks,
+        favoriteUris = favoriteUris,
+        isSelectionMode = isSelectionMode,
+        selectedIds = selectedIds,
+        showAlphabetIndex = tracks.size >= 12,
+        layoutPreset = layoutPreset,
+        thumbnailSize = thumbnailSize,
+        badges = badges,
+        onToggleSelection = onToggleSelection,
+        onEnsureSelected = onEnsureSelected,
+        onPlayTrack = { track ->
+            PlaybackMedia.fromAudios(tracks, track.id)?.let(onPlayMedia)
+        },
+        onToggleFavorite = onToggleFavorite,
+        onPlayNext = onPlayNext,
+        onAddToQueue = onAddToQueue,
+        onAddToPlaylist = onAddToPlaylist,
+        onShare = { audio ->
+            shareMediaUris(
+                context = context,
+                uris = listOf(audio.contentUri),
+                mimeType = audio.mimeType ?: "audio/*",
+                chooserTitle = "Share ${audio.title}"
+            )
+        },
+        onRename = onRename,
+        onSetRingtone = { audio -> setAudioAsRingtone(context, audio) },
+        onLockToPrivate = onLockToPrivate,
+        onHide = onHide,
+        onShowInfo = onShowInfo,
+        onDelete = onDelete
+    )
+}
+
+@Composable
+private fun AudioCollectionGroupList(
+    groups: List<AudioCollectionGroup>,
+    onGroupClick: (AudioCollectionGroup) -> Unit
+) {
+    val designStyle = LocalDesignStyle.current
+    val cardShape = RoundedCornerShape(designStyle.cardCornerRadius)
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(designStyle.screenPadding),
+        verticalArrangement = Arrangement.spacedBy(designStyle.itemSpacing)
+    ) {
+        items(groups, key = { it.key }) { group ->
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(cardShape)
+                    .clickable { onGroupClick(group) },
+                shape = cardShape,
+                color = cardSurfaceColorFor(designStyle, isSelected = false),
+                border = cardBorderFor(designStyle, isSelected = false)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        modifier = Modifier.size(48.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = OvsIcons.audioFile(),
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.size(24.dp)
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = group.title,
+                            style = MaterialTheme.typography.titleMedium.copy(
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.SemiBold
+                            ),
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        val meta = listOfNotNull(
+                            group.subtitle,
+                            "${group.audios.size} song${if (group.audios.size == 1) "" else "s"}"
+                        ).joinToString(" • ")
+                        Text(
+                            text = meta,
+                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 internal fun AudioLibraryTabContent(
     uiState: HomeUiState,
     isSelectionMode: Boolean,
@@ -112,6 +263,10 @@ internal fun AudioLibraryTabContent(
     onAudioSubTabSelected: (AudioSubTab) -> Unit,
     onAudioFolderClicked: (String) -> Unit,
     onBackFromAudioFolder: () -> Unit,
+    onAudioAlbumClicked: (String) -> Unit = {},
+    onBackFromAudioAlbum: () -> Unit = {},
+    onAudioArtistClicked: (String) -> Unit = {},
+    onBackFromAudioArtist: () -> Unit = {},
     onPlaylistClicked: (String) -> Unit,
     onBackFromPlaylist: () -> Unit,
     onPlayMedia: (PlaybackMedia) -> Unit,
@@ -130,7 +285,11 @@ internal fun AudioLibraryTabContent(
     onRemoveFromPlaylist: (String, String) -> Unit,
     onMovePlaylistTrack: (String, Int, Int) -> Unit,
     onRequestMediaPermissions: () -> Unit,
-    onPickSafFolder: () -> Unit
+    onPickSafFolder: () -> Unit,
+    onToggleHideShortAudioClips: (Boolean) -> Unit = {},
+    onToggleExcludedAudioFolder: (String) -> Unit = {},
+    onExportPlaylists: () -> Unit = {},
+    onImportPlaylists: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
@@ -138,6 +297,8 @@ internal fun AudioLibraryTabContent(
 
     var showCreatePlaylistDialog by remember { mutableStateOf(false) }
     var renamePlaylistTarget by remember { mutableStateOf<UserPlaylist?>(null) }
+    var showAudioFilterMenu by remember { mutableStateOf(false) }
+    var showExcludedFoldersDialog by remember { mutableStateOf(false) }
 
     if (!uiState.permissionStatus.canReadAudio && uiState.audios.isEmpty()) {
         AudioEmptyState(
@@ -150,6 +311,8 @@ internal fun AudioLibraryTabContent(
     }
 
     val activeFolder = uiState.activeAudioFolder
+    val activeAlbum = uiState.activeAudioAlbum
+    val activeArtist = uiState.activeAudioArtist
     val activePlaylist = uiState.activeAudioPlaylist
     val appearance = uiState.userSettings.appearance
     val audioLayout = appearance.audioLayout
@@ -159,48 +322,79 @@ internal fun AudioLibraryTabContent(
     Column(modifier = Modifier.fillMaxSize()) {
         when {
             activeFolder != null -> {
-                AudioCollectionHeader(
+                AudioCollectionDetailView(
                     title = activeFolder.name,
                     subtitle = "${activeFolder.audios.size} songs",
-                    onBack = onBackFromAudioFolder,
-                    canPlay = activeFolder.audios.isNotEmpty(),
-                    onPlayAll = {
-                        PlaybackMedia.fromAudios(activeFolder.audios, activeFolder.audios.first().id)
-                            ?.let(onPlayMedia)
-                    },
-                    onShuffleAll = {
-                        val shuffled = activeFolder.audios.shuffled()
-                        PlaybackMedia.fromAudios(shuffled, shuffled.first().id)?.let(onPlayMedia)
-                    }
-                )
-                AudioTrackList(
                     tracks = activeFolder.audios,
+                    onBack = onBackFromAudioFolder,
                     favoriteUris = uiState.favoriteAudioUris,
                     isSelectionMode = isSelectionMode,
                     selectedIds = selectedIds,
-                    showAlphabetIndex = activeFolder.audios.size >= 12,
                     layoutPreset = audioLayout,
                     thumbnailSize = thumbSize,
                     badges = badges,
                     onToggleSelection = onToggleSelection,
                     onEnsureSelected = onEnsureSelected,
-                    onPlayTrack = { track ->
-                        PlaybackMedia.fromAudios(activeFolder.audios, track.id)?.let(onPlayMedia)
-                    },
+                    onPlayMedia = onPlayMedia,
                     onToggleFavorite = onToggleFavorite,
                     onPlayNext = onPlayNext,
                     onAddToQueue = onAddToQueue,
                     onAddToPlaylist = onAddToPlaylist,
-                    onShare = { audio ->
-                        shareMediaUris(
-                            context = context,
-                            uris = listOf(audio.contentUri),
-                            mimeType = audio.mimeType ?: "audio/*",
-                            chooserTitle = "Share ${audio.title}"
-                        )
-                    },
                     onRename = onRename,
-                    onSetRingtone = { audio -> setAudioAsRingtone(context, audio) },
+                    onLockToPrivate = onLockToPrivate,
+                    onHide = onHide,
+                    onShowInfo = onShowInfo,
+                    onDelete = onDelete
+                )
+            }
+
+            activeAlbum != null -> {
+                AudioCollectionDetailView(
+                    title = activeAlbum.title,
+                    subtitle = listOfNotNull(activeAlbum.subtitle, "${activeAlbum.audios.size} songs").joinToString(" • "),
+                    tracks = activeAlbum.audios,
+                    onBack = onBackFromAudioAlbum,
+                    favoriteUris = uiState.favoriteAudioUris,
+                    isSelectionMode = isSelectionMode,
+                    selectedIds = selectedIds,
+                    layoutPreset = audioLayout,
+                    thumbnailSize = thumbSize,
+                    badges = badges,
+                    onToggleSelection = onToggleSelection,
+                    onEnsureSelected = onEnsureSelected,
+                    onPlayMedia = onPlayMedia,
+                    onToggleFavorite = onToggleFavorite,
+                    onPlayNext = onPlayNext,
+                    onAddToQueue = onAddToQueue,
+                    onAddToPlaylist = onAddToPlaylist,
+                    onRename = onRename,
+                    onLockToPrivate = onLockToPrivate,
+                    onHide = onHide,
+                    onShowInfo = onShowInfo,
+                    onDelete = onDelete
+                )
+            }
+
+            activeArtist != null -> {
+                AudioCollectionDetailView(
+                    title = activeArtist.title,
+                    subtitle = listOfNotNull(activeArtist.subtitle, "${activeArtist.audios.size} songs").joinToString(" • "),
+                    tracks = activeArtist.audios,
+                    onBack = onBackFromAudioArtist,
+                    favoriteUris = uiState.favoriteAudioUris,
+                    isSelectionMode = isSelectionMode,
+                    selectedIds = selectedIds,
+                    layoutPreset = audioLayout,
+                    thumbnailSize = thumbSize,
+                    badges = badges,
+                    onToggleSelection = onToggleSelection,
+                    onEnsureSelected = onEnsureSelected,
+                    onPlayMedia = onPlayMedia,
+                    onToggleFavorite = onToggleFavorite,
+                    onPlayNext = onPlayNext,
+                    onAddToQueue = onAddToQueue,
+                    onAddToPlaylist = onAddToPlaylist,
+                    onRename = onRename,
                     onLockToPrivate = onLockToPrivate,
                     onHide = onHide,
                     onShowInfo = onShowInfo,
@@ -332,35 +526,129 @@ internal fun AudioLibraryTabContent(
 
             else -> {
                 val designStyle = LocalDesignStyle.current
-                LazyRow(
-                    contentPadding = PaddingValues(horizontal = designStyle.screenPadding, vertical = 6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.fillMaxWidth()
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    items(AudioSubTab.entries.size, key = { AudioSubTab.entries[it].name }) { idx ->
-                        val sub = AudioSubTab.entries[idx]
-                        val selected = uiState.audioSubTab == sub
-                        Surface(
-                            shape = RoundedCornerShape(designStyle.chipCornerRadius),
-                            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh,
-                            border = if (selected) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(designStyle.chipCornerRadius))
-                                .clickable { onAudioSubTabSelected(sub) }
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = designStyle.screenPadding, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        items(AudioSubTab.entries.size, key = { AudioSubTab.entries[it].name }) { idx ->
+                            val sub = AudioSubTab.entries[idx]
+                            val selected = uiState.audioSubTab == sub
+                            Surface(
+                                shape = RoundedCornerShape(designStyle.chipCornerRadius),
+                                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh,
+                                border = if (selected) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                                modifier = Modifier
+                                    .height(38.dp)
+                                    .clip(RoundedCornerShape(designStyle.chipCornerRadius))
+                                    .clickable { onAudioSubTabSelected(sub) }
+                            ) {
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier.padding(horizontal = 14.dp)
+                                ) {
+                                    Text(
+                                        text = sub.label,
+                                        style = MaterialTheme.typography.labelMedium.copy(
+                                            fontSize = 13.sp,
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                        ),
+                                        color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    Box(modifier = Modifier.padding(end = 6.dp)) {
+                        IconButton(onClick = { showAudioFilterMenu = true }) {
+                            Icon(
+                                imageVector = Icons.Rounded.Tune,
+                                contentDescription = "Audio filters & backup",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = showAudioFilterMenu,
+                            onDismissRequest = { showAudioFilterMenu = false }
                         ) {
-                            Text(
-                                text = sub.label,
-                                style = MaterialTheme.typography.labelMedium.copy(
-                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
-                                ),
-                                color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
+                            DropdownMenuItem(
+                                text = { Text("Hide short clips (< 30s)") },
+                                trailingIcon = {
+                                    if (uiState.userSettings.hideShortAudioClips) {
+                                        Icon(Icons.Rounded.Check, contentDescription = null)
+                                    }
+                                },
+                                onClick = {
+                                    onToggleHideShortAudioClips(!uiState.userSettings.hideShortAudioClips)
+                                    showAudioFilterMenu = false
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = {
+                                    val count = uiState.userSettings.excludedAudioFolderKeys.size
+                                    Text(if (count > 0) "Excluded audio folders ($count)" else "Excluded audio folders")
+                                },
+                                onClick = {
+                                    showAudioFilterMenu = false
+                                    showExcludedFoldersDialog = true
+                                }
+                            )
+                            HorizontalDivider()
+                            DropdownMenuItem(
+                                text = { Text("Export Playlists (JSON)") },
+                                onClick = {
+                                    showAudioFilterMenu = false
+                                    onExportPlaylists()
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Import Playlists (JSON)") },
+                                onClick = {
+                                    showAudioFilterMenu = false
+                                    onImportPlaylists()
+                                }
                             )
                         }
                     }
                 }
 
                 when (uiState.audioSubTab) {
+                    AudioSubTab.ALBUMS -> {
+                        if (uiState.audioAlbums.isEmpty()) {
+                            AudioEmptyState(
+                                title = "No albums found",
+                                subtitle = "Albums from your local audio library will appear here.",
+                                actionLabel = "Add SAF Folder",
+                                onAction = onPickSafFolder
+                            )
+                        } else {
+                            AudioCollectionGroupList(
+                                groups = uiState.audioAlbums,
+                                onGroupClick = { onAudioAlbumClicked(it.key) }
+                            )
+                        }
+                    }
+
+                    AudioSubTab.ARTISTS -> {
+                        if (uiState.audioArtists.isEmpty()) {
+                            AudioEmptyState(
+                                title = "No artists found",
+                                subtitle = "Artists from your local audio library will appear here.",
+                                actionLabel = "Add SAF Folder",
+                                onAction = onPickSafFolder
+                            )
+                        } else {
+                            AudioCollectionGroupList(
+                                groups = uiState.audioArtists,
+                                onGroupClick = { onAudioArtistClicked(it.key) }
+                            )
+                        }
+                    }
+
                     AudioSubTab.SONGS -> {
                         if (uiState.audios.isEmpty()) {
                             AudioEmptyState(
@@ -448,19 +736,20 @@ internal fun AudioLibraryTabContent(
                                         Row(
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .padding(designStyle.cardPadding),
+                                                .padding(horizontal = 14.dp, vertical = 12.dp),
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
                                             Surface(
-                                                shape = RoundedCornerShape(designStyle.thumbnailCornerRadius),
+                                                shape = RoundedCornerShape(12.dp),
                                                 color = MaterialTheme.colorScheme.primaryContainer,
-                                                modifier = Modifier.size(44.dp)
+                                                modifier = Modifier.size(48.dp)
                                             ) {
                                                 Box(contentAlignment = Alignment.Center) {
                                                     Icon(
                                                         imageVector = OvsIcons.folders(),
                                                         contentDescription = null,
-                                                        tint = MaterialTheme.colorScheme.onPrimaryContainer
+                                                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                        modifier = Modifier.size(24.dp)
                                                     )
                                                 }
                                             }
@@ -468,7 +757,10 @@ internal fun AudioLibraryTabContent(
                                             Column(modifier = Modifier.weight(1f)) {
                                                 Text(
                                                     text = folder.name,
-                                                    style = MaterialTheme.typography.titleMedium,
+                                                    style = MaterialTheme.typography.titleMedium.copy(
+                                                        fontSize = 15.sp,
+                                                        fontWeight = FontWeight.SemiBold
+                                                    ),
                                                     color = MaterialTheme.colorScheme.onSurface,
                                                     maxLines = 1,
                                                     overflow = TextOverflow.Ellipsis
@@ -596,19 +888,20 @@ internal fun AudioLibraryTabContent(
                                         Row(
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .padding(designStyle.cardPadding),
+                                                .padding(horizontal = 14.dp, vertical = 12.dp),
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
                                             Surface(
-                                                shape = RoundedCornerShape(designStyle.thumbnailCornerRadius),
+                                                shape = RoundedCornerShape(12.dp),
                                                 color = MaterialTheme.colorScheme.primaryContainer,
-                                                modifier = Modifier.size(44.dp)
+                                                modifier = Modifier.size(48.dp)
                                             ) {
                                                 Box(contentAlignment = Alignment.Center) {
                                                     Icon(
                                                         imageVector = OvsIcons.queue(),
                                                         contentDescription = null,
-                                                        tint = MaterialTheme.colorScheme.onPrimaryContainer
+                                                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                        modifier = Modifier.size(24.dp)
                                                     )
                                                 }
                                             }
@@ -616,14 +909,17 @@ internal fun AudioLibraryTabContent(
                                             Column(modifier = Modifier.weight(1f)) {
                                                 Text(
                                                     text = pl.name,
-                                                    style = MaterialTheme.typography.titleMedium,
+                                                    style = MaterialTheme.typography.titleMedium.copy(
+                                                        fontSize = 15.sp,
+                                                        fontWeight = FontWeight.SemiBold
+                                                    ),
                                                     color = MaterialTheme.colorScheme.onSurface,
                                                     maxLines = 1,
                                                     overflow = TextOverflow.Ellipsis
                                                 )
                                                 Text(
                                                     text = "${plTracks.size} tracks",
-                                                    style = MaterialTheme.typography.labelSmall,
+                                                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
                                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                                 )
                                             }
@@ -774,6 +1070,47 @@ internal fun AudioLibraryTabContent(
             onConfirm = { newName ->
                 renamePlaylistTarget = null
                 onRenamePlaylist(target.id, newName)
+            }
+        )
+    }
+
+    if (showExcludedFoldersDialog) {
+        AlertDialog(
+            onDismissRequest = { showExcludedFoldersDialog = false },
+            title = { Text("Excluded Audio Folders") },
+            text = {
+                if (uiState.allAudioFolders.isEmpty()) {
+                    Text("No audio folders discovered yet.")
+                } else {
+                    LazyColumn(modifier = Modifier.fillMaxWidth()) {
+                        items(uiState.allAudioFolders, key = { it.folderKey }) { folder ->
+                            val excluded = folder.folderKey in uiState.userSettings.excludedAudioFolderKeys
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { onToggleExcludedAudioFolder(folder.folderKey) }
+                                    .padding(vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Checkbox(
+                                    checked = excluded,
+                                    onCheckedChange = { onToggleExcludedAudioFolder(folder.folderKey) }
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(folder.name, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    folder.relativePath?.takeIf { it.isNotBlank() }?.let { rel ->
+                                        Text(rel.trim('/'), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showExcludedFoldersDialog = false }) {
+                    Text("Done")
+                }
             }
         )
     }

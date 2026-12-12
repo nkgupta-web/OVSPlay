@@ -7,5 +7,6 @@ data class AudioTrackInfo(
     val id: Int,
     val displayLabel: String,
     val language: String?,
-    val isSelected: Boolean
+    val isSelected: Boolean,
+    val isExternal: Boolean = false
 )

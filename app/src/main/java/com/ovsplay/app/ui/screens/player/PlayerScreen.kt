@@ -7,9 +7,20 @@ import android.content.pm.ActivityInfo
 import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.SurfaceTexture
+import android.graphics.Typeface
 import android.media.AudioManager
 import android.provider.Settings
+import android.text.Spanned
 import android.text.format.Formatter
+import android.text.style.ForegroundColorSpan
+import android.text.style.StyleSpan
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontStyle
+import androidx.media3.common.text.Cue
+import com.ovsplay.app.playback.engine.SubtitleAppearanceOverrides
+import com.ovsplay.app.playback.engine.resolveSubtitleAppearance
 import android.view.Gravity
 import android.view.TextureView
 import android.view.WindowManager
@@ -100,6 +111,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -163,8 +175,10 @@ import com.ovsplay.app.core.preferences.AudioChannelMode
 import com.ovsplay.app.core.preferences.PlayerOrientationPreference
 import com.ovsplay.app.core.preferences.SoundProfilePreset
 import com.ovsplay.app.core.preferences.SoundSettings
+import com.ovsplay.app.playback.engine.CorruptionRecoveryState
 import com.ovsplay.app.playback.engine.DecoderMode
 import com.ovsplay.app.playback.engine.PlaybackEngineState
+import com.ovsplay.app.playback.engine.PlaybackError
 import com.ovsplay.app.playback.engine.PlaybackStatus
 import com.ovsplay.app.playback.model.AspectRatioMode
 import com.ovsplay.app.playback.model.PlaybackMedia
@@ -249,12 +263,18 @@ fun PlayerScreen(
     onCycleAspectRatio: () -> Unit,
     onBackgroundPlayToggled: (Boolean) -> Unit = {},
     onAudioTrackSelected: (Int) -> Unit,
+    onPickExternalAudio: () -> Unit = {},
+    onRemoveExternalAudio: () -> Unit = {},
     onSubtitlesMasterToggled: (Boolean) -> Unit,
     onSubtitleTrackSelected: (Int) -> Unit,
     onPickExternalSubtitle: () -> Unit,
+    onRemoveExternalSubtitle: () -> Unit = {},
+    onSubtitleAppearanceChanged: (SubtitleAppearanceOverrides) -> Unit = {},
     onAudioDelayChanged: (Long) -> Unit,
+    onAudioDelaySet: (Long) -> Unit = {},
     onAudioDelayReset: () -> Unit,
     onSubtitleDelayChanged: (Long) -> Unit,
+    onSubtitleDelaySet: (Long) -> Unit = {},
     onSubtitleDelayReset: () -> Unit,
     onCaptureScreenshot: () -> Unit,
     onSleepTimerSelected: (SleepTimerOption) -> Unit,
@@ -294,6 +314,8 @@ fun PlayerScreen(
     onSurfaceViewChanged: (TextureView, Int, Int, String) -> Unit,
     onSurfaceViewDestroyed: (TextureView) -> Unit,
     onSyncSurfaceSizeAndAspect: (String) -> Unit,
+    onSkipCorruptedSection: (Long) -> Unit = {},
+    onDismissCorruptedSectionDialog: () -> Unit = {},
     onMinimize: () -> Unit,
     onCloseSession: () -> Unit
 ) {
@@ -434,10 +456,8 @@ fun PlayerScreen(
     val latestOnVolumeBoost by rememberUpdatedState(onSoftwareVolumeBoostChanged)
     val latestOnSyncSurfaceSizeAndAspect by rememberUpdatedState(onSyncSurfaceSizeAndAspect)
 
-    LaunchedEffect(isLandscape, isTheaterFullscreen, isInPip) {
-        latestOnSyncSurfaceSizeAndAspect(
-            "layoutState(land=$isLandscape,fs=$isTheaterFullscreen,pip=$isInPip)"
-        )
+    LaunchedEffect(isInPip) {
+        latestOnSyncSurfaceSizeAndAspect("pipState(pip=$isInPip)")
     }
 
     val audioManager = remember(context) {
@@ -485,7 +505,7 @@ fun PlayerScreen(
                 onRegisterSurfaceView = onRegisterSurfaceView,
                 onUnregisterSurfaceView = onUnregisterSurfaceView,
                 onSurfaceViewCreated = onSurfaceViewCreated,
-                onSurfaceViewChanged = { v, f, w, _ -> onSurfaceViewChanged(v, f, w, "") },
+                onSurfaceViewChanged = { v, _, w, h -> onSurfaceViewChanged(v, w, h, "layout") },
                 onSurfaceViewDestroyed = onSurfaceViewDestroyed,
                 modifier = Modifier.fillMaxSize()
             )
@@ -517,18 +537,22 @@ fun PlayerScreen(
 
             if (uiState.subtitlesEnabled &&
                 engineState.selectedSubtitleTrackId != null &&
-                engineState.subtitleCues.isNotEmpty() &&
+                (engineState.subtitleCueObjects.isNotEmpty() || engineState.subtitleCues.isNotEmpty()) &&
                 !uiState.isEffectiveAudioOnly
             ) {
+                val resolvedAppearance = resolveSubtitleAppearance(uiState.subtitleStyle)
+                val defaultBottom = when {
+                    isInPip -> 6.dp
+                    !isTheaterFullscreen -> 12.dp
+                    uiState.controlsVisible -> 86.dp
+                    else -> 20.dp
+                }
                 PlayerSubtitleOverlay(
-                    cues = engineState.subtitleCues,
+                    cues = engineState.subtitleCueObjects,
+                    fallbackLines = engineState.subtitleCues,
+                    appearance = resolvedAppearance,
                     isInPip = isInPip,
-                    bottomPadding = when {
-                        isInPip -> 6.dp
-                        !isTheaterFullscreen -> 12.dp
-                        uiState.controlsVisible -> 86.dp
-                        else -> 20.dp
-                    },
+                    bottomPadding = if (isInPip) defaultBottom else (resolvedAppearance.bottomMarginDp?.dp ?: defaultBottom),
                     modifier = Modifier.fillMaxSize()
                 )
             }
@@ -1169,15 +1193,111 @@ fun PlayerScreen(
         }
 
         engineState.error?.let { err ->
+            val isHeaderCorruptAtStart = err is PlaybackError.CorruptMedia && engineState.positionMs <= 1_000L
             PlaybackErrorOverlay(
                 message = err.userMessage,
                 hasNext = uiState.hasNext,
                 isAlreadySw = engineState.isSoftwareDecoder,
+                isHeaderCorruptAtStart = isHeaderCorruptAtStart,
                 onRetry = onRetryClicked,
                 onRetryWithSw = onRetryWithSoftwareDecoder,
                 onNext = onNextClicked,
                 onClose = onCloseSession
             )
+        }
+
+        if (!isInPip) {
+            when (val recovery = engineState.corruptionRecovery) {
+                is CorruptionRecoveryState.MicroGapSkipped -> {
+                    Surface(
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .statusBarsPadding()
+                            .padding(top = 56.dp),
+                        shape = RoundedCornerShape(999.dp),
+                        color = Color.Black.copy(alpha = 0.78f)
+                    ) {
+                        Text(
+                            text = recovery.message,
+                            color = Color.White,
+                            style = MaterialTheme.typography.labelMedium,
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp)
+                        )
+                    }
+                }
+                is CorruptionRecoveryState.PromptSkip -> {
+                    val brokenTime = formatPlayerTimestamp(recovery.brokenPosMs)
+                    val nextTime = formatPlayerTimestamp(recovery.nextValidPosMs)
+                    val approxDur = formatApproxGapDuration(recovery.gapMs)
+                    AlertDialog(
+                        onDismissRequest = onDismissCorruptedSectionDialog,
+                        title = { Text("Corrupted Video Section") },
+                        text = {
+                            Text(
+                                "This file has an unreadable section of ~$approxDur " +
+                                    "(from $brokenTime to $nextTime). Skip ahead?"
+                            )
+                        },
+                        confirmButton = {
+                            Button(onClick = { onSkipCorruptedSection(recovery.nextValidPosMs) }) {
+                                Text("Skip to $nextTime")
+                            }
+                        },
+                        dismissButton = {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                if (recovery.hasNextVideo || uiState.hasNext) {
+                                    TextButton(
+                                        onClick = {
+                                            onDismissCorruptedSectionDialog()
+                                            onNextClicked()
+                                        }
+                                    ) {
+                                        Text("Next Video")
+                                    }
+                                }
+                                TextButton(onClick = onDismissCorruptedSectionDialog) {
+                                    Text("Close")
+                                }
+                            }
+                        }
+                    )
+                }
+                is CorruptionRecoveryState.CorruptedToEof -> {
+                    val brokenTime = formatPlayerTimestamp(recovery.brokenPosMs)
+                    AlertDialog(
+                        onDismissRequest = onDismissCorruptedSectionDialog,
+                        title = { Text("Corrupted Video Section") },
+                        text = {
+                            Text("This file is unreadable from $brokenTime to the end.")
+                        },
+                        confirmButton = {
+                            if (recovery.hasNextVideo || uiState.hasNext) {
+                                Button(
+                                    onClick = {
+                                        onDismissCorruptedSectionDialog()
+                                        onNextClicked()
+                                    }
+                                ) {
+                                    Text("Next Video")
+                                }
+                            } else {
+                                Button(onClick = onDismissCorruptedSectionDialog) {
+                                    Text("Close")
+                                }
+                            }
+                        },
+                        dismissButton = {
+                            if (recovery.hasNextVideo || uiState.hasNext) {
+                                TextButton(onClick = onDismissCorruptedSectionDialog) {
+                                    Text("Close")
+                                }
+                            }
+                        }
+                    )
+                }
+                CorruptionRecoveryState.Idle,
+                is CorruptionRecoveryState.Probing -> Unit
+            }
         }
 
         when (uiState.activePanel) {
@@ -1206,6 +1326,9 @@ fun PlayerScreen(
                     onToggleMute = onToggleMute,
                     onVolumeBoostChanged = onSoftwareVolumeBoostChanged,
                     onAudioTrackSelected = onAudioTrackSelected,
+                    onPickExternalAudio = onPickExternalAudio,
+                    onRemoveExternalAudio = onRemoveExternalAudio,
+                    onSeekToZero = { onSeekTo(0L) },
                     onSoundProfileSelected = onSoundProfileSelected,
                     onAudioChannelModeSelected = onAudioChannelModeSelected,
                     onResetSoundSettings = onResetSoundSettings
@@ -1231,9 +1354,15 @@ fun PlayerScreen(
                     onSubtitlesMasterToggled = onSubtitlesMasterToggled,
                     onSubtitleTrackSelected = onSubtitleTrackSelected,
                     onPickExternalSubtitle = onPickExternalSubtitle,
+                    onRemoveExternalSubtitle = onRemoveExternalSubtitle,
+                    onSubtitleAppearanceChanged = onSubtitleAppearanceChanged,
                     onSubtitleDelayChanged = onSubtitleDelayChanged,
+                    onSubtitleDelaySet = onSubtitleDelaySet,
                     onSubtitleDelayReset = onSubtitleDelayReset,
                     onAudioTrackSelected = onAudioTrackSelected,
+                    onPickExternalAudio = onPickExternalAudio,
+                    onRemoveExternalAudio = onRemoveExternalAudio,
+                    onSeekToZero = { onSeekTo(0L) },
                     onToggleMute = onToggleMute,
                     onSoftwareVolumeBoostChanged = onSoftwareVolumeBoostChanged,
                     onBluetoothAutoSyncToggled = onBluetoothAutoSyncToggled,
@@ -1244,6 +1373,7 @@ fun PlayerScreen(
                     onSoundPreampChanged = onSoundPreampChanged,
                     onResetSoundSettings = onResetSoundSettings,
                     onAudioDelayChanged = onAudioDelayChanged,
+                    onAudioDelaySet = onAudioDelaySet,
                     onAudioDelayReset = onAudioDelayReset,
                     onAutoRotateToggled = onAutoRotateToggled,
                     onAutoResumeToggled = onAutoResumeToggled,
@@ -2934,6 +3064,9 @@ private fun VolumeBoostDrawerSheet(
     onToggleMute: () -> Unit,
     onVolumeBoostChanged: (Int) -> Unit,
     onAudioTrackSelected: (Int) -> Unit,
+    onPickExternalAudio: () -> Unit = {},
+    onRemoveExternalAudio: () -> Unit = {},
+    onSeekToZero: () -> Unit = {},
     onSoundProfileSelected: (SoundProfilePreset) -> Unit,
     onAudioChannelModeSelected: (AudioChannelMode) -> Unit,
     onResetSoundSettings: () -> Unit
@@ -3012,12 +3145,44 @@ private fun VolumeBoostDrawerSheet(
                     FilterChip(selected = sound.profile == profile, onClick = { onSoundProfileSelected(profile) }, label = { Text(profile.label) })
                 }
             }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            Text("Audio Tracks", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             if (engineState.audioTracks.isNotEmpty()) {
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                Text("Audio Tracks", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     engineState.audioTracks.forEach { track ->
                         FilterChip(selected = track.isSelected, onClick = { onAudioTrackSelected(track.id) }, label = { Text(track.displayLabel, maxLines = 1) })
+                    }
+                }
+            }
+            if (engineState.externalAudioUri != null &&
+                engineState.externalAudioDurationMs > 0L &&
+                engineState.positionMs >= engineState.externalAudioDurationMs
+            ) {
+                ExternalAudioShorterTrackBanner(
+                    externalAudioDurationMs = engineState.externalAudioDurationMs,
+                    hasEmbeddedAudio = engineState.audioTracks.any { !it.isExternal },
+                    onSeekToZero = onSeekToZero,
+                    onSwitchToEmbedded = {
+                        val embedded = engineState.audioTracks.firstOrNull { !it.isExternal }
+                        if (embedded != null) onAudioTrackSelected(embedded.id) else onRemoveExternalAudio()
+                    }
+                )
+            }
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                    onClick = {
+                        onDismiss()
+                        onPickExternalAudio()
+                    },
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(Icons.Rounded.FileOpen, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Add External Audio", maxLines = 1)
+                }
+                if (engineState.externalAudioUri != null) {
+                    OutlinedButton(onClick = onRemoveExternalAudio) {
+                        Text("Remove External Audio", maxLines = 1)
                     }
                 }
             }
@@ -3045,9 +3210,15 @@ private fun PlaybackSettingsDrawerSheet(
     onSubtitlesMasterToggled: (Boolean) -> Unit,
     onSubtitleTrackSelected: (Int) -> Unit,
     onPickExternalSubtitle: () -> Unit,
+    onRemoveExternalSubtitle: () -> Unit = {},
+    onSubtitleAppearanceChanged: (SubtitleAppearanceOverrides) -> Unit = {},
     onSubtitleDelayChanged: (Long) -> Unit,
+    onSubtitleDelaySet: (Long) -> Unit = {},
     onSubtitleDelayReset: () -> Unit,
     onAudioTrackSelected: (Int) -> Unit,
+    onPickExternalAudio: () -> Unit = {},
+    onRemoveExternalAudio: () -> Unit = {},
+    onSeekToZero: () -> Unit = {},
     onToggleMute: () -> Unit,
     onSoftwareVolumeBoostChanged: (Int) -> Unit,
     onBluetoothAutoSyncToggled: (Boolean) -> Unit,
@@ -3058,6 +3229,7 @@ private fun PlaybackSettingsDrawerSheet(
     onSoundPreampChanged: (Float) -> Unit,
     onResetSoundSettings: () -> Unit,
     onAudioDelayChanged: (Long) -> Unit,
+    onAudioDelaySet: (Long) -> Unit = {},
     onAudioDelayReset: () -> Unit,
     onAutoRotateToggled: (Boolean) -> Unit,
     onAutoResumeToggled: (Boolean) -> Unit,
@@ -3207,8 +3379,7 @@ private fun PlaybackSettingsDrawerSheet(
                             )
                         }
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            listOf(
-                                DecoderMode.HW to "HW",
+                            listOf(DecoderMode.HW to "HW",
                                 DecoderMode.HW_COMPAT to "HW+",
                                 DecoderMode.SW to "SW"
                             ).forEach { (mode, label) ->
@@ -3328,8 +3499,15 @@ private fun PlaybackSettingsDrawerSheet(
                 }
 
                 SettingsDrawerPage.AUDIO -> {
-                    if (engineState.audioTracks.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         Text("Audio Track", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
+                        ActiveAudioFormatBadge(engineState = engineState)
+                    }
+                    if (engineState.audioTracks.isNotEmpty()) {
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             engineState.audioTracks.forEach { track ->
                                 FilterChip(
@@ -3339,8 +3517,44 @@ private fun PlaybackSettingsDrawerSheet(
                                 )
                             }
                         }
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    } else {
+                        Text(
+                            text = "No embedded audio tracks in this video.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
+                    OutlinedButton(
+                        onClick = {
+                            onDismiss()
+                            onPickExternalAudio()
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Rounded.FileOpen, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Add External Audio")
+                    }
+                    if (engineState.externalAudioUri != null) {
+                        OutlinedButton(onClick = onRemoveExternalAudio, modifier = Modifier.fillMaxWidth()) {
+                            Text("Remove External Audio")
+                        }
+                    }
+                    if (engineState.externalAudioUri != null &&
+                        engineState.externalAudioDurationMs > 0L &&
+                        engineState.positionMs >= engineState.externalAudioDurationMs
+                    ) {
+                        ExternalAudioShorterTrackBanner(
+                            externalAudioDurationMs = engineState.externalAudioDurationMs,
+                            hasEmbeddedAudio = engineState.audioTracks.any { !it.isExternal },
+                            onSeekToZero = onSeekToZero,
+                            onSwitchToEmbedded = {
+                                val embedded = engineState.audioTracks.firstOrNull { !it.isExternal }
+                                if (embedded != null) onAudioTrackSelected(embedded.id) else onRemoveExternalAudio()
+                            }
+                        )
+                    }
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
                     val boost = engineState.softwareVolumePercent
                     Row(
@@ -3365,7 +3579,13 @@ private fun PlaybackSettingsDrawerSheet(
                     )
 
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                    CompactDelayRow("Audio Delay", engineState.audioDelayMs, 100L, onAudioDelayChanged, onAudioDelayReset)
+                    AudioDelaySyncControl(
+                        delayMs = engineState.audioDelayMs,
+                        isPassthrough = engineState.isAudioPassthrough,
+                        onStep = onAudioDelayChanged,
+                        onSet = onAudioDelaySet,
+                        onReset = onAudioDelayReset
+                    )
                     DrawerSwitchRow(
                         "Bluetooth Sync (${uiState.bluetoothAudioDelayMs}ms)",
                         uiState.bluetoothAutoSyncEnabled,
@@ -3455,18 +3675,33 @@ private fun PlaybackSettingsDrawerSheet(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                    OutlinedButton(onClick = onPickExternalSubtitle, modifier = Modifier.fillMaxWidth()) {
+                    OutlinedButton(
+                        onClick = {
+                            onDismiss()
+                            onPickExternalSubtitle()
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
                         Icon(Icons.Rounded.FileOpen, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text("Load External Subtitle (.srt / .ass)")
+                        Text("Add External Subtitle")
+                    }
+                    if (engineState.externalSubtitleUri != null) {
+                        OutlinedButton(onClick = onRemoveExternalSubtitle, modifier = Modifier.fillMaxWidth()) {
+                            Text("Remove External Subtitle")
+                        }
                     }
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                    CompactDelayRow(
-                        "Subtitle Delay",
-                        engineState.subtitleDelayMs,
-                        100L,
-                        onSubtitleDelayChanged,
-                        onSubtitleDelayReset
+                    SubtitleDelaySyncControl(
+                        delayMs = engineState.subtitleDelayMs,
+                        onStep = onSubtitleDelayChanged,
+                        onSet = onSubtitleDelaySet,
+                        onReset = onSubtitleDelayReset
+                    )
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    SubtitleAppearanceControls(
+                        style = uiState.subtitleStyle,
+                        onStyleChanged = onSubtitleAppearanceChanged
                     )
                 }
 
@@ -3799,6 +4034,178 @@ private fun CompactEqSlider(label: String, dbValue: Float, onValueChange: (Float
 }
 
 @Composable
+private fun ExternalAudioShorterTrackBanner(
+    externalAudioDurationMs: Long,
+    hasEmbeddedAudio: Boolean,
+    onSeekToZero: () -> Unit,
+    onSwitchToEmbedded: () -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier.padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                text = "External audio is shorter than current video position (0:00 – ${formatPlaybackTime(externalAudioDurationMs)})",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSecondaryContainer
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Button(onClick = onSeekToZero, modifier = Modifier.weight(1f)) {
+                    Text("Seek to 0:00 to Preview", maxLines = 1)
+                }
+                if (hasEmbeddedAudio) {
+                    OutlinedButton(onClick = onSwitchToEmbedded, modifier = Modifier.weight(1f)) {
+                        Text("Switch to Embedded", maxLines = 1)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AudioDelaySyncControl(
+    delayMs: Long,
+    isPassthrough: Boolean,
+    onStep: (Long) -> Unit,
+    onSet: (Long) -> Unit,
+    onReset: () -> Unit
+) {
+    var sliderPositionMs by remember(delayMs) { mutableStateOf(delayMs.coerceIn(-5_000L, 5_000L)) }
+    val formattedDelay = when {
+        sliderPositionMs > 0L -> "+$sliderPositionMs ms"
+        sliderPositionMs < 0L -> "$sliderPositionMs ms"
+        else -> "0 ms"
+    }
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column {
+                Text("Audio Delay", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface)
+                Text(formattedDelay, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+            }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                OutlinedButton(enabled = !isPassthrough, onClick = { onStep(-50L) }) { Text("-50ms") }
+                if (!isPassthrough && delayMs != 0L) {
+                    FilledTonalButton(onClick = onReset) { Text("Reset (0 ms)") }
+                } else {
+                    TextButton(enabled = false, onClick = onReset) { Text("0 ms") }
+                }
+                OutlinedButton(enabled = !isPassthrough, onClick = { onStep(50L) }) { Text("+50ms") }
+            }
+        }
+        Slider(
+            value = sliderPositionMs.coerceIn(-5_000L, 5_000L).toFloat(),
+            onValueChange = { raw ->
+                val snapped = ((raw / 50f).roundToInt() * 50L).coerceIn(-5_000L, 5_000L)
+                sliderPositionMs = snapped
+            },
+            onValueChangeFinished = {
+                onSet(sliderPositionMs)
+            },
+            valueRange = -5000f..5000f,
+            enabled = !isPassthrough
+        )
+        if (isPassthrough) {
+            Text(
+                text = "Audio delay unavailable in bitstream passthrough",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.error
+            )
+        }
+    }
+}
+
+@Composable
+private fun ActiveAudioFormatBadge(engineState: PlaybackEngineState) {
+    val parts = buildList {
+        engineState.audioCodec?.takeIf { it.isNotBlank() }?.let { raw ->
+            add(raw.substringAfter("audio/").uppercase(Locale.US))
+        }
+        if (engineState.audioChannelCount > 0) {
+            add("${engineState.audioChannelCount}ch")
+        }
+        if (engineState.audioSampleRateHz > 0) {
+            val khz = engineState.audioSampleRateHz / 1000.0
+            val rateLabel = if (khz % 1.0 == 0.0) "${khz.toInt()} kHz" else String.format(Locale.US, "%.1f kHz", khz)
+            add(rateLabel)
+        }
+        add(if (engineState.isFfmpegAudioDecoder) "FFmpeg" else "HW")
+    }
+    if (parts.isEmpty()) return
+    Surface(
+        shape = RoundedCornerShape(8.dp),
+        color = MaterialTheme.colorScheme.secondaryContainer
+    ) {
+        Text(
+            text = parts.joinToString(" • "),
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSecondaryContainer,
+            maxLines = 1,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+        )
+    }
+}
+
+@Composable
+private fun SubtitleDelaySyncControl(
+    delayMs: Long,
+    onStep: (Long) -> Unit,
+    onSet: (Long) -> Unit,
+    onReset: () -> Unit
+) {
+    var sliderPositionMs by remember(delayMs) { mutableStateOf(delayMs.coerceIn(-10_000L, 10_000L)) }
+    val formattedDelay = when {
+        sliderPositionMs > 0L -> "+$sliderPositionMs ms"
+        sliderPositionMs < 0L -> "$sliderPositionMs ms"
+        else -> "0 ms"
+    }
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column {
+                Text("Subtitle Delay", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface)
+                Text(formattedDelay, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+            }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                OutlinedButton(onClick = { onStep(-100L) }) { Text("-100ms") }
+                if (delayMs != 0L) {
+                    FilledTonalButton(onClick = onReset) { Text("Reset (0 ms)") }
+                } else {
+                    TextButton(enabled = false, onClick = onReset) { Text("0 ms") }
+                }
+                OutlinedButton(onClick = { onStep(100L) }) { Text("+100ms") }
+            }
+        }
+        Slider(
+            value = sliderPositionMs.coerceIn(-10_000L, 10_000L).toFloat(),
+            onValueChange = { raw ->
+                val snapped = ((raw / 100f).roundToInt() * 100L).coerceIn(-10_000L, 10_000L)
+                sliderPositionMs = snapped
+            },
+            onValueChangeFinished = {
+                onSet(sliderPositionMs)
+            },
+            valueRange = -10000f..10000f
+        )
+    }
+}
+
+@Composable
 private fun CompactDelayRow(label: String, delayMs: Long, stepMs: Long, onStep: (Long) -> Unit, onReset: () -> Unit) {
     Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
         Column {
@@ -3866,6 +4273,7 @@ private fun PlaybackErrorOverlay(
     message: String,
     hasNext: Boolean,
     isAlreadySw: Boolean = false,
+    isHeaderCorruptAtStart: Boolean = false,
     onRetry: () -> Unit,
     onRetryWithSw: () -> Unit = {},
     onNext: () -> Unit,
@@ -3892,9 +4300,11 @@ private fun PlaybackErrorOverlay(
                 Spacer(modifier = Modifier.height(20.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     OutlinedButton(onClick = onClose) { Text("Close") }
-                    Button(onClick = onRetry) { Text("Retry") }
-                    if (!isAlreadySw) {
-                        OutlinedButton(onClick = onRetryWithSw) { Text("Use SW") }
+                    if (!isHeaderCorruptAtStart) {
+                        Button(onClick = onRetry) { Text("Retry") }
+                        if (!isAlreadySw) {
+                            OutlinedButton(onClick = onRetryWithSw) { Text("Use SW") }
+                        }
                     }
                     if (hasNext) OutlinedButton(onClick = onNext) { Text("Next") }
                 }
@@ -3998,14 +4408,113 @@ private fun computeSurfaceLayoutSize(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SubtitleAppearanceControls(
+    style: SubtitleAppearanceOverrides,
+    onStyleChanged: (SubtitleAppearanceOverrides) -> Unit
+) {
+    val fontScale = style.fontScale ?: 1.0f
+    val bgOpacity = style.backgroundOpacity ?: 0f
+    val bottomMargin = style.bottomMarginDp ?: 20
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text("Subtitle Style", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
+        TextButton(onClick = { onStyleChanged(SubtitleAppearanceOverrides()) }) {
+            Text("Reset")
+        }
+    }
+    Text(
+        text = "Font Scale (${String.format(Locale.US, "%.2fx", fontScale)})",
+        style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant
+    )
+    Slider(
+        value = fontScale.coerceIn(0.75f, 2.0f),
+        onValueChange = { raw ->
+            val snapped = ((raw * 20f).roundToInt() / 20f).coerceIn(0.75f, 2.0f)
+            onStyleChanged(style.copy(fontScale = snapped))
+        },
+        valueRange = 0.75f..2.0f
+    )
+    Text(
+        text = "Text Color",
+        style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant
+    )
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        val colorOptions = listOf(
+            null to "Native / Auto",
+            0xFFFFFFFFL to "White",
+            0xFFFFEB3BL to "Yellow",
+            0xFF00E5FFL to "Cyan"
+        )
+        colorOptions.forEach { (argb, label) ->
+            FilterChip(
+                selected = style.textColorArgb == argb,
+                onClick = { onStyleChanged(style.copy(textColorArgb = argb)) },
+                label = { Text(label) }
+            )
+        }
+    }
+    Text(
+        text = "Background Opacity (${(bgOpacity * 100f).roundToInt()}%)",
+        style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant
+    )
+    Slider(
+        value = bgOpacity.coerceIn(0f, 1f),
+        onValueChange = { raw ->
+            val snapped = ((raw * 20f).roundToInt() / 20f).coerceIn(0f, 1f)
+            onStyleChanged(style.copy(backgroundOpacity = snapped))
+        },
+        valueRange = 0f..1f
+    )
+    Text(
+        text = "Bottom Margin (${if (style.bottomMarginDp != null) "${bottomMargin}dp" else "Auto"})",
+        style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant
+    )
+    Slider(
+        value = bottomMargin.toFloat().coerceIn(0f, 120f),
+        onValueChange = { raw ->
+            onStyleChanged(style.copy(bottomMarginDp = raw.roundToInt().coerceIn(0, 120)))
+        },
+        valueRange = 0f..120f
+    )
+}
+
 @Composable
 private fun PlayerSubtitleOverlay(
-    cues: List<String>,
+    cues: List<Cue>,
+    fallbackLines: List<String>,
+    appearance: com.ovsplay.app.playback.engine.ResolvedSubtitleAppearance,
     isInPip: Boolean,
     bottomPadding: Dp,
     modifier: Modifier = Modifier
 ) {
-    val fontSize = if (isInPip) 12.sp else 17.sp
+    val baseSp = if (isInPip) 12f else 17f
+    val fontSize = (baseSp * appearance.fontScale).sp
+    val renderedText = if (cues.isNotEmpty()) {
+        buildCueAnnotatedString(
+            cues = cues,
+            preserveNativeColor = appearance.useNativeTextColor
+        )
+    } else {
+        AnnotatedString(fallbackLines.joinToString("\n"))
+    }
+    if (renderedText.text.isBlank()) return
+
+    val bgColor = if (appearance.backgroundOpacity > 0f) {
+        Color.Black.copy(alpha = appearance.backgroundOpacity)
+    } else {
+        Color.Transparent
+    }
+
     Box(
         modifier = modifier.padding(
             start = if (isInPip) 8.dp else 24.dp,
@@ -4015,8 +4524,8 @@ private fun PlayerSubtitleOverlay(
         contentAlignment = Alignment.BottomCenter
     ) {
         Text(
-            text = cues.joinToString("\n"),
-            color = Color.White,
+            text = renderedText,
+            color = Color(appearance.textColorArgb.toInt()),
             fontSize = fontSize,
             fontWeight = FontWeight.Medium,
             textAlign = TextAlign.Center,
@@ -4027,8 +4536,63 @@ private fun PlayerSubtitleOverlay(
                     blurRadius = 6f
                 )
             ),
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+            modifier = Modifier
+                .clip(RoundedCornerShape(6.dp))
+                .background(bgColor)
+                .padding(horizontal = 8.dp, vertical = 2.dp)
         )
+    }
+}
+
+private fun buildCueAnnotatedString(
+    cues: List<Cue>,
+    preserveNativeColor: Boolean
+): AnnotatedString = buildAnnotatedString {
+    var appendedAny = false
+    for (cue in cues) {
+        val raw = cue.text ?: continue
+        val trimmed = raw.toString().trim()
+        if (trimmed.isEmpty()) continue
+        if (appendedAny) append("\n")
+        appendedAny = true
+        val startOffset = length
+        append(trimmed)
+        if (raw is Spanned) {
+            val leadTrim = raw.toString().indexOfFirst { !it.isWhitespace() }.coerceAtLeast(0)
+            val maxLen = trimmed.length
+            raw.getSpans(0, raw.length, Any::class.java).forEach { span ->
+                val s = (raw.getSpanStart(span) - leadTrim).coerceIn(0, maxLen)
+                val e = (raw.getSpanEnd(span) - leadTrim).coerceIn(0, maxLen)
+                if (s < e) {
+                    when (span) {
+                        is ForegroundColorSpan -> if (preserveNativeColor) {
+                            addStyle(
+                                SpanStyle(color = Color(span.foregroundColor)),
+                                start = startOffset + s,
+                                end = startOffset + e
+                            )
+                        }
+                        is StyleSpan -> when (span.style) {
+                            Typeface.BOLD -> addStyle(
+                                SpanStyle(fontWeight = FontWeight.Bold),
+                                start = startOffset + s,
+                                end = startOffset + e
+                            )
+                            Typeface.ITALIC -> addStyle(
+                                SpanStyle(fontStyle = FontStyle.Italic),
+                                start = startOffset + s,
+                                end = startOffset + e
+                            )
+                            Typeface.BOLD_ITALIC -> addStyle(
+                                SpanStyle(fontWeight = FontWeight.Bold, fontStyle = FontStyle.Italic),
+                                start = startOffset + s,
+                                end = startOffset + e
+                            )
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -4149,5 +4713,29 @@ private fun PlayerVideoTextureCanvas(
                 }
             )
         }
+    }
+}
+
+private fun formatPlayerTimestamp(ms: Long): String {
+    val totalSec = (ms.coerceAtLeast(0L) / 1_000L)
+    val hours = totalSec / 3_600L
+    val mins = (totalSec % 3_600L) / 60L
+    val secs = totalSec % 60L
+    return if (hours > 0L) {
+        String.format(Locale.US, "%d:%02d:%02d", hours, mins, secs)
+    } else {
+        String.format(Locale.US, "%d:%02d", mins, secs)
+    }
+}
+
+private fun formatApproxGapDuration(ms: Long): String {
+    val totalSec = (ms.coerceAtLeast(0L) / 1_000L)
+    val hours = totalSec / 3_600L
+    val mins = (totalSec % 3_600L) / 60L
+    val secs = totalSec % 60L
+    return when {
+        hours > 0L -> "${hours}h ${mins}m ${secs}s"
+        mins > 0L -> "${mins}m ${secs}s"
+        else -> "${secs.coerceAtLeast(1L)}s"
     }
 }

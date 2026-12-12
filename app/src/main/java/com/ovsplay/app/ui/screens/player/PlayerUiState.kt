@@ -3,6 +3,7 @@ package com.ovsplay.app.ui.screens.player
 import com.ovsplay.app.core.preferences.PlayerOrientationPreference
 import com.ovsplay.app.core.preferences.SoundSettings
 import com.ovsplay.app.playback.engine.PlaybackEngineState
+import com.ovsplay.app.playback.engine.SubtitleAppearanceOverrides
 import com.ovsplay.app.playback.model.PlaybackMedia
 import com.ovsplay.app.playback.repository.AbRepeatState
 import com.ovsplay.app.playback.repository.RepeatMode
@@ -38,6 +39,7 @@ data class PlayerUiState(
     val sessionOrientationOverride: PlayerOrientationPreference? = null,
     val soundSettings: SoundSettings = SoundSettings(),
     val subtitlesEnabled: Boolean = true,
+    val subtitleStyle: SubtitleAppearanceOverrides = SubtitleAppearanceOverrides(),
     val isHold2xActive: Boolean = false,
     val isMinimized: Boolean = false,
     val isCurrentMediaPrivate: Boolean = false,

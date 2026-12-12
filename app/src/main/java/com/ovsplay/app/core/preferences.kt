@@ -13,6 +13,7 @@ import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.ovsplay.app.playback.engine.SubtitleAppearanceOverrides
 import com.ovsplay.app.playback.model.AspectRatioMode
 import com.ovsplay.app.ui.theme.AccentCatalog
 import com.ovsplay.app.ui.theme.AccentOption
@@ -110,6 +111,10 @@ data class PerFilePlaybackPrefs(
     val subtitleTrackId: Int? = null,
     val subtitleDelayMs: Long? = null,
     val decoderModeName: String? = null,
+    val externalAudioUri: String? = null,
+    val externalSubtitleUri: String? = null,
+    val embeddedAudioDelayMs: Long? = null,
+    val externalAudioDelayMs: Long? = null,
     val updatedAtMs: Long = 0L
 )
 
@@ -137,7 +142,10 @@ data class ActivePlaybackSnapshot(
     val useSoftwareDecoder: Boolean,
     val wasPlaying: Boolean,
     val isMinimized: Boolean,
-    val savedAtMs: Long
+    val savedAtMs: Long,
+    val externalAudioUri: String? = null,
+    val externalSubtitleUri: String? = null,
+    val audioDelayMs: Long = 0L
 )
 
 data class UserPlaylist(
@@ -235,7 +243,10 @@ data class UserSettings(
     val recentAudioUris: List<String> = emptyList(),
     val forcedSoftwareDecoderUris: Set<String> = emptySet(),
     val forcedHwCompatDecoderUris: Set<String> = emptySet(),
-    val playlists: List<UserPlaylist> = emptyList()
+    val playlists: List<UserPlaylist> = emptyList(),
+    val hideShortAudioClips: Boolean = true,
+    val excludedAudioFolderKeys: Set<String> = emptySet(),
+    val subtitleStyle: SubtitleAppearanceOverrides = SubtitleAppearanceOverrides()
 )
 
 class UserPreferencesRepository(private val context: Context) {
@@ -286,9 +297,16 @@ class UserPreferencesRepository(private val context: Context) {
         val FORCED_SW_DECODER_URIS = stringSetPreferencesKey("forced_sw_decoder_uris")
         val FORCED_HW_COMPAT_DECODER_URIS = stringSetPreferencesKey("forced_hw_compat_decoder_uris")
         val PLAYLISTS_JSON = stringPreferencesKey("user_playlists_json")
+        val HIDE_SHORT_AUDIO_CLIPS = booleanPreferencesKey("hide_short_audio_clips")
+        val EXCLUDED_AUDIO_FOLDER_KEYS = stringSetPreferencesKey("excluded_audio_folder_keys")
         val RESUME_POSITIONS_JSON = stringPreferencesKey("playback_resume_positions_json")
         val PER_FILE_PLAYBACK_PREFS_JSON = stringPreferencesKey("per_file_playback_prefs_json")
         val ACTIVE_PLAYBACK_SNAPSHOT_JSON = stringPreferencesKey("active_playback_snapshot_json")
+        val PERSISTED_EXTERNAL_AUDIO_URIS_JSON = stringPreferencesKey("persisted_external_audio_uris_json")
+        val SUBTITLE_FONT_SCALE = floatPreferencesKey("subtitle_font_scale")
+        val SUBTITLE_TEXT_COLOR_ARGB = longPreferencesKey("subtitle_text_color_argb")
+        val SUBTITLE_BG_OPACITY = floatPreferencesKey("subtitle_bg_opacity")
+        val SUBTITLE_BOTTOM_MARGIN_DP = intPreferencesKey("subtitle_bottom_margin_dp")
 
         // Appearance system
         val APPEARANCE_INITIALIZED = booleanPreferencesKey("appearance_initialized")
@@ -498,7 +516,15 @@ class UserPreferencesRepository(private val context: Context) {
             recentAudioUris = parseStringList(prefs[Keys.RECENT_AUDIO_URIS_JSON]),
             forcedSoftwareDecoderUris = prefs[Keys.FORCED_SW_DECODER_URIS]?.toSet() ?: emptySet(),
             forcedHwCompatDecoderUris = prefs[Keys.FORCED_HW_COMPAT_DECODER_URIS]?.toSet() ?: emptySet(),
-            playlists = parsePlaylists(prefs[Keys.PLAYLISTS_JSON])
+            playlists = parsePlaylists(prefs[Keys.PLAYLISTS_JSON]),
+            hideShortAudioClips = prefs[Keys.HIDE_SHORT_AUDIO_CLIPS] ?: true,
+            excludedAudioFolderKeys = prefs[Keys.EXCLUDED_AUDIO_FOLDER_KEYS]?.toSet() ?: emptySet(),
+            subtitleStyle = SubtitleAppearanceOverrides(
+                fontScale = prefs[Keys.SUBTITLE_FONT_SCALE],
+                textColorArgb = prefs[Keys.SUBTITLE_TEXT_COLOR_ARGB],
+                backgroundOpacity = prefs[Keys.SUBTITLE_BG_OPACITY],
+                bottomMarginDp = prefs[Keys.SUBTITLE_BOTTOM_MARGIN_DP]
+            )
         )
     }
 
@@ -1031,6 +1057,9 @@ class UserPreferencesRepository(private val context: Context) {
                     put("wasPlaying", snapshot.wasPlaying)
                     put("isMinimized", snapshot.isMinimized)
                     put("savedAtMs", snapshot.savedAtMs)
+                    snapshot.externalAudioUri?.let { put("externalAudioUri", it) }
+                    snapshot.externalSubtitleUri?.let { put("externalSubtitleUri", it) }
+                    put("audioDelayMs", snapshot.audioDelayMs)
                 }
                 prefs[Keys.ACTIVE_PLAYBACK_SNAPSHOT_JSON] = obj.toString()
             }
@@ -1061,7 +1090,10 @@ class UserPreferencesRepository(private val context: Context) {
                 useSoftwareDecoder = obj.optBoolean("useSwDecoder", false),
                 wasPlaying = obj.optBoolean("wasPlaying", false),
                 isMinimized = obj.optBoolean("isMinimized", false),
-                savedAtMs = obj.optLong("savedAtMs", 0L)
+                savedAtMs = obj.optLong("savedAtMs", 0L),
+                externalAudioUri = obj.optString("externalAudioUri", "").takeIf { it.isNotBlank() },
+                externalSubtitleUri = obj.optString("externalSubtitleUri", "").takeIf { it.isNotBlank() },
+                audioDelayMs = obj.optLong("audioDelayMs", 0L).coerceIn(-5_000L, 5_000L)
             )
         }.getOrNull()
     }
@@ -1197,6 +1229,37 @@ class UserPreferencesRepository(private val context: Context) {
             }
             prefs[Keys.PLAYLISTS_JSON] = serializePlaylists(next)
         }
+    }
+
+    suspend fun updateHideShortAudioClips(hide: Boolean) {
+        context.dataStore.edit { it[Keys.HIDE_SHORT_AUDIO_CLIPS] = hide }
+    }
+
+    suspend fun toggleExcludedAudioFolderKey(folderKey: String) {
+        context.dataStore.edit { prefs ->
+            val current = prefs[Keys.EXCLUDED_AUDIO_FOLDER_KEYS]?.toMutableSet() ?: mutableSetOf()
+            if (folderKey in current) current.remove(folderKey) else current.add(folderKey)
+            prefs[Keys.EXCLUDED_AUDIO_FOLDER_KEYS] = current
+        }
+    }
+
+    suspend fun exportPlaylistsJson(): String {
+        val prefs = context.dataStore.data.first()
+        val current = parsePlaylists(prefs[Keys.PLAYLISTS_JSON])
+        return serializePlaylists(current)
+    }
+
+    suspend fun importPlaylistsJson(rawJson: String): Int {
+        val imported = parsePlaylists(rawJson)
+        if (imported.isEmpty()) return 0
+        var addedOrUpdated = 0
+        context.dataStore.edit { prefs ->
+            val existing = parsePlaylists(prefs[Keys.PLAYLISTS_JSON])
+            val merged = mergeImportedPlaylists(existing, imported)
+            addedOrUpdated = imported.size
+            prefs[Keys.PLAYLISTS_JSON] = serializePlaylists(merged)
+        }
+        return addedOrUpdated
     }
 
     suspend fun movePlaylistItem(playlistId: String, fromIndex: Int, toIndex: Int) {
@@ -1427,6 +1490,31 @@ class UserPreferencesRepository(private val context: Context) {
         return parsePerFilePlaybackPrefs(raw).firstOrNull { it.uriString == uriString }
     }
 
+    suspend fun updateSubtitleAppearance(overrides: SubtitleAppearanceOverrides) {
+        context.dataStore.edit { prefs ->
+            if (overrides.fontScale != null) {
+                prefs[Keys.SUBTITLE_FONT_SCALE] = overrides.fontScale.coerceIn(0.75f, 2.0f)
+            } else {
+                prefs.remove(Keys.SUBTITLE_FONT_SCALE)
+            }
+            if (overrides.textColorArgb != null) {
+                prefs[Keys.SUBTITLE_TEXT_COLOR_ARGB] = overrides.textColorArgb
+            } else {
+                prefs.remove(Keys.SUBTITLE_TEXT_COLOR_ARGB)
+            }
+            if (overrides.backgroundOpacity != null) {
+                prefs[Keys.SUBTITLE_BG_OPACITY] = overrides.backgroundOpacity.coerceIn(0f, 1f)
+            } else {
+                prefs.remove(Keys.SUBTITLE_BG_OPACITY)
+            }
+            if (overrides.bottomMarginDp != null) {
+                prefs[Keys.SUBTITLE_BOTTOM_MARGIN_DP] = overrides.bottomMarginDp.coerceIn(0, 120)
+            } else {
+                prefs.remove(Keys.SUBTITLE_BOTTOM_MARGIN_DP)
+            }
+        }
+    }
+
     suspend fun updatePerFilePlaybackPrefs(
         uriString: String,
         speed: Float? = null,
@@ -1438,7 +1526,15 @@ class UserPreferencesRepository(private val context: Context) {
         subtitleDelayMs: Long? = null,
         updateSubtitleDelay: Boolean = false,
         decoderModeName: String? = null,
-        updateDecoderMode: Boolean = false
+        updateDecoderMode: Boolean = false,
+        externalAudioUri: String? = null,
+        updateExternalAudioUri: Boolean = false,
+        externalSubtitleUri: String? = null,
+        updateExternalSubtitleUri: Boolean = false,
+        embeddedAudioDelayMs: Long? = null,
+        updateEmbeddedAudioDelay: Boolean = false,
+        externalAudioDelayMs: Long? = null,
+        updateExternalAudioDelay: Boolean = false
     ) {
         context.dataStore.edit { prefs ->
             val currentList = parsePerFilePlaybackPrefs(prefs[Keys.PER_FILE_PLAYBACK_PREFS_JSON])
@@ -1456,11 +1552,68 @@ class UserPreferencesRepository(private val context: Context) {
                 updateSubtitleDelay = updateSubtitleDelay,
                 decoderModeName = decoderModeName,
                 updateDecoderMode = updateDecoderMode,
+                externalAudioUri = externalAudioUri,
+                updateExternalAudioUri = updateExternalAudioUri,
+                externalSubtitleUri = externalSubtitleUri,
+                updateExternalSubtitleUri = updateExternalSubtitleUri,
+                embeddedAudioDelayMs = embeddedAudioDelayMs,
+                updateEmbeddedAudioDelay = updateEmbeddedAudioDelay,
+                externalAudioDelayMs = externalAudioDelayMs,
+                updateExternalAudioDelay = updateExternalAudioDelay,
                 nowMs = System.currentTimeMillis()
             )
             val updated = upsertPerFilePlaybackPrefs(currentList, merged)
             prefs[Keys.PER_FILE_PLAYBACK_PREFS_JSON] = serializePerFilePlaybackPrefs(updated)
         }
+    }
+
+    suspend fun recordPersistedExternalAudioUri(
+        uriString: String,
+        totalPersistedCount: Int,
+        protectedUris: Set<String> = emptySet(),
+        maxPersisted: Int = com.ovsplay.app.playback.engine.ExternalAudioSupport.MAX_PERSISTED_AUDIO_URIS
+    ): List<String> {
+        var toRelease = emptyList<String>()
+        context.dataStore.edit { prefs ->
+            val current = parseStringListJson(prefs[Keys.PERSISTED_EXTERNAL_AUDIO_URIS_JSON])
+            val (retained, pruned) = com.ovsplay.app.playback.engine.ExternalAudioSupport.planPersistedUriPruning(
+                existingNewestFirst = current,
+                newUri = uriString,
+                totalPersistedCount = totalPersistedCount,
+                protectedUris = protectedUris,
+                maxPersisted = maxPersisted
+            )
+            toRelease = pruned
+            prefs[Keys.PERSISTED_EXTERNAL_AUDIO_URIS_JSON] = serializeStringListJson(retained)
+        }
+        return toRelease
+    }
+
+    suspend fun removePersistedExternalAudioUri(uriString: String) {
+        context.dataStore.edit { prefs ->
+            val current = parseStringListJson(prefs[Keys.PERSISTED_EXTERNAL_AUDIO_URIS_JSON])
+            val updated = current.filterNot { it == uriString }
+            prefs[Keys.PERSISTED_EXTERNAL_AUDIO_URIS_JSON] = serializeStringListJson(updated)
+        }
+    }
+
+    private fun parseStringListJson(raw: String?): List<String> {
+        if (raw.isNullOrBlank()) return emptyList()
+        return runCatching {
+            val array = JSONArray(raw)
+            buildList(array.length()) {
+                for (i in 0 until array.length()) {
+                    val value = array.optString(i, "")
+                    if (value.isNotBlank()) add(value)
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun serializeStringListJson(entries: List<String>): String {
+        val array = JSONArray()
+        entries.forEach { array.put(it) }
+        return array.toString()
     }
 
     companion object {
@@ -1469,6 +1622,25 @@ class UserPreferencesRepository(private val context: Context) {
         internal const val MAX_PER_FILE_PREFS_ENTRIES = 300
         private const val MIN_RESUME_SAVE_MS = 2_000L
         private const val COMPLETION_THRESHOLD_MS = 3_000L
+
+        internal fun mergeImportedPlaylists(
+            existing: List<UserPlaylist>,
+            imported: List<UserPlaylist>
+        ): List<UserPlaylist> {
+            val byId = existing.associateBy { it.id }.toMutableMap()
+            for (pl in imported) {
+                val prev = byId[pl.id]
+                byId[pl.id] = if (prev != null) {
+                    prev.copy(
+                        name = pl.name,
+                        itemUris = (prev.itemUris + pl.itemUris).distinct()
+                    )
+                } else {
+                    pl
+                }
+            }
+            return byId.values.sortedByDescending { it.createdAtMs }
+        }
 
         internal fun isResumeFinished(positionMs: Long, durationMs: Long): Boolean {
             if (durationMs <= 0L) return false
@@ -1546,17 +1718,37 @@ class UserPreferencesRepository(private val context: Context) {
             updateSubtitleDelay: Boolean = false,
             decoderModeName: String? = null,
             updateDecoderMode: Boolean = false,
+            externalAudioUri: String? = null,
+            updateExternalAudioUri: Boolean = false,
+            externalSubtitleUri: String? = null,
+            updateExternalSubtitleUri: Boolean = false,
+            embeddedAudioDelayMs: Long? = null,
+            updateEmbeddedAudioDelay: Boolean = false,
+            externalAudioDelayMs: Long? = null,
+            updateExternalAudioDelay: Boolean = false,
             nowMs: Long = System.currentTimeMillis()
         ): PerFilePlaybackPrefs {
             val resolvedSpeed = when {
                 clearSpeed -> null
-                speed != null -> speed.coerceIn(0.25f, 3.0f)
+                speed != null -> speed.coerceIn(0.25f, 4.0f)
                 else -> prev?.speed
             }
             val resolvedAudio = if (updateAudioTrack) audioTrackId else prev?.audioTrackId
             val resolvedSub = if (updateSubtitleTrack) subtitleTrackId else prev?.subtitleTrackId
             val resolvedSubDelay = if (updateSubtitleDelay) subtitleDelayMs else prev?.subtitleDelayMs
             val resolvedDecoder = if (updateDecoderMode) decoderModeName else prev?.decoderModeName
+            val resolvedExtAudio = if (updateExternalAudioUri) externalAudioUri else prev?.externalAudioUri
+            val resolvedExtSub = if (updateExternalSubtitleUri) externalSubtitleUri else prev?.externalSubtitleUri
+            val resolvedEmbDelay = if (updateEmbeddedAudioDelay) {
+                embeddedAudioDelayMs?.coerceIn(-5_000L, 5_000L)
+            } else {
+                prev?.embeddedAudioDelayMs
+            }
+            val resolvedExtDelay = if (updateExternalAudioDelay) {
+                externalAudioDelayMs?.coerceIn(-5_000L, 5_000L)
+            } else {
+                prev?.externalAudioDelayMs
+            }
             return PerFilePlaybackPrefs(
                 uriString = uriString,
                 speed = resolvedSpeed,
@@ -1564,6 +1756,10 @@ class UserPreferencesRepository(private val context: Context) {
                 subtitleTrackId = resolvedSub,
                 subtitleDelayMs = resolvedSubDelay,
                 decoderModeName = resolvedDecoder,
+                externalAudioUri = resolvedExtAudio,
+                externalSubtitleUri = resolvedExtSub,
+                embeddedAudioDelayMs = resolvedEmbDelay,
+                externalAudioDelayMs = resolvedExtDelay,
                 updatedAtMs = nowMs
             )
         }
@@ -1578,7 +1774,11 @@ class UserPreferencesRepository(private val context: Context) {
                     updatedEntry.audioTrackId != null ||
                     updatedEntry.subtitleTrackId != null ||
                     updatedEntry.subtitleDelayMs != null ||
-                    updatedEntry.decoderModeName != null
+                    updatedEntry.decoderModeName != null ||
+                    updatedEntry.externalAudioUri != null ||
+                    updatedEntry.externalSubtitleUri != null ||
+                    updatedEntry.embeddedAudioDelayMs != null ||
+                    updatedEntry.externalAudioDelayMs != null
             val next = if (hasAnySetting) listOf(updatedEntry) + filtered else filtered
             return next
                 .sortedByDescending { it.updatedAtMs }
@@ -1615,6 +1815,18 @@ class UserPreferencesRepository(private val context: Context) {
                             null
                         }
                         val decoder = obj.optString("decoder", "").takeIf { it.isNotBlank() }
+                        val extAudioUri = obj.optString("extAudioUri", "").takeIf { it.isNotBlank() }
+                        val extSubUri = obj.optString("extSubUri", "").takeIf { it.isNotBlank() }
+                        val embAudioDelay = if (obj.has("embAudioDelayMs") && !obj.isNull("embAudioDelayMs")) {
+                            obj.optLong("embAudioDelayMs").coerceIn(-5_000L, 5_000L)
+                        } else {
+                            null
+                        }
+                        val extAudioDelay = if (obj.has("extAudioDelayMs") && !obj.isNull("extAudioDelayMs")) {
+                            obj.optLong("extAudioDelayMs").coerceIn(-5_000L, 5_000L)
+                        } else {
+                            null
+                        }
                         add(
                             PerFilePlaybackPrefs(
                                 uriString = uri,
@@ -1623,6 +1835,10 @@ class UserPreferencesRepository(private val context: Context) {
                                 subtitleTrackId = subId,
                                 subtitleDelayMs = subDelay,
                                 decoderModeName = decoder,
+                                externalAudioUri = extAudioUri,
+                                externalSubtitleUri = extSubUri,
+                                embeddedAudioDelayMs = embAudioDelay,
+                                externalAudioDelayMs = extAudioDelay,
                                 updatedAtMs = obj.optLong("updatedAt", 0L).coerceAtLeast(0L)
                             )
                         )
@@ -1641,6 +1857,10 @@ class UserPreferencesRepository(private val context: Context) {
                     entry.subtitleTrackId?.let { put("subId", it) }
                     entry.subtitleDelayMs?.let { put("subDelayMs", it) }
                     entry.decoderModeName?.let { put("decoder", it) }
+                    entry.externalAudioUri?.let { put("extAudioUri", it) }
+                    entry.externalSubtitleUri?.let { put("extSubUri", it) }
+                    entry.embeddedAudioDelayMs?.let { put("embAudioDelayMs", it) }
+                    entry.externalAudioDelayMs?.let { put("extAudioDelayMs", it) }
                     put("updatedAt", entry.updatedAtMs)
                 }
                 array.put(obj)

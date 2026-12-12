@@ -37,6 +37,10 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -82,6 +86,7 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -109,6 +114,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -149,11 +155,14 @@ import com.ovsplay.app.domain.VideoSeriesParser
 import com.ovsplay.app.domain.model.AudioItem
 import com.ovsplay.app.domain.model.DuplicateConfidence
 import com.ovsplay.app.domain.model.FolderGroup
+import com.ovsplay.app.domain.model.FolderMediaFilter
 import com.ovsplay.app.domain.model.MediaOrigin
 import com.ovsplay.app.domain.model.SortConfig
 import com.ovsplay.app.domain.model.SortDirection
 import com.ovsplay.app.domain.model.SortField
 import com.ovsplay.app.domain.model.VideoItem
+import com.ovsplay.app.domain.model.disambiguateFolderSubtitles
+import com.ovsplay.app.domain.model.filterFoldersByMediaType
 import com.ovsplay.app.playback.engine.PlaybackEngineState
 import com.ovsplay.app.playback.engine.PlaybackStatus
 import com.ovsplay.app.playback.model.PlaybackMedia
@@ -237,8 +246,16 @@ fun HomeScreen(
     onAudioSubTabSelected: (AudioSubTab) -> Unit = {},
     onAudioFolderClicked: (String) -> Unit = {},
     onBackFromAudioFolder: () -> Unit = {},
+    onAudioAlbumClicked: (String) -> Unit = {},
+    onBackFromAudioAlbum: () -> Unit = {},
+    onAudioArtistClicked: (String) -> Unit = {},
+    onBackFromAudioArtist: () -> Unit = {},
     onPlaylistClicked: (String) -> Unit = {},
     onBackFromPlaylist: () -> Unit = {},
+    onToggleHideShortAudioClips: (Boolean) -> Unit = {},
+    onToggleExcludedAudioFolder: (String) -> Unit = {},
+    onExportPlaylists: () -> Unit = {},
+    onImportPlaylists: () -> Unit = {},
     onShowVaultInBottomBarToggled: (Boolean) -> Unit = {},
     onToggleFavoriteAudio: (AudioItem) -> Unit = {},
     onToggleWatchedVideo: (VideoItem, Boolean) -> Unit = { _, _ -> },
@@ -509,58 +526,109 @@ fun HomeScreen(
         }
     }
 
-    BackHandler(
-        enabled = isSelectionMode ||
-            showPrivateVaultAuthGate ||
-            pendingPinSetupAction != null ||
-            showVaultChangePin ||
-            showForgotPinResetScreen ||
-            showRecoverOrphanedVaultDialog ||
-            pendingVaultWarningAction != null ||
-            uiState.isPrivateVaultUnlocked ||
-            uiState.activeFolder != null ||
-            uiState.searchQuery.isNotEmpty() ||
-            showSearchField
-    ) {
-        when {
-            isSelectionMode -> {
-                selectedIds = emptySet()
-            }
-            showRecoverOrphanedVaultDialog -> {
-                showRecoverOrphanedVaultDialog = false
-                pendingRecoveryAction = null
-                recoveryAuthError = null
-            }
-            showForgotPinResetScreen -> {
-                showForgotPinResetScreen = false
-                onExitPrivateVault()
-            }
-            pendingVaultWarningAction != null -> {
-                pendingVaultWarningAction = null
-            }
-            showPrivateVaultAuthGate -> {
-                showPrivateVaultAuthGate = false
-                onExitPrivateVault()
-            }
-            pendingPinSetupAction != null -> {
-                pendingPinSetupAction = null
-            }
-            showVaultChangePin -> {
-                showVaultChangePin = false
-            }
-            uiState.isPrivateVaultUnlocked -> {
-                if (uiState.privateVaultFolder != null) {
-                    onBackFromPrivateFolder()
-                } else {
+    val hasActiveModalOrDialog = infoTarget != null ||
+        renameTarget != null ||
+        deleteConfirmTarget != null ||
+        batchPropertiesEntries != null ||
+        showBatchDeleteDialog ||
+        showAddToPlaylistSheet ||
+        pendingFolderPickerMode != null ||
+        showAllFilesPromptDialog ||
+        showVaultLocationDialog ||
+        showRecoverOrphanedVaultDialog ||
+        showForgotPinResetScreen ||
+        pendingVaultWarningAction != null ||
+        showPrivateVaultAuthGate ||
+        pendingPinSetupAction != null ||
+        showVaultChangePin ||
+        showVaultAutoLockDialog ||
+        showHiddenSheet ||
+        showAppSettingsSheet ||
+        showSortMenu ||
+        showOverflowMenu ||
+        showVaultOverflowMenu
+
+    val hasActiveAudioDetail = uiState.activeAudioFolder != null ||
+        uiState.activeAudioAlbum != null ||
+        uiState.activeAudioArtist != null ||
+        uiState.activeAudioPlaylist != null
+
+    val backAction = resolveHomeBackAction(
+        hasActiveModalOrDialog = hasActiveModalOrDialog,
+        isSelectionMode = isSelectionMode,
+        isSearchOpen = uiState.searchQuery.isNotEmpty() || showSearchField,
+        isPrivateVaultUnlocked = uiState.isPrivateVaultUnlocked,
+        hasPrivateVaultFolder = uiState.privateVaultFolder != null,
+        hasActiveSeries = uiState.videoFilter == VideoFilterPreset.SERIES && uiState.activeSeries != null,
+        hasActiveFolder = uiState.activeFolder != null,
+        hasActiveAudioDetail = hasActiveAudioDetail,
+        selectedTab = uiState.selectedTab
+    )
+
+    BackHandler(enabled = backAction != HomeBackAction.ALLOW_SYSTEM_EXIT) {
+        when (backAction) {
+            HomeBackAction.DISMISS_MODAL_OR_DIALOG -> when {
+                infoTarget != null -> infoTarget = null
+                renameTarget != null -> renameTarget = null
+                deleteConfirmTarget != null -> deleteConfirmTarget = null
+                batchPropertiesEntries != null -> batchPropertiesEntries = null
+                showBatchDeleteDialog -> {
+                    showBatchDeleteDialog = false
+                    pendingBatchDeleteEntries = emptyList()
+                }
+                showAddToPlaylistSheet -> {
+                    showAddToPlaylistSheet = false
+                    pendingPlaylistEntries = emptyList()
+                }
+                pendingFolderPickerMode != null -> {
+                    pendingFolderPickerMode = null
+                    pendingFileOpEntries = emptyList()
+                }
+                showAllFilesPromptDialog -> {
+                    showAllFilesPromptDialog = false
+                    pendingAllFilesDeferredAction = null
+                }
+                showVaultLocationDialog -> showVaultLocationDialog = false
+                showRecoverOrphanedVaultDialog -> {
+                    showRecoverOrphanedVaultDialog = false
+                    pendingRecoveryAction = null
+                    recoveryAuthError = null
+                }
+                showForgotPinResetScreen -> {
+                    showForgotPinResetScreen = false
                     onExitPrivateVault()
                 }
+                pendingVaultWarningAction != null -> pendingVaultWarningAction = null
+                showPrivateVaultAuthGate -> {
+                    showPrivateVaultAuthGate = false
+                    onExitPrivateVault()
+                }
+                pendingPinSetupAction != null -> pendingPinSetupAction = null
+                showVaultChangePin -> showVaultChangePin = false
+                showVaultAutoLockDialog -> showVaultAutoLockDialog = false
+                showHiddenSheet -> showHiddenSheet = false
+                showAppSettingsSheet -> showAppSettingsSheet = false
+                showSortMenu -> showSortMenu = false
+                showOverflowMenu -> showOverflowMenu = false
+                showVaultOverflowMenu -> showVaultOverflowMenu = false
             }
-            uiState.selectedTab == HomeTab.VIDEOS && uiState.videoFilter == VideoFilterPreset.SERIES && uiState.activeSeries != null -> onBackFromSeries()
-            uiState.selectedTab == HomeTab.AUDIO && uiState.activeAudioFolder != null -> onBackFromAudioFolder()
-            uiState.selectedTab == HomeTab.AUDIO && uiState.activeAudioPlaylist != null -> onBackFromPlaylist()
-            uiState.activeFolder != null -> onBackFromFolder()
-            uiState.searchQuery.isNotEmpty() -> onSearchQueryChanged("")
-            showSearchField -> showSearchField = false
+            HomeBackAction.EXIT_MULTI_SELECT -> selectedIds = emptySet()
+            HomeBackAction.CLOSE_SEARCH -> {
+                if (uiState.searchQuery.isNotEmpty()) onSearchQueryChanged("")
+                showSearchField = false
+            }
+            HomeBackAction.EXIT_PRIVATE_VAULT_FOLDER -> onBackFromPrivateFolder()
+            HomeBackAction.EXIT_PRIVATE_VAULT -> onExitPrivateVault()
+            HomeBackAction.POP_SERIES_DETAIL -> onBackFromSeries()
+            HomeBackAction.POP_FOLDER_DETAIL -> onBackFromFolder()
+            HomeBackAction.POP_AUDIO_SUB_DETAIL -> when {
+                uiState.activeAudioFolder != null -> onBackFromAudioFolder()
+                uiState.activeAudioAlbum != null -> onBackFromAudioAlbum()
+                uiState.activeAudioArtist != null -> onBackFromAudioArtist()
+                uiState.activeAudioPlaylist != null -> onBackFromPlaylist()
+            }
+            HomeBackAction.RETURN_TO_VIDEOS_TAB -> onTabSelected(HomeTab.VIDEOS)
+            HomeBackAction.ALLOW_SYSTEM_EXIT -> Unit
         }
     }
 
@@ -1670,96 +1738,132 @@ fun HomeScreen(
                     }
 
                     uiState.selectedTab == HomeTab.FOLDERS -> {
-                        if (uiState.folders.isEmpty()) {
-                            EmptyLibraryView(
-                                icon = OvsIcons.folders(),
-                                title = if (uiState.searchQuery.isNotBlank()) "No matching folders" else "No media folders yet",
-                                subtitle = "Link any device or SD card folder with Storage Access Framework.",
-                                actionLabel = "Add SAF Folder",
-                                onAction = onPickSafFolder
-                            )
-                        } else {
-                            val foldersListState = rememberLazyListState()
-                            val haptic = LocalHapticFeedback.current
-                            val designStyle = LocalDesignStyle.current
-                            val foldersLayout = uiState.userSettings.appearance.foldersLayout
-                            val screenWidthDp = LocalConfiguration.current.screenWidthDp
-                            val gridColumns = if (screenWidthDp >= 600) 3 else 2
-                            val folderSpacing = if (foldersLayout == LayoutPreset.COMPACT_LIST) {
-                                (designStyle.itemSpacing * 0.5f).coerceAtLeast(4.dp)
-                            } else {
-                                designStyle.itemSpacing
+                        var folderMediaFilter by rememberSaveable { mutableStateOf(FolderMediaFilter.ALL) }
+                        val filteredFolders = remember(uiState.folders, folderMediaFilter) {
+                            filterFoldersByMediaType(uiState.folders, folderMediaFilter)
+                        }
+                        val disambiguatedPaths = remember(uiState.folders) {
+                            disambiguateFolderSubtitles(uiState.folders)
+                        }
+                        val designStyle = LocalDesignStyle.current
+                        Column(modifier = Modifier.fillMaxSize()) {
+                            if (uiState.folders.isNotEmpty()) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = designStyle.screenPadding, vertical = 6.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    FolderMediaFilter.entries.forEach { filter ->
+                                        FilterChip(
+                                            selected = folderMediaFilter == filter,
+                                            onClick = { folderMediaFilter = filter },
+                                            label = { Text(filter.label) }
+                                        )
+                                    }
+                                }
                             }
-                            LazyColumn(
-                                state = foldersListState,
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .dragToSelectRows(
-                                        listState = foldersListState,
-                                        haptic = haptic,
-                                        keyToSelectionId = { key -> (key as? String)?.let { "folder_$it" } },
-                                        onEnsureSelected = ensureSelected
-                                    ),
-                                contentPadding = PaddingValues(designStyle.screenPadding),
-                                verticalArrangement = Arrangement.spacedBy(folderSpacing)
-                            ) {
-                                if (foldersLayout == LayoutPreset.GRID) {
-                                    val chunked = uiState.folders.chunked(gridColumns)
-                                    items(chunked.size, key = { rowIdx -> "fgrid_${chunked[rowIdx].first().folderKey}" }) { rowIdx ->
-                                        val rowItems = chunked[rowIdx]
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.spacedBy(folderSpacing)
-                                        ) {
-                                            rowItems.forEach { folder ->
-                                                val selKey = "folder_${folder.folderKey}"
-                                                val itemSelected = selKey in activeSelectedIds
-                                                FolderGridCard(
-                                                    folder = folder,
-                                                    isSelectionMode = isSelectionMode,
-                                                    isSelected = itemSelected,
-                                                    onLongPress = { toggleSelection(selKey) },
-                                                    onClick = {
-                                                        if (isSelectionMode) {
-                                                            toggleSelection(selKey)
-                                                        } else if (!folder.isSafUnavailable) {
-                                                            onFolderClicked(folder.folderKey)
-                                                        }
-                                                    },
-                                                    modifier = Modifier.weight(1f)
-                                                )
-                                            }
-                                            repeat(gridColumns - rowItems.size) {
-                                                Spacer(modifier = Modifier.weight(1f))
+                            if (filteredFolders.isEmpty()) {
+                                EmptyLibraryView(
+                                    icon = OvsIcons.folders(),
+                                    title = when {
+                                        uiState.searchQuery.isNotBlank() -> "No matching folders"
+                                        folderMediaFilter == FolderMediaFilter.VIDEOS -> "No video folders"
+                                        folderMediaFilter == FolderMediaFilter.AUDIO -> "No audio folders"
+                                        else -> "No media folders yet"
+                                    },
+                                    subtitle = if (uiState.folders.isEmpty()) {
+                                        "Link any device or SD card folder with Storage Access Framework."
+                                    } else {
+                                        "Try switching the folder filter to All."
+                                    },
+                                    actionLabel = if (uiState.folders.isEmpty()) "Add SAF Folder" else null,
+                                    onAction = onPickSafFolder
+                                )
+                            } else {
+                                val foldersListState = rememberLazyListState()
+                                val haptic = LocalHapticFeedback.current
+                                val foldersLayout = uiState.userSettings.appearance.foldersLayout
+                                val screenWidthDp = LocalConfiguration.current.screenWidthDp
+                                val gridColumns = if (screenWidthDp >= 600) 3 else 2
+                                val folderSpacing = if (foldersLayout == LayoutPreset.COMPACT_LIST) {
+                                    (designStyle.itemSpacing * 0.5f).coerceAtLeast(4.dp)
+                                } else {
+                                    designStyle.itemSpacing
+                                }
+                                LazyColumn(
+                                    state = foldersListState,
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .dragToSelectRows(
+                                            listState = foldersListState,
+                                            haptic = haptic,
+                                            keyToSelectionId = { key -> (key as? String)?.let { "folder_$it" } },
+                                            onEnsureSelected = ensureSelected
+                                        ),
+                                    contentPadding = PaddingValues(designStyle.screenPadding),
+                                    verticalArrangement = Arrangement.spacedBy(folderSpacing)
+                                ) {
+                                    if (foldersLayout == LayoutPreset.GRID) {
+                                        val chunked = filteredFolders.chunked(gridColumns)
+                                        items(chunked.size, key = { rowIdx -> "fgrid_${chunked[rowIdx].first().folderKey}" }) { rowIdx ->
+                                            val rowItems = chunked[rowIdx]
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.spacedBy(folderSpacing)
+                                            ) {
+                                                rowItems.forEach { folder ->
+                                                    val selKey = "folder_${folder.folderKey}"
+                                                    val itemSelected = selKey in activeSelectedIds
+                                                    FolderGridCard(
+                                                        folder = folder,
+                                                        disambiguatedPath = disambiguatedPaths[folder.folderKey],
+                                                        isSelectionMode = isSelectionMode,
+                                                        isSelected = itemSelected,
+                                                        onLongPress = { toggleSelection(selKey) },
+                                                        onClick = {
+                                                            if (isSelectionMode) {
+                                                                toggleSelection(selKey)
+                                                            } else if (!folder.isSafUnavailable) {
+                                                                onFolderClicked(folder.folderKey)
+                                                            }
+                                                        },
+                                                        modifier = Modifier.weight(1f)
+                                                    )
+                                                }
+                                                repeat(gridColumns - rowItems.size) {
+                                                    Spacer(modifier = Modifier.weight(1f))
+                                                }
                                             }
                                         }
-                                    }
-                                } else {
-                                    items(uiState.folders, key = { it.folderKey }) { folder ->
-                                        val selKey = "folder_${folder.folderKey}"
-                                        val itemSelected = selKey in activeSelectedIds
-                                        FolderGroupCard(
-                                            folder = folder,
-                                            isLocked = false,
-                                            isCompact = foldersLayout == LayoutPreset.COMPACT_LIST,
-                                            isLargeCard = foldersLayout == LayoutPreset.LARGE_CARDS,
-                                            isSelectionMode = isSelectionMode,
-                                            isSelected = itemSelected,
-                                            onLongPress = { toggleSelection(selKey) },
-                                            onClick = {
-                                                if (isSelectionMode) {
-                                                    toggleSelection(selKey)
-                                                } else if (!folder.isSafUnavailable) {
-                                                    onFolderClicked(folder.folderKey)
+                                    } else {
+                                        items(filteredFolders, key = { it.folderKey }) { folder ->
+                                            val selKey = "folder_${folder.folderKey}"
+                                            val itemSelected = selKey in activeSelectedIds
+                                            FolderGroupCard(
+                                                folder = folder,
+                                                disambiguatedPath = disambiguatedPaths[folder.folderKey],
+                                                isLocked = false,
+                                                isCompact = foldersLayout == LayoutPreset.COMPACT_LIST,
+                                                isLargeCard = foldersLayout == LayoutPreset.LARGE_CARDS,
+                                                isSelectionMode = isSelectionMode,
+                                                isSelected = itemSelected,
+                                                onLongPress = { toggleSelection(selKey) },
+                                                onClick = {
+                                                    if (isSelectionMode) {
+                                                        toggleSelection(selKey)
+                                                    } else if (!folder.isSafUnavailable) {
+                                                        onFolderClicked(folder.folderKey)
+                                                    }
+                                                },
+                                                onRemoveSaf = folder.safTreeUri?.let { uri ->
+                                                    { onRemoveSafFolder(uri) }
+                                                },
+                                                onLockToPrivate = {
+                                                    requestLockFolder(folder.folderKey, folder.name)
                                                 }
-                                            },
-                                            onRemoveSaf = folder.safTreeUri?.let { uri ->
-                                                { onRemoveSafFolder(uri) }
-                                            },
-                                            onLockToPrivate = {
-                                                requestLockFolder(folder.folderKey, folder.name)
-                                            }
-                                        )
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -1789,6 +1893,10 @@ fun HomeScreen(
                             onAudioSubTabSelected = onAudioSubTabSelected,
                             onAudioFolderClicked = onAudioFolderClicked,
                             onBackFromAudioFolder = onBackFromAudioFolder,
+                            onAudioAlbumClicked = onAudioAlbumClicked,
+                            onBackFromAudioAlbum = onBackFromAudioAlbum,
+                            onAudioArtistClicked = onAudioArtistClicked,
+                            onBackFromAudioArtist = onBackFromAudioArtist,
                             onPlaylistClicked = onPlaylistClicked,
                             onBackFromPlaylist = onBackFromPlaylist,
                             onPlayMedia = onPlayMedia,
@@ -1823,7 +1931,11 @@ fun HomeScreen(
                             onRemoveFromPlaylist = onRemoveTrackFromPlaylist,
                             onMovePlaylistTrack = onMovePlaylistTrack,
                             onRequestMediaPermissions = onRequestMediaPermissions,
-                            onPickSafFolder = onPickSafFolder
+                            onPickSafFolder = onPickSafFolder,
+                            onToggleHideShortAudioClips = onToggleHideShortAudioClips,
+                            onToggleExcludedAudioFolder = onToggleExcludedAudioFolder,
+                            onExportPlaylists = onExportPlaylists,
+                            onImportPlaylists = onImportPlaylists
                         )
                     }
                 }
@@ -3809,14 +3921,17 @@ private fun formatVideoBadgePill(video: VideoItem): String? {
     return if (isHdr) "$res HDR" else res
 }
 
-private fun formatResolutionTag(width: Int, height: Int): String? {
+internal fun formatResolutionTag(width: Int, height: Int): String? {
     if (width <= 0 && height <= 0) return null
-    if (width >= 3840 || height >= 2160) return "4K"
-    val shortSide = minOf(width, height).takeIf { it > 0 } ?: return null
+    val longSide = maxOf(width, height)
+    val shortSide = minOf(width, height).takeIf { it > 0 } ?: longSide
     return when {
-        shortSide >= 1440 -> "1440p"
-        shortSide >= 1080 -> "1080p"
-        shortSide >= 720 -> "720p"
+        longSide >= 3800 || shortSide >= 2000 -> "4K"
+        longSide >= 2500 || shortSide >= 1400 -> "1440p"
+        longSide >= 1900 || shortSide >= 1000 -> "1080p"
+        longSide >= 1200 || shortSide >= 700 -> "720p"
+        longSide >= 800 || shortSide >= 450 -> "480p"
+        longSide >= 600 || shortSide >= 350 -> "360p"
         else -> "${shortSide}p"
     }
 }
@@ -4794,6 +4909,7 @@ private fun AudioItemCard(
 @Composable
 private fun FolderGridCard(
     folder: FolderGroup,
+    disambiguatedPath: String? = null,
     isSelectionMode: Boolean,
     isSelected: Boolean,
     onLongPress: () -> Unit,
@@ -4846,6 +4962,15 @@ private fun FolderGridCard(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
+            if (!disambiguatedPath.isNullOrBlank()) {
+                Text(
+                    text = disambiguatedPath,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
             Text(
                 text = "${folder.videos.size} videos · ${folder.audios.size} audio",
                 style = MaterialTheme.typography.labelSmall,
@@ -4861,6 +4986,7 @@ private fun FolderGridCard(
 @Composable
 private fun FolderGroupCard(
     folder: FolderGroup,
+    disambiguatedPath: String? = null,
     isLocked: Boolean = false,
     isCompact: Boolean = false,
     isLargeCard: Boolean = false,
@@ -4977,6 +5103,14 @@ private fun FolderGroupCard(
                         text = folder.safErrorReason ?: "Folder unavailable or permission revoked",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.error,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                } else if (!disambiguatedPath.isNullOrBlank()) {
+                    Text(
+                        text = disambiguatedPath,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -5540,11 +5674,14 @@ private fun FileInfoBottomSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        contentWindowInsets = { WindowInsets.safeDrawing },
         containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .fillMaxHeight(0.88f)
+                .statusBarsPadding()
                 .navigationBarsPadding()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp)

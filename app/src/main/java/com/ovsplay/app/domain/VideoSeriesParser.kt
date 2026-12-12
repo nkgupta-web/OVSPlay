@@ -33,12 +33,15 @@ data class VideoSeriesGroup(
     val seasonCount: Int
         get() = episodes.map { it.seasonNumber }.distinct().size
 
+    val uniqueEpisodeCount: Int
+        get() = episodes.map { it.seasonNumber to it.episodeNumber }.distinct().size
+
     val badgeText: String
         get() = if (seasonCount <= 1) {
             val season = episodes.firstOrNull()?.seasonNumber ?: 1
-            String.format(Locale.US, "S%02d • %d Episodes", season, episodes.size)
+            String.format(Locale.US, "S%02d • %d Episodes", season, uniqueEpisodeCount)
         } else {
-            "$seasonCount Seasons • ${episodes.size} Episodes"
+            "$seasonCount Seasons • $uniqueEpisodeCount Episodes"
         }
 
     fun pickResumeEpisode(

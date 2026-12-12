@@ -40,6 +40,7 @@ import androidx.media3.common.audio.AudioProcessor
 import androidx.media3.common.audio.BaseAudioProcessor
 import androidx.media3.common.text.CueGroup
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.common.util.Util
 import androidx.media3.datasource.BaseDataSource
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSourceException
@@ -63,6 +64,8 @@ import androidx.media3.exoplayer.mediacodec.MediaCodecUtil
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.LoadEventInfo
 import androidx.media3.exoplayer.source.MediaLoadData
+import androidx.media3.exoplayer.source.MediaSource
+import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.exoplayer.text.TextOutput
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.extractor.DefaultExtractorsFactory
@@ -158,6 +161,10 @@ class Media3PlaybackEngine(context: Context) : PlaybackEngine {
     override val perFileDecoderOverrideEvents: SharedFlow<Pair<String, DecoderMode?>> =
         _perFileDecoderOverrideEvents.asSharedFlow()
 
+    private val _externalAudioFailureEvents = MutableSharedFlow<String>(extraBufferCapacity = 8)
+    override val externalAudioFailureEvents: SharedFlow<String> =
+        _externalAudioFailureEvents.asSharedFlow()
+
     private val _activePlayer = MutableStateFlow<Player?>(null)
     override val activePlayer: StateFlow<Player?> = _activePlayer.asStateFlow()
 
@@ -169,6 +176,7 @@ class Media3PlaybackEngine(context: Context) : PlaybackEngine {
     private var builtForDecoderMode: DecoderMode? = null
     private var builtWithForceFfmpegAudio: Boolean = false
     private var nextTextRendererRef: WeakReference<NextTextRenderer>? = null
+    private var audioSinkRef: WeakReference<AudioSink>? = null
 
     private var loudnessEnhancer: LoudnessEnhancer? = null
     private var audioEqualizer: Equalizer? = null
@@ -183,6 +191,9 @@ class Media3PlaybackEngine(context: Context) : PlaybackEngine {
     private var pendingFallbackDurationMs: Long = 0L
     private var externalSubtitles = mutableListOf<ExternalSubtitleEntry>()
     private var selectNewestExternalSubtitleOnTracksChanged: Boolean = false
+    private var externalAudio: ExternalAudioTrackEntry? = null
+    private var selectExternalAudioOnTracksChanged: Boolean = false
+    private var activeMediaSourceFactory: DefaultMediaSourceFactory? = null
     private var pendingInitialAudioTrackId: Int? = null
     private var pendingInitialSubtitleTrackId: Int? = null
     private var pendingSubtitlesEnabled: Boolean = true
@@ -266,6 +277,7 @@ class Media3PlaybackEngine(context: Context) : PlaybackEngine {
     private var holdingPlayWhenReadyForSeek: Boolean = false
     private var preSeekRenderedFrameCount: Int = -1
     private var autoSwFallbackAttemptedForCurrentMedia: Boolean = false
+    private var outOfRangeRetryAttemptedForCurrentMedia: Boolean = false
     private var audioTrackDisabledByStallGuard: Boolean = false
     private var stallRecoveryStage: Int = 0
     private var videoCodecResetAttemptedForStall: Boolean = false
@@ -296,6 +308,18 @@ class Media3PlaybackEngine(context: Context) : PlaybackEngine {
     private var watchdogJob: Job? = null
     private var bufferingDiagJob: Job? = null
     private var frameRefreshSafetyJob: Job? = null
+    private var corruptionProbeJob: Job? = null
+    private var microGapPillClearJob: Job? = null
+
+    private val corruptionProber by lazy {
+        CorruptedMediaRecoveryProber(LargeFileContentDataSourceFactory(appContext))
+    }
+    private var activeRecoveryBudget: RecoveryBudget? = null
+    private var lastRecoveryLandingPosMs: Long = -1L
+    private var lastHandledBrokenPosMs: Long = -1L
+    private var lastHandledBrokenUri: Uri? = null
+    @Volatile
+    private var hasNextMediaAvailable: Boolean = false
 
     private val seekController = SeekController(
         scope = engineScope,
@@ -348,7 +372,21 @@ class Media3PlaybackEngine(context: Context) : PlaybackEngine {
             val prevStatus = _state.value.status
             val newStatus = mapPlaybackStatus(player, playbackState)
 
+            if (playbackState == Player.STATE_IDLE) {
+                isSeekInFlight = false
+                awaitingPostSeekVideoFrame = false
+                seekController.markSeekSettled()
+            }
+
             if (playbackState == Player.STATE_READY) {
+                if (externalAudio != null && selectExternalAudioOnTracksChanged) {
+                    val extTrack = _state.value.audioTracks.lastOrNull { it.isExternal }
+                    if (extTrack != null) {
+                        selectExternalAudioOnTracksChanged = false
+                        pendingInitialAudioTrackId = null
+                        selectAudioTrack(extTrack.id)
+                    }
+                }
                 if (!firstReadyLogged && openStartElapsedMs > 0L) {
                     firstReadyLogged = true
                     firstReadyElapsedMs = (SystemClock.elapsedRealtime() - openStartElapsedMs).coerceAtLeast(0L)
@@ -627,14 +665,15 @@ class Media3PlaybackEngine(context: Context) : PlaybackEngine {
 
         override fun onCues(cueGroup: CueGroup) {
             val st = _state.value
-            val lines = if (pendingSubtitlesEnabled && st.selectedSubtitleTrackId != null) {
-                cueGroup.cues.mapNotNull { cue ->
-                    cue.text?.toString()?.trim()?.takeIf { it.isNotEmpty() }
-                }
+            val activeCues = if (pendingSubtitlesEnabled && st.selectedSubtitleTrackId != null) {
+                cueGroup.cues
             } else {
                 emptyList()
             }
-            _state.update { it.copy(subtitleCues = lines) }
+            val lines = activeCues.mapNotNull { cue ->
+                cue.text?.toString()?.trim()?.takeIf { it.isNotEmpty() }
+            }
+            _state.update { it.copy(subtitleCues = lines, subtitleCueObjects = activeCues) }
         }
 
         override fun onAudioSessionIdChanged(audioSessionId: Int) {
@@ -665,6 +704,77 @@ class Media3PlaybackEngine(context: Context) : PlaybackEngine {
                 error.errorCode == PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED ||
                 error.errorCode == PlaybackException.ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES
 
+            val failedExternalAudio = externalAudio
+            if (failedExternalAudio != null && activeUri != null) {
+                externalAudio = null
+                selectExternalAudioOnTracksChanged = false
+                pendingInitialAudioTrackId = null
+                isSeekInFlight = false
+                awaitingPostSeekVideoFrame = false
+                PlaybackDiagnosticLog.record(
+                    "AUDIO",
+                    "External audio playback failed (${error.errorCodeName}); detaching uri=${failedExternalAudio.uri} and restoring embedded audio"
+                )
+                _notices.tryEmit("Unable to play external audio. Restored embedded audio.")
+                _externalAudioFailureEvents.tryEmit(failedExternalAudio.uri.toString())
+                engineScope.launch {
+                    reopenSilentlyAtPosition(
+                        activeUri = activeUri,
+                        startPosMs = preservedPos,
+                        autoPlay = userWantsPlaying,
+                        decoderModeOverride = _state.value.decoderMode,
+                        forceRebuildPlayer = false,
+                        caller = "ExternalAudioFallback"
+                    )
+                }
+                return
+            }
+
+            if (error.errorCode == PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE &&
+                !outOfRangeRetryAttemptedForCurrentMedia &&
+                activeUri != null
+            ) {
+                outOfRangeRetryAttemptedForCurrentMedia = true
+                isSeekInFlight = false
+                awaitingPostSeekVideoFrame = false
+                seekController.reset(0L)
+                lastKnownGoodPositionMs = 0L
+                lastKnownPositionMs = 0L
+                lastValidPlaybackPosMs = 0L
+                PlaybackDiagnosticLog.record("ERROR", "2008 IO_READ_POSITION_OUT_OF_RANGE -> retrying once from 0ms")
+                engineScope.launch {
+                    mediaOpMutex.withLock {
+                        val st = _state.value
+                        openInternalLocked(
+                            uri = activeUri,
+                            mimeType = currentMimeType,
+                            knownDurationMs = pendingFallbackDurationMs,
+                            directFilePath = currentDirectFilePath,
+                            startPositionMs = 0L,
+                            initialSpeed = st.speed,
+                            initialAspectRatio = st.aspectRatioMode,
+                            initialSoundSettings = st.soundSettings,
+                            subtitlesEnabled = pendingSubtitlesEnabled,
+                            initialAudioDelayMs = st.audioDelayMs,
+                            initialSubtitleDelayMs = st.subtitleDelayMs,
+                            initialSoftwareVolumePercent = st.softwareVolumePercent,
+                            initialMuted = st.isMuted,
+                            initialAudioTrackId = st.selectedAudioTrackId,
+                            initialSubtitleTrackId = st.selectedSubtitleTrackId,
+                            decoderMode = st.decoderMode,
+                            isPrivate = isCurrentMediaPrivate,
+                            mediaTitle = currentMediaTitle,
+                            mediaArtist = currentMediaArtist,
+                            autoPlay = userWantsPlaying,
+                            isNewMedia = false,
+                            forceRebuildPlayer = false,
+                            caller = "RetryOutOfRangeFromZero"
+                        )
+                    }
+                }
+                return
+            }
+
             if (isDecoderError &&
                 _state.value.decoderMode != DecoderMode.SW &&
                 !autoSwFallbackAttemptedForCurrentMedia &&
@@ -681,7 +791,20 @@ class Media3PlaybackEngine(context: Context) : PlaybackEngine {
                 return
             }
 
+            val isCorruptionCandidate = error.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED ||
+                error.errorCode == PlaybackException.ERROR_CODE_DECODING_FAILED ||
+                causeChain.contains("ParserException", ignoreCase = true) ||
+                causeChain.contains("No valid varint length mask found", ignoreCase = true) ||
+                causeChain.contains("IllegalStateException", ignoreCase = true)
+
+            if (isCorruptionCandidate && activeUri != null) {
+                if (handleCorruptedMediaError(activeUri, preservedPos, error)) {
+                    return
+                }
+            }
+
             isSeekInFlight = false
+            awaitingPostSeekVideoFrame = false
             seekController.markSeekSettled()
             userWantsPlaying = false
             val mappedError = mapMedia3Error(error)
@@ -757,6 +880,9 @@ class Media3PlaybackEngine(context: Context) : PlaybackEngine {
             initializationDurationMs: Long
         ) {
             activeAudioDecoderName = decoderName
+            _state.update {
+                it.copy(isFfmpegAudioDecoder = decoderName.contains("ffmpeg", ignoreCase = true))
+            }
             val msg = "Audio decoder initialized: $decoderName init=${initializationDurationMs}ms"
             PlaybackDiagnosticLog.record("DECODER", msg)
             Log.i(DIAG_TAG, "DECODER $msg")
@@ -767,7 +893,9 @@ class Media3PlaybackEngine(context: Context) : PlaybackEngine {
             audioTrackConfig: AudioSink.AudioTrackConfig
         ) {
             audioSinkInitialized = true
-            val msg = "AudioTrack initialized enc=${audioTrackConfig.encoding} chCfg=${audioTrackConfig.channelConfig} rate=${audioTrackConfig.sampleRate}Hz"
+            val isPassthroughOrOffload = !Util.isEncodingLinearPcm(audioTrackConfig.encoding) || audioTrackConfig.offload
+            _state.update { it.copy(isAudioPassthrough = isPassthroughOrOffload) }
+            val msg = "AudioTrack initialized enc=${audioTrackConfig.encoding} offload=${audioTrackConfig.offload} chCfg=${audioTrackConfig.channelConfig} rate=${audioTrackConfig.sampleRate}Hz"
             PlaybackDiagnosticLog.record("AUDIO", msg)
             Log.i(DIAG_TAG, "AUDIO $msg")
         }
@@ -777,6 +905,7 @@ class Media3PlaybackEngine(context: Context) : PlaybackEngine {
             audioTrackConfig: AudioSink.AudioTrackConfig
         ) {
             audioSinkInitialized = false
+            _state.update { it.copy(isAudioPassthrough = false) }
         }
 
         override fun onAudioUnderrun(
@@ -814,7 +943,11 @@ class Media3PlaybackEngine(context: Context) : PlaybackEngine {
             PlaybackDiagnosticLog.record("FORMAT", msg)
             Log.i(DIAG_TAG, "FORMAT $msg")
             _state.update {
-                it.copy(audioCodec = codecName ?: it.audioCodec)
+                it.copy(
+                    audioCodec = codecName ?: it.audioCodec,
+                    audioChannelCount = format.channelCount.coerceAtLeast(0),
+                    audioSampleRateHz = format.sampleRate.coerceAtLeast(0)
+                )
             }
         }
 
@@ -881,6 +1014,12 @@ class Media3PlaybackEngine(context: Context) : PlaybackEngine {
         initialSoftwareVolumePercent: Int,
         initialAudioTrackId: Int?,
         initialSubtitleTrackId: Int?,
+        initialExternalAudioUri: Uri?,
+        initialExternalAudioLabel: String?,
+        initialExternalAudioMimeType: String?,
+        initialExternalSubtitleUri: Uri?,
+        initialExternalSubtitleLabel: String?,
+        initialExternalSubtitleMimeType: String?,
         forceSoftwareDecoder: Boolean,
         initialDecoderMode: DecoderMode,
         isPrivate: Boolean,
@@ -907,6 +1046,12 @@ class Media3PlaybackEngine(context: Context) : PlaybackEngine {
                     initialMuted = _state.value.isMuted,
                     initialAudioTrackId = initialAudioTrackId,
                     initialSubtitleTrackId = initialSubtitleTrackId,
+                    initialExternalAudioUri = initialExternalAudioUri,
+                    initialExternalAudioLabel = initialExternalAudioLabel,
+                    initialExternalAudioMimeType = initialExternalAudioMimeType,
+                    initialExternalSubtitleUri = initialExternalSubtitleUri,
+                    initialExternalSubtitleLabel = initialExternalSubtitleLabel,
+                    initialExternalSubtitleMimeType = initialExternalSubtitleMimeType,
                     decoderMode = initialDecoderMode,
                     isPrivate = isPrivate,
                     mediaTitle = mediaTitle,
@@ -936,6 +1081,12 @@ class Media3PlaybackEngine(context: Context) : PlaybackEngine {
         initialMuted: Boolean,
         initialAudioTrackId: Int?,
         initialSubtitleTrackId: Int?,
+        initialExternalAudioUri: Uri? = null,
+        initialExternalAudioLabel: String? = null,
+        initialExternalAudioMimeType: String? = null,
+        initialExternalSubtitleUri: Uri? = null,
+        initialExternalSubtitleLabel: String? = null,
+        initialExternalSubtitleMimeType: String? = null,
         decoderMode: DecoderMode,
         isPrivate: Boolean,
         mediaTitle: String? = currentMediaTitle,
@@ -975,8 +1126,52 @@ class Media3PlaybackEngine(context: Context) : PlaybackEngine {
         }
 
         if (isNewMedia) {
+            cancelCorruptionProbe("NewMedia")
+            activeRecoveryBudget = null
+            lastRecoveryLandingPosMs = -1L
+            lastHandledBrokenPosMs = -1L
+            lastHandledBrokenUri = null
             externalSubtitles.clear()
+            if (initialExternalSubtitleUri != null) {
+                val resolvedSubLabel = initialExternalSubtitleLabel
+                    ?: ExternalSubtitleSupport.resolveDisplayName(appContext, initialExternalSubtitleUri)
+                    ?: "External Subtitle"
+                val resolvedSubMime = initialExternalSubtitleMimeType
+                    ?: ExternalSubtitleSupport.guessMimeTypeFromExtension(
+                        ExternalSubtitleSupport.extractExtension(resolvedSubLabel)
+                    )
+                    ?: MimeTypes.APPLICATION_SUBRIP
+                externalSubtitles += ExternalSubtitleEntry(
+                    uri = initialExternalSubtitleUri,
+                    mimeType = resolvedSubMime,
+                    label = resolvedSubLabel
+                )
+                selectNewestExternalSubtitleOnTracksChanged = true
+            } else {
+                selectNewestExternalSubtitleOnTracksChanged = false
+            }
+            if (initialExternalAudioUri != null) {
+                val resolvedLabel = initialExternalAudioLabel
+                    ?: ExternalAudioSupport.resolveDisplayName(appContext, initialExternalAudioUri)
+                    ?: "External Audio"
+                val resolvedMime = initialExternalAudioMimeType
+                    ?: ExternalAudioSupport.guessMimeTypeFromExtension(
+                        ExternalAudioSupport.extractExtension(resolvedLabel)
+                    )
+                val resolvedDurationMs = ExternalAudioSupport.resolveAudioDurationMs(appContext, initialExternalAudioUri)
+                externalAudio = ExternalAudioTrackEntry(
+                    uri = initialExternalAudioUri,
+                    label = resolvedLabel,
+                    mimeType = resolvedMime,
+                    durationMs = resolvedDurationMs
+                )
+                selectExternalAudioOnTracksChanged = true
+            } else {
+                externalAudio = null
+                selectExternalAudioOnTracksChanged = false
+            }
             autoSwFallbackAttemptedForCurrentMedia = false
+            outOfRangeRetryAttemptedForCurrentMedia = false
             audioTrackDisabledByStallGuard = false
             stallRecoveryStage = 0
             videoCodecResetAttemptedForStall = false
@@ -1007,10 +1202,15 @@ class Media3PlaybackEngine(context: Context) : PlaybackEngine {
             clearPrivateSnapshots("OpenPrivate:$caller")
         }
 
-        val effectiveStartMs = if (!isNewMedia && startPositionMs <= 0L && lastKnownGoodPositionMs > 0L) {
+        val rawStartMs = if (!isNewMedia && startPositionMs <= 0L && lastKnownGoodPositionMs > 0L) {
             lastKnownGoodPositionMs
         } else {
             startPositionMs.coerceAtLeast(0L)
+        }
+        val effectiveStartMs = if (knownDurationMs > 0L && rawStartMs > knownDurationMs) {
+            (knownDurationMs - 2_000L).coerceAtLeast(0L)
+        } else {
+            rawStartMs
         }
         lastKnownPositionMs = effectiveStartMs
         lastValidPlaybackPosMs = effectiveStartMs
@@ -1033,7 +1233,9 @@ class Media3PlaybackEngine(context: Context) : PlaybackEngine {
 
         userWantsPlaying = autoPlay
         channelModeProcessor.channelMode = initialSoundSettings.channelMode
-        audioDelayProcessor.setDelayMs(initialAudioDelayMs.coerceIn(-10_000L, 10_000L))
+        audioDelayProcessor.setDelayMs(
+            initialAudioDelayMs.coerceIn(AudioDelayAudioProcessor.MIN_DELAY_MS, AudioDelayAudioProcessor.MAX_DELAY_MS)
+        )
         nextTextRendererRef?.get()?.syncOffsetMilliseconds = initialSubtitleDelayMs.coerceIn(-10_000L, 10_000L)
 
         _state.update {
@@ -1043,17 +1245,27 @@ class Media3PlaybackEngine(context: Context) : PlaybackEngine {
                 durationMs = 0L,
                 bufferingPercent = 0f,
                 isSeekable = false,
-                speed = initialSpeed.coerceIn(0.25f, 3.0f),
+                speed = initialSpeed.coerceIn(0.25f, 4.0f),
                 softwareVolumePercent = initialSoftwareVolumePercent.coerceIn(0, 200),
                 isMuted = initialMuted,
                 aspectRatioMode = initialAspectRatio,
                 soundSettings = initialSoundSettings,
                 audioTracks = emptyList(),
                 selectedAudioTrackId = null,
+                externalAudioUri = externalAudio?.uri?.toString(),
+                externalAudioLabel = externalAudio?.label,
+                externalAudioDurationMs = externalAudio?.durationMs ?: 0L,
                 subtitleTracks = emptyList(),
                 selectedSubtitleTrackId = null,
+                externalSubtitleUri = externalSubtitles.lastOrNull()?.uri?.toString(),
+                externalSubtitleLabel = externalSubtitles.lastOrNull()?.label,
                 subtitleCues = emptyList(),
-                audioDelayMs = initialAudioDelayMs.coerceIn(-10_000L, 10_000L),
+                subtitleCueObjects = emptyList(),
+                audioDelayMs = initialAudioDelayMs.coerceIn(
+                    AudioDelayAudioProcessor.MIN_DELAY_MS,
+                    AudioDelayAudioProcessor.MAX_DELAY_MS
+                ),
+                isAudioPassthrough = false,
                 subtitleDelayMs = initialSubtitleDelayMs.coerceIn(-10_000L, 10_000L),
                 hasVideoOut = false,
                 isAudioOnlyMode = initAudioOnly,
@@ -1065,6 +1277,9 @@ class Media3PlaybackEngine(context: Context) : PlaybackEngine {
                 videoProfile = if (isNewMedia) null else it.videoProfile,
                 videoBitDepth = if (isNewMedia) null else it.videoBitDepth,
                 audioCodec = if (isNewMedia) null else it.audioCodec,
+                audioChannelCount = if (isNewMedia) 0 else it.audioChannelCount,
+                audioSampleRateHz = if (isNewMedia) 0 else it.audioSampleRateHz,
+                isFfmpegAudioDecoder = if (isNewMedia) false else it.isFfmpegAudioDecoder,
                 frameRateFps = if (isNewMedia) null else it.frameRateFps,
                 streamBitrateBps = if (isNewMedia) null else it.streamBitrateBps,
                 decoderMode = resolvedMode,
@@ -1104,11 +1319,12 @@ class Media3PlaybackEngine(context: Context) : PlaybackEngine {
             resumeFrameWatchdogJob?.cancel()
             resumeFrameWatchdogJob = null
 
-            val targetSpeed = initialSpeed.coerceIn(0.25f, 3.0f)
+            val targetSpeed = initialSpeed.coerceIn(0.25f, 4.0f)
             applyVolumeAndBoost(player, initialSoftwareVolumePercent, initialMuted)
             if (initAudioOnly) {
                 pendingInitialSpeed = null
-                player.playbackParameters = PlaybackParameters(targetSpeed)
+                val pitch = if (_state.value.pitchCorrectionEnabled) 1.0f else targetSpeed
+                player.playbackParameters = PlaybackParameters(targetSpeed, pitch)
             } else {
                 // Keep 1.0x until first video frame renders so cold mid-stream opens don't desync MediaCodec.
                 pendingInitialSpeed = if (abs(targetSpeed - 1.0f) > 0.01f) targetSpeed else null
@@ -1118,10 +1334,23 @@ class Media3PlaybackEngine(context: Context) : PlaybackEngine {
             attachSurfaceIfAllowed(player, forceReattach = true)
 
             val mediaItem = buildMediaItem(uri, mimeType)
-            if (effectiveStartMs > 0L) {
-                player.setMediaItem(mediaItem, effectiveStartMs)
+            if (!isNewMedia && effectiveStartMs > 0L) {
+                player.setSeekParameters(SeekParameters.PREVIOUS_SYNC)
+            }
+            val extAudio = externalAudio
+            if (extAudio != null) {
+                val mediaSource = buildMergedMediaSource(mediaItem, extAudio)
+                if (effectiveStartMs > 0L) {
+                    player.setMediaSource(mediaSource, effectiveStartMs)
+                } else {
+                    player.setMediaSource(mediaSource)
+                }
             } else {
-                player.setMediaItem(mediaItem)
+                if (effectiveStartMs > 0L) {
+                    player.setMediaItem(mediaItem, effectiveStartMs)
+                } else {
+                    player.setMediaItem(mediaItem)
+                }
             }
             player.playWhenReady = autoPlay && isForegroundActive && !isKeyguardBlocked
             player.prepare()
@@ -1167,6 +1396,9 @@ class Media3PlaybackEngine(context: Context) : PlaybackEngine {
             )
             releaseAudioEffects()
             runCatching {
+                existing.playWhenReady = false
+                existing.pause()
+                existing.stop()
                 existing.removeListener(playerListener)
                 existing.removeAnalyticsListener(analyticsListener)
                 (attachedTextureViewRef?.get() ?: textureViewRef?.get())?.let {
@@ -1201,6 +1433,9 @@ class Media3PlaybackEngine(context: Context) : PlaybackEngine {
                 onTextRendererCreated = { renderer ->
                     renderer.syncOffsetMilliseconds = _state.value.subtitleDelayMs
                     nextTextRendererRef = WeakReference(renderer)
+                },
+                onAudioSinkCreated = { sink ->
+                    audioSinkRef = WeakReference(sink)
                 }
             )
         }.getOrElse { err ->
@@ -1263,9 +1498,12 @@ class Media3PlaybackEngine(context: Context) : PlaybackEngine {
             .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
             .build()
 
+        val mediaSourceFactory = DefaultMediaSourceFactory(dataSourceFactory, extractorsFactory)
+        activeMediaSourceFactory = mediaSourceFactory
+
         val player = try {
             ExoPlayer.Builder(appContext, renderersFactory)
-                .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory, extractorsFactory))
+                .setMediaSourceFactory(mediaSourceFactory)
                 .setTrackSelector(selector)
                 .setLoadControl(loadControl)
                 .setAudioAttributes(audioAttrs, true)
@@ -1298,6 +1536,7 @@ class Media3PlaybackEngine(context: Context) : PlaybackEngine {
             }
         }
 
+        player.pauseAtEndOfMediaItems = false
         player.addListener(playerListener)
         player.addAnalyticsListener(analyticsListener)
         builtForDecoderMode = mode
@@ -1343,6 +1582,30 @@ class Media3PlaybackEngine(context: Context) : PlaybackEngine {
         return builder.build()
     }
 
+    private fun buildMergedMediaSource(
+        primaryItem: MediaItem,
+        extAudio: ExternalAudioTrackEntry
+    ): MediaSource {
+        val factory = activeMediaSourceFactory
+            ?: DefaultMediaSourceFactory(LargeFileContentDataSourceFactory(appContext)).also {
+                activeMediaSourceFactory = it
+            }
+        val primarySource = factory.createMediaSource(primaryItem)
+        val audioItem = MediaItem.Builder()
+            .setUri(extAudio.uri)
+            .setMediaId(ExternalAudioSupport.EXTERNAL_AUDIO_MEDIA_ID)
+            .apply {
+                if (!extAudio.mimeType.isNullOrBlank()) {
+                    setMimeType(extAudio.mimeType)
+                }
+            }
+            .build()
+        val extAudioSource = factory.createMediaSource(audioItem)
+        // adjustPeriodTimeOffsets = false, clipDurations = false so video duration is never altered
+        // or terminated early if the external audio is shorter than the video.
+        return MergingMediaSource(false, false, primarySource, extAudioSource)
+    }
+
     private fun attachSurfaceIfAllowed(player: ExoPlayer?, forceReattach: Boolean = false) {
         val p = player ?: exoPlayer ?: return
         val sv = textureViewRef?.get()
@@ -1369,7 +1632,7 @@ class Media3PlaybackEngine(context: Context) : PlaybackEngine {
             val isSameBinding = attachedPlayerRef?.get() === p &&
                 attachedTextureViewRef?.get() === sv &&
                 attachedSurfaceObj === surface
-            if (isSameBinding && !forceReattach) {
+            if (isSameBinding) {
                 return
             }
             if (attachedSurfaceObj !== surface || forceReattach) {
@@ -1578,18 +1841,282 @@ class Media3PlaybackEngine(context: Context) : PlaybackEngine {
     }
 
     override fun seekTo(positionMs: Long, exact: Boolean) {
+        cancelCorruptionProbe("UserSeek")
+        isSeekInFlight = false
+        awaitingPostSeekVideoFrame = false
         cancelPendingSeekAndWatchdogTimers()
         seekController.submitSeek(positionMs, exact = exact)
     }
 
+    override fun seekRecovery(positionMs: Long) {
+        cancelCorruptionProbe("SeekRecovery")
+        isSeekInFlight = false
+        awaitingPostSeekVideoFrame = false
+        cancelPendingSeekAndWatchdogTimers()
+        executeRecoverySkip(positionMs, autoPlay = true)
+    }
+
+    override fun dismissCorruptionRecoveryDialog() {
+        cancelCorruptionProbe("DialogDismiss")
+        isSeekInFlight = false
+        awaitingPostSeekVideoFrame = false
+        userWantsPlaying = false
+        exoPlayer?.playWhenReady = false
+        _state.update {
+            it.copy(
+                status = if (it.status == PlaybackStatus.ERROR) PlaybackStatus.PAUSED else it.status,
+                userWantsPlaying = false,
+                isSeeking = false,
+                corruptionRecovery = CorruptionRecoveryState.Idle
+            )
+        }
+    }
+
+    override fun clearMicroGapHudPill() {
+        microGapPillClearJob?.cancel()
+        microGapPillClearJob = null
+        if (_state.value.corruptionRecovery is CorruptionRecoveryState.MicroGapSkipped) {
+            _state.update { it.copy(corruptionRecovery = CorruptionRecoveryState.Idle) }
+        }
+    }
+
+    override fun setHasNextMedia(hasNext: Boolean) {
+        hasNextMediaAvailable = hasNext
+    }
+
     override fun scrubTo(positionMs: Long) {
+        cancelCorruptionProbe("UserScrub")
+        isSeekInFlight = false
+        awaitingPostSeekVideoFrame = false
         cancelPendingSeekAndWatchdogTimers()
         seekController.submitLiveScrub(positionMs)
     }
 
     override fun accumulateDoubleTapSeek(stepDeltaMs: Long): Pair<Long, Long> {
+        cancelCorruptionProbe("UserDoubleTap")
+        isSeekInFlight = false
+        awaitingPostSeekVideoFrame = false
         cancelPendingSeekAndWatchdogTimers()
         return seekController.submitAccumulatedDoubleTap(stepDeltaMs)
+    }
+
+    private fun cancelCorruptionProbe(reason: String) {
+        if (corruptionProbeJob?.isActive == true) {
+            PlaybackDiagnosticLog.record("RECOVERY", "Cancelled corruption probe ($reason)")
+        }
+        corruptionProbeJob?.cancel()
+        corruptionProbeJob = null
+        microGapPillClearJob?.cancel()
+        microGapPillClearJob = null
+        if (_state.value.corruptionRecovery !is CorruptionRecoveryState.Idle) {
+            _state.update { it.copy(corruptionRecovery = CorruptionRecoveryState.Idle) }
+        }
+    }
+
+    private fun handleCorruptedMediaError(
+        activeUri: Uri,
+        brokenPosMs: Long,
+        error: PlaybackException
+    ): Boolean {
+        val currentRecovery = _state.value.corruptionRecovery
+        val sameWindow = lastHandledBrokenUri == activeUri &&
+            lastHandledBrokenPosMs >= 0L &&
+            abs(brokenPosMs - lastHandledBrokenPosMs) <= 2_000L
+        if (sameWindow && (
+                corruptionProbeJob?.isActive == true ||
+                    currentRecovery is CorruptionRecoveryState.PromptSkip ||
+                    currentRecovery is CorruptionRecoveryState.CorruptedToEof
+                )
+        ) {
+            PlaybackDiagnosticLog.record("RECOVERY", "Deduplicated corruption event at ${brokenPosMs}ms")
+            return true
+        }
+
+        lastHandledBrokenUri = activeUri
+        lastHandledBrokenPosMs = brokenPosMs
+
+        val isMultiHop = lastRecoveryLandingPosMs >= 0L &&
+            abs(brokenPosMs - lastRecoveryLandingPosMs) <= 2_000L &&
+            activeRecoveryBudget != null
+        val budget = if (isMultiHop) activeRecoveryBudget!! else RecoveryBudget().also {
+            activeRecoveryBudget = it
+        }
+
+        isSeekInFlight = false
+        awaitingPostSeekVideoFrame = false
+        seekController.markSeekSettled()
+        userWantsPlaying = false
+        exoPlayer?.playWhenReady = false
+
+        if (!budget.consumeHop()) {
+            PlaybackDiagnosticLog.record(
+                "RECOVERY",
+                "Shared recovery budget exhausted (hops=${budget.totalHopsUsed()}, elapsed=${budget.elapsedMs()}ms, bytes=${budget.totalBytesScanned()}) at ${brokenPosMs}ms"
+            )
+            activeRecoveryBudget = null
+            lastRecoveryLandingPosMs = -1L
+            val isPipOrBg = isInPipTransition || !isForegroundActive
+            _state.update {
+                it.copy(
+                    status = PlaybackStatus.PAUSED,
+                    positionMs = brokenPosMs,
+                    userWantsPlaying = false,
+                    isSeeking = false,
+                    error = null,
+                    corruptionRecovery = if (isPipOrBg) {
+                        CorruptionRecoveryState.Idle
+                    } else {
+                        CorruptionRecoveryState.CorruptedToEof(
+                            brokenPosMs = brokenPosMs,
+                            hasNextVideo = hasNextMediaAvailable
+                        )
+                    }
+                )
+            }
+            syncLoopsForState(PlaybackStatus.PAUSED)
+            return true
+        }
+
+        _state.update {
+            it.copy(
+                status = PlaybackStatus.PAUSED,
+                positionMs = brokenPosMs,
+                userWantsPlaying = false,
+                isSeeking = false,
+                error = null,
+                corruptionRecovery = CorruptionRecoveryState.Probing(brokenPosMs)
+            )
+        }
+        syncLoopsForState(PlaybackStatus.PAUSED)
+
+        val durMs = _state.value.durationMs.takeIf { it > 0L } ?: pendingFallbackDurationMs
+        val mime = currentMimeType
+        PlaybackDiagnosticLog.record(
+            "RECOVERY",
+            "Starting isolated probe hop=${budget.totalHopsUsed()}/${budget.maxHops} brokenPos=${brokenPosMs}ms dur=${durMs}ms err=${error.errorCodeName}"
+        )
+
+        corruptionProbeJob?.cancel()
+        corruptionProbeJob = engineScope.launch {
+            val nextValidPosMs = corruptionProber.probeNextValidPosition(
+                uri = activeUri,
+                mimeType = mime,
+                brokenPosMs = brokenPosMs,
+                durationMs = durMs,
+                budget = budget
+            )
+            if (isReleased.get() || currentUri != activeUri) return@launch
+
+            val isPipOrBg = isInPipTransition || !isForegroundActive
+            if (nextValidPosMs == null) {
+                activeRecoveryBudget = null
+                lastRecoveryLandingPosMs = -1L
+                _state.update {
+                    it.copy(
+                        status = PlaybackStatus.PAUSED,
+                        positionMs = brokenPosMs,
+                        userWantsPlaying = false,
+                        isSeeking = false,
+                        corruptionRecovery = if (isPipOrBg) {
+                            CorruptionRecoveryState.Idle
+                        } else {
+                            CorruptionRecoveryState.CorruptedToEof(
+                                brokenPosMs = brokenPosMs,
+                                hasNextVideo = hasNextMediaAvailable
+                            )
+                        }
+                    )
+                }
+                return@launch
+            }
+
+            val gapMs = (nextValidPosMs - brokenPosMs).coerceAtLeast(0L)
+            lastRecoveryLandingPosMs = nextValidPosMs
+            if (isPipOrBg || gapMs < 3_000L) {
+                if (!isPipOrBg && gapMs < 3_000L) {
+                    val approxSec = String.format(Locale.US, "%.1fs", (gapMs / 1000.0).coerceAtLeast(0.1))
+                    _state.update {
+                        it.copy(
+                            corruptionRecovery = CorruptionRecoveryState.MicroGapSkipped(
+                                brokenPosMs = brokenPosMs,
+                                nextValidPosMs = nextValidPosMs,
+                                gapMs = gapMs,
+                                message = "Skipped ~$approxSec damaged section"
+                            )
+                        )
+                    }
+                    microGapPillClearJob?.cancel()
+                    microGapPillClearJob = engineScope.launch {
+                        delay(3_000L)
+                        clearMicroGapHudPill()
+                    }
+                } else {
+                    _state.update { it.copy(corruptionRecovery = CorruptionRecoveryState.Idle) }
+                }
+                executeRecoverySkip(nextValidPosMs, autoPlay = true)
+            } else {
+                _state.update {
+                    it.copy(
+                        status = PlaybackStatus.PAUSED,
+                        positionMs = brokenPosMs,
+                        userWantsPlaying = false,
+                        isSeeking = false,
+                        corruptionRecovery = CorruptionRecoveryState.PromptSkip(
+                            brokenPosMs = brokenPosMs,
+                            nextValidPosMs = nextValidPosMs,
+                            gapMs = gapMs,
+                            hasNextVideo = hasNextMediaAvailable
+                        )
+                    )
+                }
+            }
+        }
+        return true
+    }
+
+    private fun executeRecoverySkip(targetMs: Long, autoPlay: Boolean) {
+        val player = exoPlayer ?: return
+        lastRecoveryLandingPosMs = targetMs
+        lastKnownGoodPositionMs = targetMs.coerceAtLeast(0L)
+        lastKnownPositionMs = targetMs.coerceAtLeast(0L)
+        lastValidPlaybackPosMs = targetMs.coerceAtLeast(0L)
+        userWantsPlaying = autoPlay
+        if (_state.value.corruptionRecovery is CorruptionRecoveryState.PromptSkip ||
+            _state.value.corruptionRecovery is CorruptionRecoveryState.CorruptedToEof ||
+            _state.value.corruptionRecovery is CorruptionRecoveryState.Probing
+        ) {
+            _state.update { it.copy(corruptionRecovery = CorruptionRecoveryState.Idle) }
+        }
+        if (player.playerError == null &&
+            player.playbackState != Player.STATE_IDLE &&
+            player.playbackState != Player.STATE_ENDED
+        ) {
+            seekController.submitRecoverySeek(targetMs)
+            if (autoPlay) {
+                player.playWhenReady = true
+            }
+        } else {
+            val applyRecovery = {
+                if (!isReleased.get() && exoPlayer === player && currentUri != null) {
+                    isSeekInFlight = true
+                    lastSeekStartElapsedMs = SystemClock.elapsedRealtime()
+                    lastSeekTargetMs = targetMs
+                    player.setSeekParameters(SeekParameters.CLOSEST_SYNC)
+                    player.seekTo(targetMs)
+                    player.prepare()
+                    player.playWhenReady = autoPlay
+                    PlaybackDiagnosticLog.record(
+                        "SEEK",
+                        "Exec [SEEK_RECOVERY] target=${targetMs}ms (re-prepared after error)"
+                    )
+                }
+            }
+            if (Looper.myLooper() == Looper.getMainLooper()) {
+                applyRecovery()
+            } else {
+                mainHandler.post(applyRecovery)
+            }
+        }
     }
 
     private fun executeSeekOnPlayer(
@@ -1658,17 +2185,33 @@ class Media3PlaybackEngine(context: Context) : PlaybackEngine {
 
     override suspend fun switchDecoderModeAndReopen(mode: DecoderMode, caller: String) {
         val activeUri = currentUri ?: return
-        val pos = lastKnownGoodPositionMs
-            .coerceAtLeast(lastKnownPositionMs)
-            .coerceAtLeast(_state.value.positionMs)
-        PlaybackDiagnosticLog.record("DECODER", "Switching mode -> ${mode.label} caller=$caller at ${pos}ms")
         mediaOpMutex.withLock {
             withContext(Dispatchers.Main.immediate) {
+                val livePos = exoPlayer?.currentPosition?.takeIf { it != C.TIME_UNSET && it >= 0L }
+                val pos = (livePos ?: lastKnownGoodPositionMs)
+                    .coerceAtLeast(lastKnownPositionMs)
+                    .coerceAtLeast(_state.value.positionMs)
+                val wasPlaying = userWantsPlaying || (exoPlayer?.isPlaying == true)
+                cancelCorruptionProbe("DecoderModeSwitch:$caller")
+                isSeekInFlight = false
+                awaitingPostSeekVideoFrame = false
+                seekController.reset(pos)
+                exoPlayer?.let { p ->
+                    runCatching {
+                        p.playWhenReady = false
+                        p.pause()
+                    }
+                }
+                PlaybackDiagnosticLog.record(
+                    "DECODER",
+                    "Switching mode -> ${mode.label} caller=$caller at ${pos}ms wasPlaying=$wasPlaying"
+                )
                 reopenLocked(
                     activeUri = activeUri,
                     startPosMs = pos,
-                    autoPlay = userWantsPlaying,
+                    autoPlay = wasPlaying,
                     decoderModeOverride = mode,
+                    forceRebuildPlayer = true,
                     caller = caller
                 )
             }
@@ -2075,10 +2618,20 @@ class Media3PlaybackEngine(context: Context) : PlaybackEngine {
     }
 
     override fun setSpeed(speed: Float) {
-        val clamped = speed.coerceIn(0.25f, 3.0f)
+        val clamped = LrcLyricsSupport.clampSpeed(speed)
         _state.update { it.copy(speed = clamped) }
         mainHandler.post {
-            exoPlayer?.playbackParameters = PlaybackParameters(clamped)
+            val pitch = if (_state.value.pitchCorrectionEnabled) 1.0f else clamped
+            exoPlayer?.playbackParameters = PlaybackParameters(clamped, pitch)
+        }
+    }
+
+    override fun setPitchCorrectionEnabled(enabled: Boolean) {
+        _state.update { it.copy(pitchCorrectionEnabled = enabled) }
+        mainHandler.post {
+            val speed = _state.value.speed
+            val pitch = if (enabled) 1.0f else speed
+            exoPlayer?.playbackParameters = PlaybackParameters(speed, pitch)
         }
     }
 
@@ -2215,9 +2768,9 @@ class Media3PlaybackEngine(context: Context) : PlaybackEngine {
     }
 
     override fun selectAudioTrack(trackId: Int) {
-        mainHandler.post {
-            val ref = audioTrackRefs[trackId] ?: return@post
-            val selector = trackSelector ?: return@post
+        val apply = Runnable {
+            val ref = audioTrackRefs[trackId] ?: return@Runnable
+            val selector = trackSelector ?: return@Runnable
             selector.setParameters(
                 selector.buildUponParameters()
                     .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, false)
@@ -2225,6 +2778,11 @@ class Media3PlaybackEngine(context: Context) : PlaybackEngine {
                     .build()
             )
             PlaybackDiagnosticLog.record("TRACK", "Selected audio track id=$trackId (${ref.trackGroup.getFormat(ref.trackIndex).language})")
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            apply.run()
+        } else {
+            mainHandler.post(apply)
         }
     }
 
@@ -2253,18 +2811,25 @@ class Media3PlaybackEngine(context: Context) : PlaybackEngine {
                     .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
                     .build()
             )
-            _state.update { it.copy(selectedSubtitleTrackId = null, subtitleCues = emptyList()) }
+            _state.update {
+                it.copy(
+                    selectedSubtitleTrackId = null,
+                    subtitleCues = emptyList(),
+                    subtitleCueObjects = emptyList()
+                )
+            }
         }
     }
 
-    override suspend fun addExternalSubtitle(uri: Uri): Boolean {
+    override suspend fun addExternalSubtitle(uri: Uri, label: String?, mimeType: String?): Boolean {
         val activeUri = currentUri ?: return false
-        val mime = guessSubtitleMimeType(uri)
-        val label = uri.lastPathSegment?.substringAfterLast('/') ?: "External subtitle"
+        val resolvedMime = mimeType ?: guessSubtitleMimeType(uri)
+        val resolvedLabel = label?.takeIf { it.isNotBlank() }
+            ?: ExternalSubtitleSupport.resolveDisplayName(appContext, uri)
+            ?: "External subtitle"
         return withContext(Dispatchers.Main.immediate) {
-            if (externalSubtitles.none { it.uri == uri }) {
-                externalSubtitles += ExternalSubtitleEntry(uri = uri, mimeType = mime, label = label)
-            }
+            externalSubtitles.clear()
+            externalSubtitles += ExternalSubtitleEntry(uri = uri, mimeType = resolvedMime, label = resolvedLabel)
             pendingSubtitlesEnabled = true
             selectNewestExternalSubtitleOnTracksChanged = true
             val snap = _state.value
@@ -2279,16 +2844,135 @@ class Media3PlaybackEngine(context: Context) : PlaybackEngine {
         }
     }
 
+    override suspend fun removeExternalSubtitle(): Boolean {
+        val activeUri = currentUri ?: return false
+        return withContext(Dispatchers.Main.immediate) {
+            if (externalSubtitles.isEmpty()) return@withContext false
+            externalSubtitles.clear()
+            selectNewestExternalSubtitleOnTracksChanged = false
+            pendingInitialSubtitleTrackId = null
+            val snap = _state.value
+            reopenSilentlyAtPosition(
+                activeUri = activeUri,
+                startPosMs = lastKnownPositionMs.coerceAtLeast(snap.positionMs),
+                autoPlay = userWantsPlaying,
+                decoderModeOverride = snap.decoderMode,
+                caller = "RemoveExternalSubtitle"
+            )
+            true
+        }
+    }
+
+    override suspend fun setExternalAudio(uri: Uri, label: String?, mimeType: String?): Boolean {
+        val activeUri = currentUri ?: return false
+        val resolvedLabel = label?.takeIf { it.isNotBlank() }
+            ?: ExternalAudioSupport.resolveDisplayName(appContext, uri)
+            ?: "External Audio"
+        val resolvedMime = mimeType
+            ?: ExternalAudioSupport.guessMimeTypeFromExtension(
+                ExternalAudioSupport.extractExtension(resolvedLabel)
+            )
+        val resolvedDurationMs = withContext(Dispatchers.IO) {
+            ExternalAudioSupport.resolveAudioDurationMs(appContext, uri)
+        }
+        return withContext(Dispatchers.Main.immediate) {
+            // Single-slot replacement so duplicate external audio tracks never accumulate.
+            externalAudio = ExternalAudioTrackEntry(
+                uri = uri,
+                label = resolvedLabel,
+                mimeType = resolvedMime,
+                durationMs = resolvedDurationMs
+            )
+            selectExternalAudioOnTracksChanged = true
+            pendingInitialAudioTrackId = null
+            val snap = _state.value
+            reopenSilentlyAtPosition(
+                activeUri = activeUri,
+                startPosMs = lastKnownPositionMs.coerceAtLeast(snap.positionMs),
+                autoPlay = userWantsPlaying,
+                decoderModeOverride = snap.decoderMode,
+                caller = "ExternalAudio"
+            )
+            true
+        }
+    }
+
+    override suspend fun removeExternalAudio(): Boolean {
+        val activeUri = currentUri ?: return false
+        return withContext(Dispatchers.Main.immediate) {
+            if (externalAudio == null) return@withContext false
+            externalAudio = null
+            selectExternalAudioOnTracksChanged = false
+            pendingInitialAudioTrackId = null
+            val snap = _state.value
+            reopenSilentlyAtPosition(
+                activeUri = activeUri,
+                startPosMs = lastKnownPositionMs.coerceAtLeast(snap.positionMs),
+                autoPlay = userWantsPlaying,
+                decoderModeOverride = snap.decoderMode,
+                caller = "RemoveExternalAudio"
+            )
+            true
+        }
+    }
+
     override fun setAudioDelayMs(delayMs: Long) {
-        val clamped = delayMs.coerceIn(-10_000L, 10_000L)
+        val clamped = delayMs.coerceIn(
+            AudioDelayAudioProcessor.MIN_DELAY_MS,
+            AudioDelayAudioProcessor.MAX_DELAY_MS
+        )
+        val previousDelayMs = audioDelayProcessor.getDelayMs()
+        val changed = previousDelayMs != clamped
         audioDelayProcessor.setDelayMs(clamped)
         _state.update { it.copy(audioDelayMs = clamped) }
+        if (changed) {
+            mainHandler.post {
+                val player = exoPlayer ?: return@post
+                val playbackState = player.playbackState
+                if (playbackState == Player.STATE_READY || playbackState == Player.STATE_BUFFERING) {
+                    audioSinkRef?.get()?.let { sink ->
+                        runCatching {
+                            player.createMessage { _, _ ->
+                                runCatching { sink.flush() }
+                            }.send()
+                        }
+                    }
+                    if (abs(clamped - previousDelayMs) >= 250L) {
+                        player.seekTo(player.currentPosition)
+                    }
+                }
+            }
+        }
     }
 
     override fun setSubtitleDelayMs(delayMs: Long) {
-        val clamped = delayMs.coerceIn(-10_000L, 10_000L)
+        val clamped = SubtitleCueSyncEngine.clampDelayMs(delayMs)
+        val prev = _state.value.subtitleDelayMs
         nextTextRendererRef?.get()?.syncOffsetMilliseconds = clamped
         _state.update { it.copy(subtitleDelayMs = clamped) }
+        if (clamped != prev) {
+            mainHandler.post {
+                val selector = trackSelector ?: return@post
+                val selectedSubId = _state.value.selectedSubtitleTrackId
+                if (!pendingSubtitlesEnabled || selectedSubId == null) return@post
+                val ref = subtitleTrackRefs[selectedSubId] ?: return@post
+                selector.setParameters(
+                    selector.buildUponParameters()
+                        .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                        .build()
+                )
+                mainHandler.post {
+                    if (pendingSubtitlesEnabled && _state.value.selectedSubtitleTrackId == selectedSubId) {
+                        selector.setParameters(
+                            selector.buildUponParameters()
+                                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                                .setOverrideForType(TrackSelectionOverride(ref.trackGroup, ref.trackIndex))
+                                .build()
+                        )
+                    }
+                }
+            }
+        }
     }
 
     override fun setAudioOnlyMode(enabled: Boolean) {
@@ -2396,6 +3080,11 @@ class Media3PlaybackEngine(context: Context) : PlaybackEngine {
         withContext(Dispatchers.Main.immediate) {
             PlaybackDiagnosticLog.record("CMD", "stop caller=$caller")
             stopLoops()
+            cancelCorruptionProbe("Stop:$caller")
+            activeRecoveryBudget = null
+            lastRecoveryLandingPosMs = -1L
+            lastHandledBrokenPosMs = -1L
+            lastHandledBrokenUri = null
             frameRefreshSafetyJob?.cancel()
             frameRefreshSafetyJob = null
             seekController.reset(0L)
@@ -2408,6 +3097,8 @@ class Media3PlaybackEngine(context: Context) : PlaybackEngine {
             currentMimeType = null
             currentDirectFilePath = null
             externalSubtitles.clear()
+            externalAudio = null
+            selectExternalAudioOnTracksChanged = false
             isCurrentMediaPrivate = false
             forceFfmpegAudioForUri = null
             audioTrackDisabledByStallGuard = false
@@ -2443,6 +3134,11 @@ class Media3PlaybackEngine(context: Context) : PlaybackEngine {
         if (!isReleased.compareAndSet(false, true)) return
         withContext(Dispatchers.Main.immediate) {
             stopLoops()
+            cancelCorruptionProbe("Release")
+            activeRecoveryBudget = null
+            lastRecoveryLandingPosMs = -1L
+            lastHandledBrokenPosMs = -1L
+            lastHandledBrokenUri = null
             frameRefreshSafetyJob?.cancel()
             releaseAudioEffects()
             exoPlayer?.apply {
@@ -2455,6 +3151,7 @@ class Media3PlaybackEngine(context: Context) : PlaybackEngine {
             }
             exoPlayer = null
             _activePlayer.value = null
+            activeMediaSourceFactory = null
             trackSelector = null
             attachedPlayerRef = null
             attachedTextureViewRef = null
@@ -2474,20 +3171,34 @@ class Media3PlaybackEngine(context: Context) : PlaybackEngine {
         var selectedSubId: Int? = null
         var subIdCounter = 0
 
-        for (group in tracks.groups) {
+        val activeExtAudio = externalAudio
+        val lastAudioGroupIndex = if (activeExtAudio != null) {
+            tracks.groups.indexOfLast { it.type == C.TRACK_TYPE_AUDIO }
+        } else {
+            -1
+        }
+
+        for ((groupIndex, group) in tracks.groups.withIndex()) {
             when (group.type) {
                 C.TRACK_TYPE_AUDIO -> {
+                    val isExtAudioGroup = activeExtAudio != null && groupIndex == lastAudioGroupIndex
                     for (i in 0 until group.length) {
                         val fmt = group.getTrackFormat(i)
                         val id = audioIdCounter++
                         val selected = group.isTrackSelected(i)
                         if (selected) selectedAudioId = id
                         newAudioMap[id] = TrackRef(group.mediaTrackGroup, i, C.TRACK_TYPE_AUDIO)
+                        val label = if (isExtAudioGroup) {
+                            "External • ${activeExtAudio!!.label}"
+                        } else {
+                            buildTrackLabel(fmt, "Audio #${id + 1}")
+                        }
                         newAudioList += AudioTrackInfo(
                             id = id,
-                            displayLabel = buildTrackLabel(fmt, "Audio #${id + 1}"),
+                            displayLabel = label,
                             language = fmt.language,
-                            isSelected = selected
+                            isSelected = selected,
+                            isExternal = isExtAudioGroup
                         )
                     }
                 }
@@ -2516,10 +3227,21 @@ class Media3PlaybackEngine(context: Context) : PlaybackEngine {
         audioTrackRefs = newAudioMap
         subtitleTrackRefs = newSubMap
 
-        pendingInitialAudioTrackId?.let { targetId ->
-            pendingInitialAudioTrackId = null
-            if (targetId != selectedAudioId && newAudioMap.containsKey(targetId)) {
-                selectAudioTrack(targetId)
+        if (selectExternalAudioOnTracksChanged && newAudioList.isNotEmpty()) {
+            val targetExt = newAudioList.lastOrNull { it.isExternal }
+            if (targetExt != null) {
+                selectExternalAudioOnTracksChanged = false
+                pendingInitialAudioTrackId = null
+                if (targetExt.id != selectedAudioId) {
+                    selectAudioTrack(targetExt.id)
+                }
+            }
+        } else {
+            pendingInitialAudioTrackId?.let { targetId ->
+                pendingInitialAudioTrackId = null
+                if (targetId != selectedAudioId && newAudioMap.containsKey(targetId)) {
+                    selectAudioTrack(targetId)
+                }
             }
         }
 
@@ -2540,9 +3262,15 @@ class Media3PlaybackEngine(context: Context) : PlaybackEngine {
             it.copy(
                 audioTracks = newAudioList,
                 selectedAudioTrackId = selectedAudioId,
+                externalAudioUri = activeExtAudio?.uri?.toString(),
+                externalAudioLabel = activeExtAudio?.label,
+                externalAudioDurationMs = activeExtAudio?.durationMs ?: 0L,
                 subtitleTracks = newSubList,
                 selectedSubtitleTrackId = if (pendingSubtitlesEnabled) selectedSubId else null,
-                subtitleCues = if (!pendingSubtitlesEnabled || selectedSubId == null) emptyList() else it.subtitleCues
+                externalSubtitleUri = externalSubtitles.lastOrNull()?.uri?.toString(),
+                externalSubtitleLabel = externalSubtitles.lastOrNull()?.label,
+                subtitleCues = if (!pendingSubtitlesEnabled || selectedSubId == null) emptyList() else it.subtitleCues,
+                subtitleCueObjects = if (!pendingSubtitlesEnabled || selectedSubId == null) emptyList() else it.subtitleCueObjects
             )
         }
     }
@@ -2601,6 +3329,7 @@ class Media3PlaybackEngine(context: Context) : PlaybackEngine {
                     "SEEK",
                     "Deferred initial seek target=${targetMs}ms cur=${curPos}ms"
                 )
+                player.setSeekParameters(SeekParameters.PREVIOUS_SYNC)
                 player.seekTo(targetMs)
             }
         }
@@ -3163,9 +3892,10 @@ class Media3PlaybackEngine(context: Context) : PlaybackEngine {
         return when (error.errorCode) {
             PlaybackException.ERROR_CODE_IO_FILE_NOT_FOUND ->
                 PlaybackError.MediaRemovedMidPlayback("This media file can no longer be found.")
-            PlaybackException.ERROR_CODE_IO_NO_PERMISSION,
-            PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE ->
+            PlaybackException.ERROR_CODE_IO_NO_PERMISSION ->
                 PlaybackError.InvalidOrRevokedUri("Permission to open this file is missing or expired.")
+            PlaybackException.ERROR_CODE_IO_READ_POSITION_OUT_OF_RANGE ->
+                PlaybackError.CorruptMedia("This file appears empty, truncated, or unreadable from the saved position.")
             PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED,
             PlaybackException.ERROR_CODE_PARSING_MANIFEST_MALFORMED ->
                 PlaybackError.CorruptMedia("This media file appears damaged or truncated.")
@@ -3277,7 +4007,8 @@ private class OvsNextRenderersFactory(
     private val forceFfmpegAudio: Boolean,
     private val channelModeProcessor: ChannelModeAudioProcessor,
     private val audioDelayProcessor: AudioDelayAudioProcessor,
-    private val onTextRendererCreated: (NextTextRenderer) -> Unit
+    private val onTextRendererCreated: (NextTextRenderer) -> Unit,
+    private val onAudioSinkCreated: (AudioSink) -> Unit
 ) : NextRenderersFactory(context) {
 
     init {
@@ -3288,10 +4019,12 @@ private class OvsNextRenderersFactory(
                 setMediaCodecSelector(MediaCodecSelector.DEFAULT)
             }
             DecoderMode.HW_COMPAT -> {
+                // HW+ mode: MediaCodec HW Video + FFmpeg Audio (FfmpegAudioRenderer)
                 setExtensionRendererMode(EXTENSION_RENDERER_MODE_ON)
-                setMediaCodecSelector(MediaCodecSelector.PREFER_SOFTWARE)
+                setMediaCodecSelector(MediaCodecSelector.DEFAULT)
             }
             DecoderMode.SW -> {
+                // SW mode: FFmpeg Video + FFmpeg Audio
                 setExtensionRendererMode(EXTENSION_RENDERER_MODE_PREFER)
             }
         }
@@ -3329,7 +4062,7 @@ private class OvsNextRenderersFactory(
                     eventHandler = eventHandler,
                     eventListener = eventListener,
                     audioSink = audioSink,
-                    forceFfmpegAudio = forceFfmpegAudio,
+                    forceFfmpegAudio = forceFfmpegAudio || decoderMode == DecoderMode.HW_COMPAT,
                     ffmpegAvailable = ffmpegAvailable
                 )
             }
@@ -3347,6 +4080,7 @@ private class OvsNextRenderersFactory(
                 .setEnableFloatOutput(false)
                 .setEnableAudioOutputPlaybackParameters(enableAudioOutputPlaybackParams)
                 .build()
+                .also(onAudioSinkCreated)
         }.getOrElse { err ->
             PlaybackDiagnosticLog.record("AUDIO", "Custom AudioSink fallback: ${err.message}")
             super.buildAudioSink(context, enableFloatOutput, enableAudioOutputPlaybackParams)
@@ -3365,6 +4099,17 @@ private class OvsNextRenderersFactory(
         out.filterIsInstance<NextTextRenderer>().lastOrNull()?.let(onTextRendererCreated)
     }
 }
+
+@androidx.annotation.OptIn(UnstableApi::class)
+private val FFMPEG_FALLBACK_AUDIO_MIMES: Set<String> = setOf(
+    MimeTypes.AUDIO_AC3,
+    MimeTypes.AUDIO_E_AC3,
+    MimeTypes.AUDIO_E_AC3_JOC,
+    MimeTypes.AUDIO_DTS,
+    MimeTypes.AUDIO_DTS_HD,
+    MimeTypes.AUDIO_DTS_EXPRESS,
+    MimeTypes.AUDIO_FLAC
+)
 
 @androidx.annotation.OptIn(UnstableApi::class)
 internal fun shouldPreferFfmpegAudioDecoder(
@@ -3420,7 +4165,18 @@ private class OvsMediaCodecAudioRenderer(
             )
             return RendererCapabilities.create(C.FORMAT_UNSUPPORTED_SUBTYPE)
         }
-        return super.supportsFormat(mediaCodecSelector, format)
+        val superSupport = super.supportsFormat(mediaCodecSelector, format)
+        if (ffmpegHandles &&
+            mime in FFMPEG_FALLBACK_AUDIO_MIMES &&
+            RendererCapabilities.getFormatSupport(superSupport) != C.FORMAT_HANDLED
+        ) {
+            PlaybackDiagnosticLog.record(
+                "AUDIO",
+                "Routing hardware-unsupported mime=$mime to FfmpegAudioRenderer"
+            )
+            return RendererCapabilities.create(C.FORMAT_UNSUPPORTED_SUBTYPE)
+        }
+        return superSupport
     }
 }
 
@@ -3483,186 +4239,6 @@ private class ChannelModeAudioProcessor : BaseAudioProcessor() {
             out.put(inputBuffer.get())
         }
         out.flip()
-    }
-}
-
-/**
- * Lightweight 16-bit PCM delay / advance processor for A/V sync slider (-10s .. +10s) and BT auto-sync.
- */
-@UnstableApi
-private class AudioDelayAudioProcessor : BaseAudioProcessor() {
-
-    @Volatile
-    private var delayMs: Long = 0L
-
-    private var ringBuffer: ByteArray = ByteArray(0)
-    private var ringReadPos: Int = 0
-    private var ringWritePos: Int = 0
-    private var ringBufferedBytes: Int = 0
-    private var dropBytesRemaining: Long = 0L
-
-    fun setDelayMs(ms: Long) {
-        val clamped = ms.coerceIn(-10_000L, 10_000L)
-        if (clamped == delayMs) return
-        delayMs = clamped
-        if (clamped < 0L) {
-            val fmt = inputAudioFormat
-            if (fmt.sampleRate > 0 && fmt.bytesPerFrame > 0) {
-                dropBytesRemaining = ((abs(clamped) * fmt.sampleRate) / 1000L) * fmt.bytesPerFrame
-            }
-        } else {
-            dropBytesRemaining = 0L
-        }
-    }
-
-    override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
-        if (inputAudioFormat.encoding != C.ENCODING_PCM_16BIT || inputAudioFormat.bytesPerFrame <= 0) {
-            return AudioProcessor.AudioFormat.NOT_SET
-        }
-        return inputAudioFormat
-    }
-
-    override fun onFlush(streamMetadata: AudioProcessor.StreamMetadata) {
-        resetDelayState()
-    }
-
-    override fun onReset() {
-        resetDelayState()
-        ringBuffer = ByteArray(0)
-    }
-
-    override fun onQueueEndOfStream() {
-        val buffered = ringBufferedBytes
-        if (buffered > 0) {
-            val out = replaceOutputBuffer(buffered)
-            drainRingTo(out, buffered)
-            out.flip()
-        }
-    }
-
-    private fun resetDelayState() {
-        ringReadPos = 0
-        ringWritePos = 0
-        ringBufferedBytes = 0
-        val currentDelay = delayMs
-        val fmt = inputAudioFormat
-        dropBytesRemaining = if (currentDelay < 0L && fmt.sampleRate > 0 && fmt.bytesPerFrame > 0) {
-            ((abs(currentDelay) * fmt.sampleRate) / 1000L) * fmt.bytesPerFrame
-        } else {
-            0L
-        }
-    }
-
-    override fun queueInput(inputBuffer: ByteBuffer) {
-        val remaining = inputBuffer.remaining()
-        if (remaining <= 0) return
-
-        val currentDelay = delayMs
-        val fmt = inputAudioFormat
-        if (currentDelay == 0L || fmt.bytesPerFrame <= 0) {
-            // Drain any previously buffered samples first if user reset delay back to 0
-            if (ringBufferedBytes > 0) {
-                val out = replaceOutputBuffer(ringBufferedBytes + remaining)
-                drainRingTo(out, ringBufferedBytes)
-                out.put(inputBuffer)
-                out.flip()
-            } else {
-                val out = replaceOutputBuffer(remaining)
-                out.put(inputBuffer)
-                out.flip()
-            }
-            return
-        }
-
-        if (currentDelay < 0L) {
-            if (dropBytesRemaining > 0L) {
-                val rawSkip = minOf(remaining.toLong(), dropBytesRemaining).toInt()
-                val alignedSkip = (rawSkip / fmt.bytesPerFrame) * fmt.bytesPerFrame
-                if (alignedSkip > 0) {
-                    inputBuffer.position(inputBuffer.position() + alignedSkip)
-                    dropBytesRemaining -= alignedSkip
-                }
-            }
-            val left = inputBuffer.remaining()
-            if (left > 0) {
-                val out = replaceOutputBuffer(left)
-                out.put(inputBuffer)
-                out.flip()
-            }
-            return
-        }
-
-        // Positive delay: buffer targetDelayBytes in ring and emit zero-padded audio while filling
-        val targetBytes = (((currentDelay * fmt.sampleRate) / 1000L) * fmt.bytesPerFrame)
-            .toInt()
-            .coerceAtMost(MAX_RING_BYTES)
-        ensureRingCapacity(targetBytes + remaining + fmt.bytesPerFrame)
-
-        // Append input to ring
-        writeToRing(inputBuffer, remaining)
-
-        if (ringBufferedBytes <= targetBytes) {
-            // Still accumulating delay cushion: output silence of matching length to keep AudioTrack flowing smoothly
-            val out = replaceOutputBuffer(remaining)
-            for (i in 0 until remaining) out.put(0.toByte())
-            out.flip()
-        } else {
-            val emitCount = (ringBufferedBytes - targetBytes).coerceAtLeast(0)
-            val alignedEmit = (emitCount / fmt.bytesPerFrame) * fmt.bytesPerFrame
-            if (alignedEmit > 0) {
-                val out = replaceOutputBuffer(alignedEmit)
-                drainRingTo(out, alignedEmit)
-                out.flip()
-            }
-        }
-    }
-
-    private fun ensureRingCapacity(needed: Int) {
-        if (ringBuffer.size >= needed) return
-        val newCap = maxOf(needed, ringBuffer.size * 2).coerceAtMost(MAX_RING_BYTES * 2)
-        val grown = ByteArray(newCap)
-        if (ringBufferedBytes > 0) {
-            val firstChunk = minOf(ringBufferedBytes, ringBuffer.size - ringReadPos)
-            System.arraycopy(ringBuffer, ringReadPos, grown, 0, firstChunk)
-            val secondChunk = ringBufferedBytes - firstChunk
-            if (secondChunk > 0) {
-                System.arraycopy(ringBuffer, 0, grown, firstChunk, secondChunk)
-            }
-        }
-        ringBuffer = grown
-        ringReadPos = 0
-        ringWritePos = ringBufferedBytes
-    }
-
-    private fun writeToRing(src: ByteBuffer, count: Int) {
-        val cap = ringBuffer.size
-        if (cap == 0) return
-        val first = minOf(count, cap - ringWritePos)
-        src.get(ringBuffer, ringWritePos, first)
-        val second = count - first
-        if (second > 0) {
-            src.get(ringBuffer, 0, second)
-        }
-        ringWritePos = (ringWritePos + count) % cap
-        ringBufferedBytes = (ringBufferedBytes + count).coerceAtMost(cap)
-    }
-
-    private fun drainRingTo(dst: ByteBuffer, count: Int) {
-        val toRead = minOf(count, ringBufferedBytes)
-        val cap = ringBuffer.size
-        if (toRead <= 0 || cap == 0) return
-        val first = minOf(toRead, cap - ringReadPos)
-        dst.put(ringBuffer, ringReadPos, first)
-        val second = toRead - first
-        if (second > 0) {
-            dst.put(ringBuffer, 0, second)
-        }
-        ringReadPos = (ringReadPos + toRead) % cap
-        ringBufferedBytes -= toRead
-    }
-
-    companion object {
-        private const val MAX_RING_BYTES = 192_000 * 2 * 2 * 10 // ~7.6 MB ceiling for 10s
     }
 }
 
@@ -3749,7 +4325,11 @@ private class LargeFileContentDataSource(
         if (length == 0) return 0
         if (bytesRemaining == 0L) return C.RESULT_END_OF_INPUT
         val fd = pfd?.fileDescriptor ?: return C.RESULT_END_OF_INPUT
-        val toRead = minOf(length.toLong(), bytesRemaining).toInt()
+        val toRead = if (bytesRemaining == C.LENGTH_UNSET.toLong()) {
+            length
+        } else {
+            minOf(length.toLong(), bytesRemaining).toInt()
+        }
 
         var bytesRead = 0
         while (true) {
@@ -3768,7 +4348,9 @@ private class LargeFileContentDataSource(
             return C.RESULT_END_OF_INPUT
         }
         currentPosition += bytesRead
-        bytesRemaining -= bytesRead
+        if (bytesRemaining != C.LENGTH_UNSET.toLong()) {
+            bytesRemaining -= bytesRead
+        }
         bytesTransferred(bytesRead)
         return bytesRead
     }
@@ -3913,9 +4495,9 @@ private class SeekableMkvExtractor(
             } else {
                 PlaybackDiagnosticLog.record(
                     "MKV",
-                    "Post-seek read recovery exhausted near pos=${input.position}; ending stream cleanly"
+                    "Post-seek read recovery exhausted near pos=${input.position}; surfacing ${err::class.java.simpleName} for smart skip"
                 )
-                Extractor.RESULT_END_OF_INPUT
+                throw err
             }
         }
     }
@@ -4169,8 +4751,10 @@ private class ClusterBinarySearchSeekMap(
     }
 
     fun findNextValidCluster(startOffset: Long, maxScanBytes: Long): ClusterAnchor? {
-        if (fileLength <= 0L || startOffset >= fileLength) return null
-        val scanEnd = minOf(fileLength, startOffset + maxScanBytes)
+        if (startOffset < 0L || maxScanBytes <= 0L) return null
+        if (fileLength > 0L && startOffset >= fileLength) return null
+        val maxEnd = if (startOffset > Long.MAX_VALUE - maxScanBytes) Long.MAX_VALUE else startOffset + maxScanBytes
+        val scanEnd = if (fileLength > 0L) minOf(fileLength, maxEnd) else maxEnd
         var cursor = startOffset.coerceAtLeast(0L)
 
         while (cursor < scanEnd) {

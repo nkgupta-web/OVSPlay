@@ -26,11 +26,17 @@ import com.ovsplay.app.core.preferences.AudioChannelMode
 import com.ovsplay.app.core.preferences.SoundProfilePreset
 import com.ovsplay.app.core.preferences.SoundSettings
 import com.ovsplay.app.core.preferences.UserPreferencesRepository
+import com.ovsplay.app.playback.debug.PlaybackDiagnosticLog
 import com.ovsplay.app.playback.service.OvsMediaPlaybackService
 import com.ovsplay.app.domain.model.MediaOrigin
 import com.ovsplay.app.domain.model.MediaSourceInfo
 import com.ovsplay.app.playback.engine.DecoderMode
+import com.ovsplay.app.playback.engine.ExternalAudioSupport
+import com.ovsplay.app.playback.engine.ExternalAudioValidationResult
+import com.ovsplay.app.playback.engine.ExternalSubtitleSupport
+import com.ovsplay.app.playback.engine.ExternalSubtitleValidationResult
 import com.ovsplay.app.playback.engine.PlaybackEngine
+import com.ovsplay.app.playback.engine.SubtitleAppearanceOverrides
 import com.ovsplay.app.playback.engine.PlaybackEngineState
 import com.ovsplay.app.playback.engine.PlaybackStatus
 import com.ovsplay.app.playback.model.AspectRatioMode
@@ -51,6 +57,7 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 enum class SleepTimerOption(val label: String, val durationMs: Long?) {
     OFF("Off", null),
@@ -142,6 +149,8 @@ class PlaybackRepository(
     private var periodicSaveJob: Job? = null
     private var lastAbJumpTimestampMs: Long = 0L
     private var manualAudioDelayMs: Long = 0L
+    private var activeEmbeddedAudioDelayMs: Long = 0L
+    private var activeExternalAudioDelayMs: Long = 0L
     private var mediaControllerFuture: ListenableFuture<MediaController>? = null
 
     @Volatile
@@ -221,6 +230,25 @@ class PlaybackRepository(
         }
 
         scope.launch {
+            engine.externalAudioFailureEvents.collect { failedExtUri ->
+                preferencesRepository.removePersistedExternalAudioUri(failedExtUri)
+                activeExternalAudioDelayMs = 0L
+                manualAudioDelayMs = activeEmbeddedAudioDelayMs
+                engine.setAudioDelayMs(activeEmbeddedAudioDelayMs)
+                val activeUri = _currentMedia.value?.uri?.toString()
+                if (activeUri != null) {
+                    preferencesRepository.updatePerFilePlaybackPrefs(
+                        uriString = activeUri,
+                        externalAudioUri = null,
+                        updateExternalAudioUri = true,
+                        externalAudioDelayMs = 0L,
+                        updateExternalAudioDelay = true
+                    )
+                }
+            }
+        }
+
+        scope.launch {
             engine.state.collectLatest { state ->
                 val active = _currentMedia.value ?: run {
                     stopPeriodicSnapshotSaver()
@@ -264,27 +292,43 @@ class PlaybackRepository(
                         persistSnapshotLocked(active, state, wasPlaying = false)
                     }
                 } else if (state.status == PlaybackStatus.ENDED && lastHandledEndUri != uriStr) {
-                    lastHandledEndUri = uriStr
-                    preferencesRepository.saveResumePosition(
-                        uriString = uriStr,
-                        positionMs = state.durationMs,
-                        durationMs = state.durationMs
-                    )
-                    preferencesRepository.saveActivePlaybackSnapshot(null)
-                    if (_sleepTimerState.value.option == SleepTimerOption.END_OF_MEDIA) {
-                        clearSleepTimer()
-                        _messages.tryEmit("Sleep timer ended playback.")
-                    } else if (_repeatMode.value == RepeatMode.ONE) {
-                        lastHandledEndUri = null
-                        engine.seekTo(0L, exact = false)
-                        engine.play("RepeatOne")
-                    } else if (_shuffleEnabled.value && active.queueList.size > 1) {
-                        val candidates = active.queueList.indices.filter { it != active.queueIndex }
-                        openMedia(active.withSelectedIndex(candidates.random()))
-                    } else if (hasNext()) {
-                        playNext()
-                    } else if (_repeatMode.value == RepeatMode.ALL && active.queueList.isNotEmpty()) {
-                        openMedia(active.withSelectedIndex(0))
+                    val isTrueEnd = state.durationMs > 0L &&
+                        (state.durationMs <= 2_000L || state.positionMs >= state.durationMs - 2_000L)
+                    if (!isTrueEnd) {
+                        PlaybackDiagnosticLog.record(
+                            "END",
+                            "Suppressed premature Auto-Next on STATE_ENDED pos=${state.positionMs}ms dur=${state.durationMs}ms"
+                        )
+                    } else {
+                        lastHandledEndUri = uriStr
+                        preferencesRepository.saveResumePosition(
+                            uriString = uriStr,
+                            positionMs = state.durationMs,
+                            durationMs = state.durationMs
+                        )
+                        preferencesRepository.saveActivePlaybackSnapshot(null)
+                        if (_sleepTimerState.value.option == SleepTimerOption.END_OF_MEDIA) {
+                            clearSleepTimer()
+                            _messages.tryEmit("Sleep timer ended playback.")
+                        } else if (_repeatMode.value == RepeatMode.ONE) {
+                            lastHandledEndUri = null
+                            engine.seekTo(0L, exact = false)
+                            engine.play("RepeatOne")
+                        } else if (_shuffleEnabled.value && active.queueList.size > 1) {
+                            val candidates = active.queueList.indices.filter {
+                                it != active.queueIndex && isValidQueueUri(active.queueList[it].contentUri)
+                            }
+                            if (candidates.isNotEmpty()) {
+                                openMedia(active.withSelectedIndex(candidates.random()))
+                            }
+                        } else if (hasValidNextMedia(active)) {
+                            playNext()
+                        } else if (_repeatMode.value == RepeatMode.ALL && active.queueList.isNotEmpty()) {
+                            val first = active.queueList.firstOrNull()
+                            if (first != null && isValidQueueUri(first.contentUri)) {
+                                openMedia(active.withSelectedIndex(0))
+                            }
+                        }
                     }
                 }
             }
@@ -484,6 +528,8 @@ class PlaybackRepository(
         lastSavedPausedUri = null
         lastSavedPausedPosMs = -1L
         manualAudioDelayMs = 0L
+        activeEmbeddedAudioDelayMs = 0L
+        activeExternalAudioDelayMs = 0L
         clearAbRepeat()
         if (_currentMedia.value != null && _currentMedia.value?.isAudioOnly != media.isAudioOnly) {
             _shuffleEnabled.value = false
@@ -499,20 +545,26 @@ class PlaybackRepository(
         val rawSavedPosition = preferencesRepository.getResumePositionMs(uriString)
         val knownDur = media.durationMs
         val isWatchedPastThreshold = UserPreferencesRepository.isResumeFinished(rawSavedPosition, knownDur)
-        val savedPosition = if (isWatchedPastThreshold) 0L else rawSavedPosition
+        val boundedSavedPosition = when {
+            isWatchedPastThreshold -> 0L
+            knownDur > 2_000L -> rawSavedPosition.coerceIn(0L, knownDur - 2_000L)
+            knownDur > 0L -> rawSavedPosition.coerceIn(0L, knownDur)
+            else -> rawSavedPosition.coerceAtLeast(0L)
+        }
         if (media.isAudioOnly && !media.isPrivate) {
             preferencesRepository.recordRecentAudioUri(uriString)
         }
-        val startPos = if (settings.resumePlaybackAutomatically && savedPosition >= 2_000L) {
-            savedPosition
+        val startPos = if (settings.resumePlaybackAutomatically && boundedSavedPosition >= 2_000L) {
+            boundedSavedPosition
         } else {
             0L
         }
         _resumedPastOneMinute.value = startPos > 60_000L
 
-        if (!settings.resumePlaybackAutomatically && savedPosition >= 3_000L) {
-            _pendingResumePromptMs.value = savedPosition
+        if (!settings.resumePlaybackAutomatically && boundedSavedPosition >= 3_000L) {
+            _pendingResumePromptMs.value = boundedSavedPosition
         }
+        engine.setHasNextMedia(hasValidNextMedia(media))
 
         val perFileMode = perFilePrefs?.decoderModeName?.let { name ->
             runCatching { DecoderMode.valueOf(name) }.getOrNull()
@@ -528,6 +580,26 @@ class PlaybackRepository(
         } else {
             settings.subtitlesEnabled
         }
+        val validatedExternalAudio = resolveValidatedExternalAudio(
+            mediaUriString = uriString,
+            rawExternalAudioUri = perFilePrefs?.externalAudioUri
+        )
+        val validatedExternalSubtitle = resolveValidatedExternalSubtitle(
+            mediaUriString = uriString,
+            rawExternalSubtitleUri = perFilePrefs?.externalSubtitleUri
+        )
+        activeEmbeddedAudioDelayMs = (perFilePrefs?.embeddedAudioDelayMs ?: 0L).coerceIn(-5_000L, 5_000L)
+        activeExternalAudioDelayMs = if (validatedExternalAudio != null) {
+            (perFilePrefs?.externalAudioDelayMs ?: 0L).coerceIn(-5_000L, 5_000L)
+        } else {
+            0L
+        }
+        val initialTrackAudioDelayMs = if (validatedExternalAudio != null) {
+            activeExternalAudioDelayMs
+        } else {
+            activeEmbeddedAudioDelayMs
+        }
+        manualAudioDelayMs = initialTrackAudioDelayMs
 
         engine.open(
             uri = media.uri,
@@ -539,9 +611,16 @@ class PlaybackRepository(
             initialAspectRatio = settings.lastAspectRatio,
             initialSoundSettings = settings.soundSettings,
             subtitlesEnabled = restoredSubsEnabled,
+            initialAudioDelayMs = initialTrackAudioDelayMs,
             initialSubtitleDelayMs = perFilePrefs?.subtitleDelayMs ?: 0L,
             initialAudioTrackId = perFilePrefs?.audioTrackId,
             initialSubtitleTrackId = restoredSubTrack?.takeIf { it >= 0 },
+            initialExternalAudioUri = validatedExternalAudio?.first,
+            initialExternalAudioLabel = validatedExternalAudio?.second,
+            initialExternalAudioMimeType = validatedExternalAudio?.third,
+            initialExternalSubtitleUri = validatedExternalSubtitle?.first,
+            initialExternalSubtitleLabel = validatedExternalSubtitle?.second,
+            initialExternalSubtitleMimeType = validatedExternalSubtitle?.third,
             forceSoftwareDecoder = resolvedMode == DecoderMode.SW,
             initialDecoderMode = resolvedMode,
             isPrivate = media.isPrivate,
@@ -584,6 +663,10 @@ class PlaybackRepository(
             initialSoftwareVolumePercent = st.softwareVolumePercent,
             initialAudioTrackId = st.selectedAudioTrackId,
             initialSubtitleTrackId = st.selectedSubtitleTrackId,
+            initialExternalAudioUri = st.externalAudioUri?.let { runCatching { Uri.parse(it) }.getOrNull() },
+            initialExternalAudioLabel = st.externalAudioLabel,
+            initialExternalSubtitleUri = st.externalSubtitleUri?.let { runCatching { Uri.parse(it) }.getOrNull() },
+            initialExternalSubtitleLabel = st.externalSubtitleLabel,
             forceSoftwareDecoder = st.isSoftwareDecoder,
             initialDecoderMode = st.decoderMode,
             isPrivate = media.isPrivate,
@@ -610,6 +693,15 @@ class PlaybackRepository(
     fun seekTo(positionMs: Long, exact: Boolean = false) {
         _pendingResumePromptMs.value = null
         engine.seekTo(positionMs, exact = exact)
+    }
+
+    fun seekRecovery(positionMs: Long) {
+        _pendingResumePromptMs.value = null
+        engine.seekRecovery(positionMs)
+    }
+
+    fun dismissCorruptionRecoveryDialog() {
+        engine.dismissCorruptionRecoveryDialog()
     }
 
     fun scrubTo(positionMs: Long) {
@@ -722,6 +814,20 @@ class PlaybackRepository(
                 uriString = uriString,
                 speed = speed
             )
+        }
+    }
+
+    fun setPitchCorrectionEnabled(enabled: Boolean) {
+        engine.setPitchCorrectionEnabled(enabled)
+    }
+
+    fun saveActiveQueueAsPlaylist(name: String) {
+        val queue = _currentMedia.value?.queueList.orEmpty()
+        if (queue.isEmpty()) return
+        val uris = queue.map { it.contentUri.toString() }
+        scope.launch {
+            val created = preferencesRepository.createPlaylistAndAdd(name, uris)
+            _messages.emit("Saved ${uris.size} tracks to \"${created.name}\"")
         }
     }
 
@@ -937,6 +1043,14 @@ class PlaybackRepository(
     }
 
     fun selectAudioTrack(trackId: Int) {
+        val targetTrack = engine.state.value.audioTracks.firstOrNull { it.id == trackId }
+        val nextDelay = if (targetTrack?.isExternal == true) {
+            activeExternalAudioDelayMs
+        } else {
+            activeEmbeddedAudioDelayMs
+        }
+        manualAudioDelayMs = nextDelay
+        engine.setAudioDelayMs(nextDelay)
         engine.selectAudioTrack(trackId)
         val uriString = _currentMedia.value?.uri?.toString() ?: return
         scope.launch {
@@ -995,17 +1109,208 @@ class PlaybackRepository(
         }
     }
 
-    suspend fun addExternalSubtitle(uri: Uri): Boolean {
-        val added = engine.addExternalSubtitle(uri)
-        if (added) {
-            preferencesRepository.updateSubtitlesEnabled(true)
+    suspend fun addExternalSubtitle(uri: Uri): Result<String> {
+        val validation = withContext(Dispatchers.IO) {
+            ExternalSubtitleSupport.validateExternalSubtitleUri(appContext, uri)
         }
-        return added
+        if (validation is ExternalSubtitleValidationResult.Invalid) {
+            return Result.failure(IllegalArgumentException(validation.reason))
+        }
+        val valid = validation as ExternalSubtitleValidationResult.Valid
+        ExternalSubtitleSupport.takePersistableReadPermission(appContext, uri)
+        val added = engine.addExternalSubtitle(
+            uri = uri,
+            label = valid.displayName,
+            mimeType = valid.mimeType
+        )
+        if (!added) {
+            return Result.failure(IllegalStateException("No active media session."))
+        }
+        preferencesRepository.updateSubtitlesEnabled(true)
+        val activeMedia = _currentMedia.value
+        if (activeMedia != null && !activeMedia.isPrivate) {
+            preferencesRepository.updatePerFilePlaybackPrefs(
+                uriString = activeMedia.uri.toString(),
+                externalSubtitleUri = uri.toString(),
+                updateExternalSubtitleUri = true
+            )
+        }
+        return Result.success(valid.displayName)
+    }
+
+    suspend fun removeExternalSubtitle(): Boolean {
+        val removed = engine.removeExternalSubtitle()
+        val activeUri = _currentMedia.value?.uri?.toString()
+        if (activeUri != null) {
+            preferencesRepository.updatePerFilePlaybackPrefs(
+                uriString = activeUri,
+                externalSubtitleUri = null,
+                updateExternalSubtitleUri = true
+            )
+        }
+        return removed
+    }
+
+    suspend fun updateSubtitleAppearance(overrides: SubtitleAppearanceOverrides) {
+        preferencesRepository.updateSubtitleAppearance(overrides)
+    }
+
+    internal suspend fun resolveValidatedExternalSubtitle(
+        mediaUriString: String,
+        rawExternalSubtitleUri: String?
+    ): Triple<Uri, String, String?>? {
+        if (rawExternalSubtitleUri.isNullOrBlank()) return null
+        val subUri = runCatching { Uri.parse(rawExternalSubtitleUri) }.getOrNull()
+        val readable = if (subUri != null) {
+            withContext(Dispatchers.IO) {
+                ExternalSubtitleSupport.isUriReadable(appContext, subUri)
+            }
+        } else {
+            false
+        }
+        if (subUri == null || !readable) {
+            preferencesRepository.updatePerFilePlaybackPrefs(
+                uriString = mediaUriString,
+                externalSubtitleUri = null,
+                updateExternalSubtitleUri = true
+            )
+            return null
+        }
+        val label = withContext(Dispatchers.IO) {
+            ExternalSubtitleSupport.resolveDisplayName(appContext, subUri)
+        } ?: "External Subtitle"
+        val mime = ExternalSubtitleSupport.guessMimeTypeFromExtension(
+            ExternalSubtitleSupport.extractExtension(label)
+        )
+        return Triple(subUri, label, mime)
+    }
+
+    suspend fun addExternalAudio(uri: Uri): Result<String> {
+        val validation = withContext(Dispatchers.IO) {
+            ExternalAudioSupport.validateExternalAudioUri(appContext, uri)
+        }
+        if (validation is ExternalAudioValidationResult.Invalid) {
+            return Result.failure(IllegalArgumentException(validation.reason))
+        }
+        val valid = validation as ExternalAudioValidationResult.Valid
+        ExternalAudioSupport.takePersistableReadPermission(appContext, uri)
+
+        val uriStr = uri.toString()
+        val settings = preferencesRepository.settingsFlow.first()
+        val totalPersisted = runCatching {
+            appContext.contentResolver.persistedUriPermissions.size
+        }.getOrDefault(0)
+        val toRelease = preferencesRepository.recordPersistedExternalAudioUri(
+            uriString = uriStr,
+            totalPersistedCount = totalPersisted,
+            protectedUris = settings.safTreeUris
+        )
+        if (toRelease.isNotEmpty()) {
+            ExternalAudioSupport.releasePersistableReadPermissions(appContext, toRelease)
+        }
+
+        val attached = engine.setExternalAudio(
+            uri = uri,
+            label = valid.displayName,
+            mimeType = valid.mimeType
+        )
+        if (!attached) {
+            return Result.failure(IllegalStateException("No active media session."))
+        }
+        activeExternalAudioDelayMs = 0L
+        manualAudioDelayMs = 0L
+        engine.setAudioDelayMs(0L)
+        val activeMedia = _currentMedia.value
+        if (activeMedia != null && !activeMedia.isPrivate) {
+            preferencesRepository.updatePerFilePlaybackPrefs(
+                uriString = activeMedia.uri.toString(),
+                externalAudioUri = uriStr,
+                updateExternalAudioUri = true,
+                externalAudioDelayMs = 0L,
+                updateExternalAudioDelay = true
+            )
+        }
+        return Result.success(valid.displayName)
+    }
+
+    suspend fun removeExternalAudio(): Boolean {
+        val removed = engine.removeExternalAudio()
+        activeExternalAudioDelayMs = 0L
+        manualAudioDelayMs = activeEmbeddedAudioDelayMs
+        engine.setAudioDelayMs(activeEmbeddedAudioDelayMs)
+        val activeUri = _currentMedia.value?.uri?.toString()
+        if (activeUri != null) {
+            preferencesRepository.updatePerFilePlaybackPrefs(
+                uriString = activeUri,
+                externalAudioUri = null,
+                updateExternalAudioUri = true,
+                externalAudioDelayMs = 0L,
+                updateExternalAudioDelay = true
+            )
+        }
+        return removed
+    }
+
+    internal suspend fun resolveValidatedExternalAudio(
+        mediaUriString: String,
+        rawExternalAudioUri: String?
+    ): Triple<Uri, String, String?>? {
+        if (rawExternalAudioUri.isNullOrBlank()) return null
+        val extUri = runCatching { Uri.parse(rawExternalAudioUri) }.getOrNull()
+        val readable = if (extUri != null) {
+            withContext(Dispatchers.IO) {
+                ExternalAudioSupport.isUriReadable(appContext, extUri)
+            }
+        } else {
+            false
+        }
+        if (extUri == null || !readable) {
+            preferencesRepository.updatePerFilePlaybackPrefs(
+                uriString = mediaUriString,
+                externalAudioUri = null,
+                updateExternalAudioUri = true
+            )
+            preferencesRepository.removePersistedExternalAudioUri(rawExternalAudioUri)
+            return null
+        }
+        val label = withContext(Dispatchers.IO) {
+            ExternalAudioSupport.resolveDisplayName(appContext, extUri)
+        } ?: "External Audio"
+        val mime = ExternalAudioSupport.guessMimeTypeFromExtension(
+            ExternalAudioSupport.extractExtension(label)
+        )
+        return Triple(extUri, label, mime)
     }
 
     fun setAudioDelayMs(delayMs: Long) {
-        manualAudioDelayMs = delayMs.coerceIn(-10_000L, 10_000L)
-        engine.setAudioDelayMs(manualAudioDelayMs)
+        val clamped = delayMs.coerceIn(-5_000L, 5_000L)
+        manualAudioDelayMs = clamped
+        engine.setAudioDelayMs(clamped)
+        val st = engine.state.value
+        val isExternalActive = st.audioTracks.firstOrNull { it.id == st.selectedAudioTrackId }?.isExternal == true
+        if (isExternalActive) {
+            activeExternalAudioDelayMs = clamped
+        } else {
+            activeEmbeddedAudioDelayMs = clamped
+        }
+        val activeMedia = _currentMedia.value ?: return
+        if (activeMedia.isPrivate) return
+        val uriString = activeMedia.uri.toString()
+        scope.launch {
+            if (isExternalActive) {
+                preferencesRepository.updatePerFilePlaybackPrefs(
+                    uriString = uriString,
+                    externalAudioDelayMs = clamped,
+                    updateExternalAudioDelay = true
+                )
+            } else {
+                preferencesRepository.updatePerFilePlaybackPrefs(
+                    uriString = uriString,
+                    embeddedAudioDelayMs = clamped,
+                    updateEmbeddedAudioDelay = true
+                )
+            }
+        }
     }
 
     fun setSubtitleDelayMs(delayMs: Long) {
@@ -1136,6 +1441,8 @@ class PlaybackRepository(
         _currentMedia.value = null
         lastHandledEndUri = null
         manualAudioDelayMs = 0L
+        activeEmbeddedAudioDelayMs = 0L
+        activeExternalAudioDelayMs = 0L
         releaseMediaSessionController()
         engine.stop("StopSession")
     }
@@ -1162,6 +1469,8 @@ class PlaybackRepository(
         _currentMedia.value = null
         lastHandledEndUri = null
         manualAudioDelayMs = 0L
+        activeEmbeddedAudioDelayMs = 0L
+        activeExternalAudioDelayMs = 0L
         releaseMediaSessionController()
         engine.clearFrozenFrameOverlay("PrivateStealthExit")
         engine.pause("PrivateStealthExit")
@@ -1221,6 +1530,14 @@ class PlaybackRepository(
         val settings = preferencesRepository.settingsFlow.first()
         val aspectRatio = runCatching { AspectRatioMode.valueOf(snapshot.aspectRatioName) }
             .getOrDefault(settings.lastAspectRatio)
+        val validatedExternalAudio = resolveValidatedExternalAudio(
+            mediaUriString = snapshot.uriString,
+            rawExternalAudioUri = snapshot.externalAudioUri
+        )
+        val validatedExternalSubtitle = resolveValidatedExternalSubtitle(
+            mediaUriString = snapshot.uriString,
+            rawExternalSubtitleUri = snapshot.externalSubtitleUri
+        )
         engine.open(
             uri = media.uri,
             mimeType = media.mimeType,
@@ -1231,11 +1548,17 @@ class PlaybackRepository(
             initialAspectRatio = aspectRatio,
             initialSoundSettings = settings.soundSettings,
             subtitlesEnabled = settings.subtitlesEnabled,
-            initialAudioDelayMs = 0L,
+            initialAudioDelayMs = snapshot.audioDelayMs,
             initialSubtitleDelayMs = snapshot.subtitleDelayMs,
             initialSoftwareVolumePercent = snapshot.softwareVolumePercent,
             initialAudioTrackId = snapshot.audioTrackId,
             initialSubtitleTrackId = snapshot.subtitleTrackId,
+            initialExternalAudioUri = validatedExternalAudio?.first,
+            initialExternalAudioLabel = validatedExternalAudio?.second,
+            initialExternalAudioMimeType = validatedExternalAudio?.third,
+            initialExternalSubtitleUri = validatedExternalSubtitle?.first,
+            initialExternalSubtitleLabel = validatedExternalSubtitle?.second,
+            initialExternalSubtitleMimeType = validatedExternalSubtitle?.third,
             forceSoftwareDecoder = snapshot.useSoftwareDecoder,
             mediaTitle = media.title,
             mediaArtist = media.artist,
@@ -1287,7 +1610,10 @@ class PlaybackRepository(
                 useSoftwareDecoder = state.isSoftwareDecoder,
                 wasPlaying = wasPlaying,
                 isMinimized = _isMinimized.value,
-                savedAtMs = System.currentTimeMillis()
+                savedAtMs = System.currentTimeMillis(),
+                externalAudioUri = state.externalAudioUri,
+                externalSubtitleUri = state.externalSubtitleUri,
+                audioDelayMs = state.audioDelayMs
             )
         )
     }
@@ -1308,4 +1634,14 @@ class PlaybackRepository(
     }
 
     private fun formatSignedMs(ms: Long): String = if (ms >= 0L) "+${ms}ms" else "${ms}ms"
+
+    private fun isValidQueueUri(uri: Uri?): Boolean {
+        return uri != null && uri != Uri.EMPTY && uri.toString().isNotBlank()
+    }
+
+    private fun hasValidNextMedia(media: PlaybackMedia): Boolean {
+        val nextIdx = media.queueIndex + 1
+        val nextItem = media.queueList.getOrNull(nextIdx)
+        return nextItem != null && isValidQueueUri(nextItem.contentUri)
+    }
 }

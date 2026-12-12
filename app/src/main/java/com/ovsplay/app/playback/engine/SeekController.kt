@@ -117,6 +117,34 @@ class SeekController(
         )
     }
 
+    /**
+     * Executes a programmatic recovery/skip seek immediately without any debounce delay.
+     */
+    fun submitRecoverySeek(positionMs: Long, exact: Boolean = false) {
+        scrubDebounceJob?.cancel()
+        scrubDebounceJob = null
+        doubleTapCommitJob?.cancel()
+        doubleTapCommitJob = null
+        queueTimeoutJob?.cancel()
+        queueTimeoutJob = null
+        queuedSeek = null
+        doubleTapAccumulatedTargetMs = null
+        doubleTapAccumulatedDeltaMs = 0L
+
+        val hasDuration = readDurationMs() > 0L
+        val target = if (hasDuration) clampTarget(positionMs) else positionMs.coerceAtLeast(0L)
+        onPreviewPosition(target)
+        dispatchOrQueue(
+            PendingSeek(
+                targetMs = target,
+                exact = exact,
+                clampWhenDurationKnown = !hasDuration,
+                preferPreviousSync = false
+            ),
+            source = "SEEK_RECOVERY"
+        )
+    }
+
     fun submitLiveScrub(positionMs: Long) {
         scrubDebounceJob?.cancel()
         scrubDebounceJob = null
@@ -326,8 +354,7 @@ class SeekController(
     companion object {
         const val POST_SEEK_IGNORE_MS = 750L
         const val MAX_QUEUE_WAIT_MS = 1_500L
-        private const val SCRUB_DEBOUNCE_MS = 140L
-        private const val DOUBLE_TAP_COMMIT_DELAY_MS = 220L
+        private const val DOUBLE_TAP_COMMIT_DELAY_MS = 130L
         private const val END_SAFETY_MARGIN_MS = 1_000L
     }
 }

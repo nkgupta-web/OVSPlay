@@ -240,7 +240,47 @@ class MainActivity : FragmentActivity() {
             val subtitlePickerLauncher = rememberLauncherForActivityResult(
                 contract = ActivityResultContracts.OpenDocument()
             ) { uri ->
+                playerViewModel.onDismissPanel()
                 playerViewModel.onExternalSubtitlePicked(uri)
+            }
+
+            val externalAudioPickerLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.OpenDocument()
+            ) { uri ->
+                playerViewModel.onDismissPanel()
+                playerViewModel.onExternalAudioPicked(uri)
+            }
+
+            val playlistExportLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.CreateDocument("application/json")
+            ) { uri ->
+                if (uri != null) {
+                    lifecycleScope.launch {
+                        val json = homeViewModel.exportPlaylistsJson()
+                        runCatching {
+                            contentResolver.openOutputStream(uri)?.use { out ->
+                                out.write(json.toByteArray(Charsets.UTF_8))
+                            }
+                        }
+                    }
+                }
+            }
+
+            val playlistImportLauncher = rememberLauncherForActivityResult(
+                contract = ActivityResultContracts.OpenDocument()
+            ) { uri ->
+                if (uri != null) {
+                    lifecycleScope.launch {
+                        val raw = runCatching {
+                            contentResolver.openInputStream(uri)?.use { input ->
+                                input.bufferedReader(Charsets.UTF_8).readText()
+                            }
+                        }.getOrNull()
+                        if (!raw.isNullOrBlank()) {
+                            homeViewModel.importPlaylistsJson(raw)
+                        }
+                    }
+                }
             }
 
             LaunchedEffect(Unit) {
@@ -337,8 +377,24 @@ class MainActivity : FragmentActivity() {
                                 onAudioSubTabSelected = homeViewModel::onAudioSubTabSelected,
                                 onAudioFolderClicked = homeViewModel::onAudioFolderClicked,
                                 onBackFromAudioFolder = homeViewModel::onBackFromAudioFolder,
+                                onAudioAlbumClicked = homeViewModel::onAudioAlbumClicked,
+                                onBackFromAudioAlbum = homeViewModel::onBackFromAudioAlbum,
+                                onAudioArtistClicked = homeViewModel::onAudioArtistClicked,
+                                onBackFromAudioArtist = homeViewModel::onBackFromAudioArtist,
                                 onPlaylistClicked = homeViewModel::onPlaylistClicked,
                                 onBackFromPlaylist = homeViewModel::onBackFromPlaylist,
+                                onToggleHideShortAudioClips = homeViewModel::onToggleHideShortAudioClips,
+                                onToggleExcludedAudioFolder = homeViewModel::onToggleExcludedAudioFolder,
+                                onExportPlaylists = {
+                                    runCatching {
+                                        playlistExportLauncher.launch("ovsplay_playlists.json")
+                                    }
+                                },
+                                onImportPlaylists = {
+                                    runCatching {
+                                        playlistImportLauncher.launch(arrayOf("application/json", "*/*"))
+                                    }
+                                },
                                 onShowVaultInBottomBarToggled = homeViewModel::onShowVaultInBottomBarToggled,
                                 onToggleFavoriteAudio = homeViewModel::onToggleFavoriteAudio,
                                 onToggleWatchedVideo = homeViewModel::onToggleWatchedVideo,
@@ -491,16 +547,28 @@ class MainActivity : FragmentActivity() {
                                         playerViewModel.onBackgroundPlayToggled(enabled)
                                     },
                                     onAudioTrackSelected = playerViewModel::onAudioTrackSelected,
+                                    onPickExternalAudio = {
+                                        playerViewModel.onDismissPanel()
+                                        runCatching {
+                                            externalAudioPickerLauncher.launch(arrayOf("*/*"))
+                                        }
+                                    },
+                                    onRemoveExternalAudio = playerViewModel::onRemoveExternalAudio,
                                     onSubtitlesMasterToggled = playerViewModel::onSubtitlesMasterToggled,
                                     onSubtitleTrackSelected = playerViewModel::onSubtitleTrackSelected,
                                     onPickExternalSubtitle = {
+                                        playerViewModel.onDismissPanel()
                                         runCatching {
                                             subtitlePickerLauncher.launch(arrayOf("*/*"))
                                         }
                                     },
+                                    onRemoveExternalSubtitle = playerViewModel::onRemoveExternalSubtitle,
+                                    onSubtitleAppearanceChanged = playerViewModel::onSubtitleAppearanceChanged,
                                     onAudioDelayChanged = playerViewModel::onAudioDelayChanged,
+                                    onAudioDelaySet = playerViewModel::onAudioDelaySet,
                                     onAudioDelayReset = playerViewModel::onAudioDelayReset,
                                     onSubtitleDelayChanged = playerViewModel::onSubtitleDelayChanged,
+                                    onSubtitleDelaySet = playerViewModel::onSubtitleDelaySet,
                                     onSubtitleDelayReset = playerViewModel::onSubtitleDelayReset,
                                     onCaptureScreenshot = playerViewModel::onCaptureScreenshot,
                                     onSleepTimerSelected = playerViewModel::onSleepTimerSelected,
@@ -537,6 +605,8 @@ class MainActivity : FragmentActivity() {
                                     onSurfaceViewChanged = playerViewModel::onSurfaceViewChanged,
                                     onSurfaceViewDestroyed = playerViewModel::onSurfaceViewDestroyed,
                                     onSyncSurfaceSizeAndAspect = playerViewModel::syncSurfaceSizeAndAspect,
+                                    onSkipCorruptedSection = playerViewModel::onSkipCorruptedSection,
+                                    onDismissCorruptedSectionDialog = playerViewModel::onDismissCorruptedSectionDialog,
                                     onCycleRepeatMode = playerViewModel::onCycleRepeatMode,
                                     onShareCurrentMedia = {
                                         val active = app.playbackRepository.currentMedia.value ?: playerUiState.media
@@ -688,6 +758,7 @@ class MainActivity : FragmentActivity() {
                                 onToggleShuffle = playerViewModel::onToggleShuffle,
                                 onCycleRepeatMode = playerViewModel::onCycleRepeatMode,
                                 onSpeedSelected = playerViewModel::onSpeedSelected,
+                                onPitchCorrectionToggled = playerViewModel::onPitchCorrectionToggled,
                                 onToggleMute = playerViewModel::onToggleMute,
                                 onSoftwareVolumeBoostChanged = playerViewModel::onSoftwareVolumeBoostChanged,
                                 onSleepTimerSelected = playerViewModel::onSleepTimerSelected,
@@ -704,6 +775,7 @@ class MainActivity : FragmentActivity() {
                                 onRemoveQueueIndex = playerViewModel::onRemoveQueueIndex,
                                 onMoveQueueItem = playerViewModel::onMoveQueueItem,
                                 onClearUpcomingQueue = playerViewModel::onClearUpcomingQueue,
+                                onSaveQueueAsPlaylist = playerViewModel::onSaveQueueAsPlaylist,
                                 onBackgroundPlayToggled = { enabled ->
                                     if (enabled &&
                                         Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
@@ -1092,12 +1164,7 @@ class MainActivity : FragmentActivity() {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
-        preserveEdgeToEdgeInsets()
-        if (app.playbackRepository.currentMedia.value != null) {
-            app.playbackRepository.syncSurfaceSizeAndAspect(
-                "Activity.onConfigurationChanged(ori=${newConfig.orientation})"
-            )
-        }
+        ViewCompat.requestApplyInsets(window.decorView)
     }
 
     override fun onPictureInPictureModeChanged(
@@ -1157,7 +1224,8 @@ class MainActivity : FragmentActivity() {
                 )
                 playerViewModel.onStopHold2x()
                 val keepAudioBg = st.backgroundPlayEnabled ||
-                        (st.isEffectiveAudioOnly && app.playbackRepository.isMinimized.value)
+                        st.isEffectiveAudioOnly ||
+                        activeMedia.isAudioOnly
                 app.playbackRepository.onBackgroundedAsync(keepAudioInBackground = keepAudioBg)
             }
             if (wasVaultOpen || (isPrivatePlayback && !st.backgroundPlayEnabled)) {

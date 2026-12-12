@@ -3,6 +3,7 @@ package com.ovsplay.app.ui.screens.home
 import android.text.format.Formatter
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,9 +20,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -29,6 +32,10 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -201,6 +208,21 @@ internal fun SeriesDetailView(
     val designStyle = LocalDesignStyle.current
     val listState = rememberLazyListState()
     val validIds = rememberValidSeriesIds(series)
+    val availableQualities = remember(series.seriesKey, series.episodes) {
+        val rank = mapOf("4K" to 0, "1440p" to 1, "1080p" to 2, "720p" to 3, "480p" to 4, "360p" to 5)
+        series.episodes
+            .mapNotNull { extractEpisodeQualityTag(it.video) }
+            .distinct()
+            .sortedBy { rank[it] ?: 99 }
+    }
+    var selectedQuality by remember(series.seriesKey) { mutableStateOf<String?>(null) }
+    val filteredEpisodes = remember(series.episodes, selectedQuality) {
+        if (selectedQuality == null) {
+            series.episodes
+        } else {
+            series.episodes.filter { extractEpisodeQualityTag(it.video) == selectedQuality }
+        }
+    }
     val nextEp = series.pickResumeEpisode(watchedVideoUris, videoProgressByUri)
     val nextEntry = videoProgressByUri[nextEp.video.contentUri.toString()]
     val nextEffectiveDur = nextEp.video.durationMs.takeIf { it > 0L } ?: (nextEntry?.durationMs ?: 0L)
@@ -240,6 +262,29 @@ internal fun SeriesDetailView(
             }
         }
 
+        if (availableQualities.size > 1) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = designStyle.screenPadding, vertical = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                FilterChip(
+                    selected = selectedQuality == null,
+                    onClick = { selectedQuality = null },
+                    label = { Text("All", style = MaterialTheme.typography.labelMedium) }
+                )
+                availableQualities.forEach { quality ->
+                    FilterChip(
+                        selected = selectedQuality == quality,
+                        onClick = { selectedQuality = if (selectedQuality == quality) null else quality },
+                        label = { Text(quality, style = MaterialTheme.typography.labelMedium) }
+                    )
+                }
+            }
+        }
+
         if (!isSelectionMode) {
             Button(
                 onClick = { onResumeNextEpisode(nextEp.video) },
@@ -275,7 +320,7 @@ internal fun SeriesDetailView(
             contentPadding = PaddingValues(designStyle.screenPadding),
             verticalArrangement = Arrangement.spacedBy(designStyle.itemSpacing)
         ) {
-            items(series.episodes, key = { it.video.id }) { ep ->
+            items(filteredEpisodes, key = { it.video.id }) { ep ->
                 val video = ep.video
                 val entry = MediaEntry.Video(video)
                 val uri = video.contentUri.toString()
@@ -329,4 +374,18 @@ private fun formatRemainingShort(remainingMs: Long): String {
     val hours = totalMin / 60L
     val mins = totalMin % 60L
     return if (hours > 0L) "${hours}h ${mins}m" else "${mins}m"
+}
+
+private fun extractEpisodeQualityTag(video: VideoItem): String? {
+    formatResolutionTag(video.width, video.height)?.let { return it }
+    val name = video.displayName.lowercase(java.util.Locale.US)
+    return when {
+        name.contains("2160p") || name.contains("4k") -> "4K"
+        name.contains("1440p") -> "1440p"
+        name.contains("1080p") -> "1080p"
+        name.contains("720p") -> "720p"
+        name.contains("480p") -> "480p"
+        name.contains("360p") -> "360p"
+        else -> null
+    }
 }
