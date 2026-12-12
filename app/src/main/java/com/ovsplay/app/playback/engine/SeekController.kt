@@ -7,17 +7,6 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-/**
- * Coordinates all seek inputs (scrub drag, horizontal swipe, double-tap accumulation,
- * skip buttons, and exact 'Jump to time') into one latest-only coalescing pipeline.
- *
- * Guarantees:
- * - Pure Long millisecond math throughout (zero Float drift).
- * - Clamps targets to `0 .. (duration - 1000ms)` only once the ACTIVE file's duration > 0.
- * - If status is IDLE, ENDED, or ERROR, triggers media reopen at target instead of dead queueing.
- * - Never holds a queued seek for longer than 3 seconds (`MAX_QUEUE_WAIT_MS = 3_000L`).
- * - Exposes seeking state for the non-blocking spinner and suppresses `TimeChanged` for 300ms post-seek.
- */
 class SeekController(
     private val scope: CoroutineScope,
     private val readStatus: () -> PlaybackStatus,
@@ -28,14 +17,16 @@ class SeekController(
     private val onPreviewPosition: (Long) -> Unit,
     private val onSeekingChanged: (Boolean) -> Unit,
     private val onReopenAtTarget: (targetMs: Long, caller: String) -> Unit,
-    private val onExecuteSeek: (targetMs: Long, fastSeek: Boolean) -> Unit,
-    private val readElapsedMs: () -> Long = { SystemClock.elapsedRealtime() }
+    private val onExecuteSeek: (targetMs: Long, fastSeek: Boolean, preferPreviousSync: Boolean) -> Unit,
+    private val readElapsedMs: () -> Long = { SystemClock.elapsedRealtime() },
+    private val readIsSeekInFlight: () -> Boolean = { false }
 ) {
 
     data class PendingSeek(
         val targetMs: Long,
         val exact: Boolean,
-        val clampWhenDurationKnown: Boolean = false
+        val clampWhenDurationKnown: Boolean = false,
+        val preferPreviousSync: Boolean = true
     )
 
     @Volatile
@@ -103,10 +94,6 @@ class SeekController(
         }
     }
 
-    /**
-     * Submits a seek request. Interactive scrub/swipe/skip use `exact = false` (fast keyframe seek);
-     * 'Jump to time' passes `exact = true`.
-     */
     fun submitSeek(positionMs: Long, exact: Boolean = false) {
         scrubDebounceJob?.cancel()
         scrubDebounceJob = null
@@ -116,18 +103,51 @@ class SeekController(
         doubleTapAccumulatedDeltaMs = 0L
 
         val hasDuration = readDurationMs() > 0L
+        val currentPos = readCurrentPositionMs()
         val target = if (hasDuration) clampTarget(positionMs) else positionMs.coerceAtLeast(0L)
         onPreviewPosition(target)
         dispatchOrQueue(
-            PendingSeek(targetMs = target, exact = exact, clampWhenDurationKnown = !hasDuration),
+            PendingSeek(
+                targetMs = target,
+                exact = exact,
+                clampWhenDurationKnown = !hasDuration,
+                preferPreviousSync = target < currentPos
+            ),
             source = if (exact) "JUMP_EXACT" else "SEEK_FAST"
         )
     }
 
     /**
-     * Submits a debounced live-scrub fast seek during continuous dragging.
+     * Executes a programmatic recovery/skip seek immediately without any debounce delay.
      */
+    fun submitRecoverySeek(positionMs: Long, exact: Boolean = false) {
+        scrubDebounceJob?.cancel()
+        scrubDebounceJob = null
+        doubleTapCommitJob?.cancel()
+        doubleTapCommitJob = null
+        queueTimeoutJob?.cancel()
+        queueTimeoutJob = null
+        queuedSeek = null
+        doubleTapAccumulatedTargetMs = null
+        doubleTapAccumulatedDeltaMs = 0L
+
+        val hasDuration = readDurationMs() > 0L
+        val target = if (hasDuration) clampTarget(positionMs) else positionMs.coerceAtLeast(0L)
+        onPreviewPosition(target)
+        dispatchOrQueue(
+            PendingSeek(
+                targetMs = target,
+                exact = exact,
+                clampWhenDurationKnown = !hasDuration,
+                preferPreviousSync = false
+            ),
+            source = "SEEK_RECOVERY"
+        )
+    }
+
     fun submitLiveScrub(positionMs: Long) {
+        scrubDebounceJob?.cancel()
+        scrubDebounceJob = null
         doubleTapCommitJob?.cancel()
         doubleTapCommitJob = null
         doubleTapAccumulatedTargetMs = null
@@ -136,59 +156,79 @@ class SeekController(
         val hasDuration = readDurationMs() > 0L
         val target = if (hasDuration) clampTarget(positionMs) else positionMs.coerceAtLeast(0L)
         onPreviewPosition(target)
-        scrubDebounceJob?.cancel()
-        scrubDebounceJob = scope.launch {
-            delay(SCRUB_DEBOUNCE_MS)
-            dispatchOrQueue(
-                PendingSeek(targetMs = target, exact = false, clampWhenDurationKnown = !hasDuration),
-                source = "LIVE_SCRUB"
-            )
-        }
     }
 
-    /**
-     * Accumulates rapid double-taps (+10s -> +20s -> +30s) and fires a single fast seek
-     * once taps settle. Returns `(totalDeltaMs, targetMs)` using pure Long math.
-     */
     fun submitAccumulatedDoubleTap(stepDeltaMs: Long): Pair<Long, Long> {
         scrubDebounceJob?.cancel()
         scrubDebounceJob = null
 
+        val isContinuingBurst = doubleTapCommitJob?.isActive == true
         val base = doubleTapAccumulatedTargetMs
             ?: queuedSeek?.targetMs
-            ?: readCurrentPositionMs()
+            ?: if (readIsSeekInFlight() || isInPostSeekIgnoreWindow()) lastDispatchedTargetMs else readCurrentPositionMs()
         val hasDuration = readDurationMs() > 0L
         val rawNext = (base + stepDeltaMs).coerceAtLeast(0L)
         val nextTarget = if (hasDuration) clampTarget(rawNext) else rawNext
         doubleTapAccumulatedTargetMs = nextTarget
         doubleTapAccumulatedDeltaMs += stepDeltaMs
         val totalDeltaMs = doubleTapAccumulatedDeltaMs
+        val preferPrevSync = totalDeltaMs < 0L
         onPreviewPosition(nextTarget)
 
-        doubleTapCommitJob?.cancel()
-        doubleTapCommitJob = scope.launch {
-            delay(DOUBLE_TAP_COMMIT_DELAY_MS)
-            val commitTarget = doubleTapAccumulatedTargetMs ?: nextTarget
-            doubleTapAccumulatedTargetMs = null
-            doubleTapAccumulatedDeltaMs = 0L
+        if (!isContinuingBurst) {
             dispatchOrQueue(
                 PendingSeek(
-                    targetMs = commitTarget,
+                    targetMs = nextTarget,
                     exact = false,
-                    clampWhenDurationKnown = readDurationMs() <= 0L
+                    clampWhenDurationKnown = !hasDuration,
+                    preferPreviousSync = preferPrevSync
                 ),
-                source = "DOUBLE_TAP"
+                source = "DOUBLE_TAP_IMMEDIATE"
             )
+            doubleTapCommitJob?.cancel()
+            doubleTapCommitJob = scope.launch {
+                delay(DOUBLE_TAP_COMMIT_DELAY_MS)
+                val finalTarget = doubleTapAccumulatedTargetMs
+                val finalDelta = doubleTapAccumulatedDeltaMs
+                doubleTapAccumulatedTargetMs = null
+                doubleTapAccumulatedDeltaMs = 0L
+                if (finalTarget != null && finalTarget != lastDispatchedTargetMs) {
+                    dispatchOrQueue(
+                        PendingSeek(
+                            targetMs = finalTarget,
+                            exact = false,
+                            clampWhenDurationKnown = readDurationMs() <= 0L,
+                            preferPreviousSync = finalDelta < 0L
+                        ),
+                        source = "DOUBLE_TAP"
+                    )
+                }
+            }
+        } else {
+            doubleTapCommitJob?.cancel()
+            doubleTapCommitJob = scope.launch {
+                delay(DOUBLE_TAP_COMMIT_DELAY_MS)
+                val commitTarget = doubleTapAccumulatedTargetMs ?: nextTarget
+                val finalDelta = doubleTapAccumulatedDeltaMs
+                doubleTapAccumulatedTargetMs = null
+                doubleTapAccumulatedDeltaMs = 0L
+                dispatchOrQueue(
+                    PendingSeek(
+                        targetMs = commitTarget,
+                        exact = false,
+                        clampWhenDurationKnown = readDurationMs() <= 0L,
+                        preferPreviousSync = finalDelta < 0L
+                    ),
+                    source = "DOUBLE_TAP"
+                )
+            }
         }
         return totalDeltaMs to nextTarget
     }
 
-    /**
-     * Called when playback reaches PLAYING / Buffering(100%) / LengthChanged / SeekableChanged(true).
-     */
     fun flushQueuedSeekIfReady() {
         val pending = queuedSeek ?: return
-        if (!canSeekImmediately()) return
+        if (!canSeekImmediately() || readIsSeekInFlight()) return
         val dur = readDurationMs()
         if (pending.clampWhenDurationKnown && dur <= 0L) {
             return
@@ -204,10 +244,6 @@ class SeekController(
         executeNow(resolved, source = "QUEUED_FLUSH")
     }
 
-    /**
-     * Queues an explicit resume position WITHOUT clamping against stale previous media duration.
-     * Clamps only once the NEW media's duration is known (> 0).
-     */
     fun queueInitialSeek(positionMs: Long, exact: Boolean = true) {
         if (positionMs <= 0L) return
         val rawTarget = positionMs.coerceAtLeast(0L)
@@ -228,13 +264,15 @@ class SeekController(
     fun currentTrackingPositionMs(fallbackMs: Long): Long {
         return doubleTapAccumulatedTargetMs
             ?: queuedSeek?.targetMs
-            ?: if (isInPostSeekIgnoreWindow()) lastDispatchedTargetMs else fallbackMs
+            ?: if (readIsSeekInFlight() || isInPostSeekIgnoreWindow()) lastDispatchedTargetMs else fallbackMs
     }
 
     private fun canSeekImmediately(): Boolean {
         val status = readStatus()
-        if (!readIsSeekable()) return false
-        return status == PlaybackStatus.PLAYING || status == PlaybackStatus.PAUSED
+        if (!readIsSeekable() && readDurationMs() <= 0L) return false
+        return status == PlaybackStatus.PLAYING ||
+            status == PlaybackStatus.PAUSED ||
+            status == PlaybackStatus.BUFFERING
     }
 
     private fun dispatchOrQueue(req: PendingSeek, source: String) {
@@ -255,13 +293,13 @@ class SeekController(
             return
         }
 
-        if (!canSeekImmediately()) {
+        if (!canSeekImmediately() || readIsSeekInFlight()) {
             queuedSeek = req
             onSeekingChanged(true)
             startQueueTimeout(source)
             PlaybackDiagnosticLog.record(
                 "SEEK",
-                "Queued [$source] target=${req.targetMs}ms (status=$status, seekable=${readIsSeekable()})"
+                "Queued [$source] target=${req.targetMs}ms (status=$status, seekable=${readIsSeekable()}, inFlight=${readIsSeekInFlight()})"
             )
             return
         }
@@ -279,11 +317,19 @@ class SeekController(
             val stale = queuedSeek
             if (stale != null) {
                 queuedSeek = null
-                onSeekingChanged(false)
-                PlaybackDiagnosticLog.record(
-                    "SEEK",
-                    "Dropped queued seek after ${MAX_QUEUE_WAIT_MS}ms timeout [$source] target=${stale.targetMs}ms (status=${readStatus()}, seekable=${readIsSeekable()})"
-                )
+                if (canSeekImmediately()) {
+                    PlaybackDiagnosticLog.record(
+                        "SEEK",
+                        "Flushing coalesced seek after ${MAX_QUEUE_WAIT_MS}ms in-flight wait [$source] target=${stale.targetMs}ms"
+                    )
+                    executeNow(stale, source = "${source}_TIMEOUT_FLUSH")
+                } else {
+                    onSeekingChanged(false)
+                    PlaybackDiagnosticLog.record(
+                        "SEEK",
+                        "Dropped queued seek after ${MAX_QUEUE_WAIT_MS}ms timeout [$source] target=${stale.targetMs}ms (status=${readStatus()}, seekable=${readIsSeekable()})"
+                    )
+                }
             }
         }
     }
@@ -300,16 +346,15 @@ class SeekController(
         onSeekingChanged(true)
         PlaybackDiagnosticLog.record(
             "SEEK",
-            "Exec [$source] target=${finalTarget}ms fast=$fastSeek dur=${readDurationMs()}ms"
+            "Exec [$source] target=${finalTarget}ms fast=$fastSeek prevSync=${req.preferPreviousSync} dur=${readDurationMs()}ms"
         )
-        onExecuteSeek(finalTarget, fastSeek)
+        onExecuteSeek(finalTarget, fastSeek, req.preferPreviousSync)
     }
 
     companion object {
-        const val POST_SEEK_IGNORE_MS = 300L
-        const val MAX_QUEUE_WAIT_MS = 3_000L
-        private const val SCRUB_DEBOUNCE_MS = 180L
-        private const val DOUBLE_TAP_COMMIT_DELAY_MS = 450L
+        const val POST_SEEK_IGNORE_MS = 750L
+        const val MAX_QUEUE_WAIT_MS = 1_500L
+        private const val DOUBLE_TAP_COMMIT_DELAY_MS = 130L
         private const val END_SAFETY_MARGIN_MS = 1_000L
     }
 }

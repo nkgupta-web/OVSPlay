@@ -7,12 +7,18 @@ import coil.ImageLoader
 import coil.ImageLoaderFactory
 import coil.decode.VideoFrameDecoder
 import com.ovsplay.app.core.preferences.UserPreferencesRepository
+import com.ovsplay.app.core.preferences.UserSettings
 import com.ovsplay.app.core.security.AppLockManager
 import com.ovsplay.app.core.updater.GitHubUpdateManager
 import com.ovsplay.app.data.local.repository.MediaRepository
 import com.ovsplay.app.data.local.vault.PrivateVaultStorage
 import com.ovsplay.app.playback.engine.Media3PlaybackEngine
 import com.ovsplay.app.playback.repository.PlaybackRepository
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 
 class OVSPlayApplication : Application(), ImageLoaderFactory {
 
@@ -38,6 +44,15 @@ class OVSPlayApplication : Application(), ImageLoaderFactory {
     lateinit var privateVaultStorage: PrivateVaultStorage
         private set
 
+    @Volatile
+    var cachedInitialSettings: UserSettings? = null
+        private set
+
+    lateinit var initialSettingsDeferred: Deferred<UserSettings>
+        private set
+
+    private val appInitScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
     override fun onCreate() {
         appCreateStartElapsedMs = SystemClock.elapsedRealtime()
         super.onCreate()
@@ -59,6 +74,10 @@ class OVSPlayApplication : Application(), ImageLoaderFactory {
             )
         }
         preferencesRepository = UserPreferencesRepository(this)
+        initialSettingsDeferred = appInitScope.async {
+            preferencesRepository.resolveInitialSettings(this@OVSPlayApplication)
+                .also { cachedInitialSettings = it }
+        }
         privateVaultStorage = PrivateVaultStorage(this)
         mediaRepository = MediaRepository(
             context = this,

@@ -88,6 +88,7 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
 import com.ovsplay.app.core.preferences.UserPlaylist
 import com.ovsplay.app.domain.model.FolderGroup
+import com.ovsplay.app.ui.theme.LocalDesignStyle
 import java.io.File
 import java.util.Date
 
@@ -115,13 +116,13 @@ internal fun SelectionTopBar(
             Icon(
                 imageVector = Icons.Rounded.Close,
                 contentDescription = "Clear selection",
-                tint = Color.White
+                tint = MaterialTheme.colorScheme.onBackground
             )
         }
         Text(
             text = "$selectedCount / $totalCount Selected",
             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-            color = Color.White,
+            color = MaterialTheme.colorScheme.onBackground,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier
@@ -133,13 +134,13 @@ internal fun SelectionTopBar(
                 Icon(
                     imageVector = Icons.Rounded.MoreVert,
                     contentDescription = "Selection options",
-                    tint = Color.White
+                    tint = MaterialTheme.colorScheme.onBackground
                 )
             }
             DropdownMenu(
                 expanded = menuExpanded,
                 onDismissRequest = { menuExpanded = false },
-                containerColor = Color(0xFF16161B)
+                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
             ) {
                 DropdownMenuItem(
                     text = {
@@ -200,8 +201,8 @@ internal fun SelectionBottomActionBar(
     onDelete: () -> Unit
 ) {
     Surface(
-        color = Color(0xFF101015),
-        border = BorderStroke(1.dp, Color(0xFF22222A)),
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
         modifier = Modifier.fillMaxWidth()
     ) {
         Row(
@@ -215,7 +216,7 @@ internal fun SelectionBottomActionBar(
             BottomToolbarAction(
                 icon = Icons.Rounded.DoneAll,
                 label = if (allSelected) "Deselect" else "All",
-                tint = if (allSelected) MaterialTheme.colorScheme.primary else Color.White,
+                tint = if (allSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                 onClick = onSelectAllToggle,
                 modifier = Modifier.weight(1f)
             )
@@ -269,7 +270,7 @@ private fun BottomToolbarAction(
     icon: ImageVector,
     label: String,
     enabled: Boolean = true,
-    tint: Color = Color.White,
+    tint: Color = MaterialTheme.colorScheme.onSurface,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -295,7 +296,7 @@ private fun BottomToolbarAction(
             maxLines = 1,
             softWrap = false,
             overflow = TextOverflow.Clip,
-            color = if (tint == Color.White) Color(0xFFD4D4DC) else tint,
+            color = tint,
             textAlign = TextAlign.Center
         )
     }
@@ -311,11 +312,11 @@ internal fun SelectionCheckBadge(
             .size(22.dp)
             .clip(CircleShape)
             .background(
-                if (isSelected) MaterialTheme.colorScheme.primary else Color.Black.copy(alpha = 0.65f)
+                if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.scrim.copy(alpha = 0.65f)
             )
             .border(
                 width = 1.5.dp,
-                color = if (isSelected) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.85f),
+                color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.85f),
                 shape = CircleShape
             ),
         contentAlignment = Alignment.Center
@@ -324,7 +325,7 @@ internal fun SelectionCheckBadge(
             Icon(
                 imageVector = Icons.Rounded.Check,
                 contentDescription = "Selected",
-                tint = Color.White,
+                tint = MaterialTheme.colorScheme.onPrimary,
                 modifier = Modifier.size(14.dp)
             )
         }
@@ -520,7 +521,7 @@ internal fun FolderPickerBottomSheet(
                                     Text(
                                         text = folder.name,
                                         style = MaterialTheme.typography.titleSmall,
-                                        color = Color.White,
+                                        color = MaterialTheme.colorScheme.onSurface,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
@@ -552,10 +553,12 @@ internal fun AddToPlaylistBottomSheet(
 ) {
     var playlistName by remember { mutableStateOf("") }
 
+    val designStyle = LocalDesignStyle.current
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = MaterialTheme.colorScheme.surfaceContainer
+        shape = RoundedCornerShape(topStart = designStyle.sheetCornerRadius, topEnd = designStyle.sheetCornerRadius),
+        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
     ) {
         Column(
             modifier = Modifier
@@ -568,7 +571,7 @@ internal fun AddToPlaylistBottomSheet(
             Text(
                 text = "Add $selectedCount Item(s) to Playlist",
                 style = MaterialTheme.typography.titleLarge,
-                color = Color.White
+                color = MaterialTheme.colorScheme.onSurface
             )
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -625,7 +628,7 @@ internal fun AddToPlaylistBottomSheet(
                                 )
                                 Spacer(modifier = Modifier.width(12.dp))
                                 Column(modifier = Modifier.weight(1f)) {
-                                    Text(pl.name, style = MaterialTheme.typography.titleSmall, color = Color.White)
+                                    Text(pl.name, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
                                     Text(
                                         "${pl.itemUris.size} item(s)",
                                         style = MaterialTheme.typography.labelSmall,
@@ -676,7 +679,7 @@ internal fun BatchDeleteConfirmDialog(
                 onClick = onDeletePermanently,
                 colors = ButtonDefaults.buttonColors(
                     containerColor = MaterialTheme.colorScheme.error,
-                    contentColor = Color.White
+                    contentColor = MaterialTheme.colorScheme.onError
                 )
             ) {
                 Text("Delete ($sizeText)")

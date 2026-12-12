@@ -49,8 +49,6 @@ import androidx.fragment.app.FragmentActivity
 import com.ovsplay.app.core.security.AppLockManager
 import kotlinx.coroutines.delay
 
-private val LOCK_KEY_BG = Color(0xFF1A1A20)
-private val LOCK_TEXT_MUTED = Color(0xFFA0A0A8)
 private const val PRIVATE_PIN_LENGTH = 4
 
 @Composable
@@ -129,7 +127,7 @@ fun PrivateFolderPinScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black)
+            .background(MaterialTheme.colorScheme.background)
             .statusBarsPadding()
             .navigationBarsPadding()
             .padding(horizontal = 24.dp, vertical = 14.dp)
@@ -141,7 +139,7 @@ fun PrivateFolderPinScreen(
             Icon(
                 imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
                 contentDescription = "Back",
-                tint = Color.White
+                tint = MaterialTheme.colorScheme.onBackground
             )
         }
 
@@ -153,14 +151,14 @@ fun PrivateFolderPinScreen(
         ) {
             Surface(
                 shape = RoundedCornerShape(22.dp),
-                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                color = MaterialTheme.colorScheme.primaryContainer,
                 modifier = Modifier.size(60.dp)
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Icon(
                         imageVector = Icons.Rounded.Lock,
                         contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
+                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
                         modifier = Modifier.size(28.dp)
                     )
                 }
@@ -170,7 +168,7 @@ fun PrivateFolderPinScreen(
             Text(
                 text = title,
                 style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
-                color = Color.White,
+                color = MaterialTheme.colorScheme.onBackground,
                 textAlign = TextAlign.Center
             )
             Spacer(modifier = Modifier.height(6.dp))
@@ -182,7 +180,11 @@ fun PrivateFolderPinScreen(
             Text(
                 text = statusText,
                 style = MaterialTheme.typography.bodyMedium,
-                color = if (isLockedOut || errorMessage != null) MaterialTheme.colorScheme.error else LOCK_TEXT_MUTED,
+                color = if (isLockedOut || errorMessage != null) {
+                    MaterialTheme.colorScheme.error
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
                 textAlign = TextAlign.Center
             )
 
@@ -288,7 +290,7 @@ fun PrivatePinSetupScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color.Black)
+            .background(MaterialTheme.colorScheme.background)
             .statusBarsPadding()
             .navigationBarsPadding()
             .padding(horizontal = 24.dp, vertical = 14.dp)
@@ -309,7 +311,7 @@ fun PrivatePinSetupScreen(
             Icon(
                 imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
                 contentDescription = "Back",
-                tint = Color.White
+                tint = MaterialTheme.colorScheme.onBackground
             )
         }
 
@@ -321,14 +323,14 @@ fun PrivatePinSetupScreen(
         ) {
             Surface(
                 shape = RoundedCornerShape(22.dp),
-                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                color = MaterialTheme.colorScheme.primaryContainer,
                 modifier = Modifier.size(60.dp)
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Icon(
                         imageVector = Icons.Rounded.Lock,
                         contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
+                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
                         modifier = Modifier.size(28.dp)
                     )
                 }
@@ -343,14 +345,14 @@ fun PrivatePinSetupScreen(
                     else -> "Set 4-digit PIN"
                 },
                 style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
-                color = Color.White,
+                color = MaterialTheme.colorScheme.onBackground,
                 textAlign = TextAlign.Center
             )
             Spacer(modifier = Modifier.height(6.dp))
             Text(
                 text = errorMessage ?: if (isConfirmStep) "Re-enter PIN to confirm" else "Create a PIN for Private Folder",
                 style = MaterialTheme.typography.bodyMedium,
-                color = if (errorMessage != null) MaterialTheme.colorScheme.error else LOCK_TEXT_MUTED,
+                color = if (errorMessage != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center
             )
 
@@ -405,9 +407,9 @@ fun PrivatePinSetupScreen(
                 Surface(
                     shape = RoundedCornerShape(999.dp),
                     color = if (enableBiometric) {
-                        MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+                        MaterialTheme.colorScheme.primaryContainer
                     } else {
-                        Color(0xFF16161B)
+                        MaterialTheme.colorScheme.surfaceContainerHigh
                     },
                     modifier = Modifier
                         .clip(RoundedCornerShape(999.dp))
@@ -420,14 +422,14 @@ fun PrivatePinSetupScreen(
                         Icon(
                             imageVector = Icons.Rounded.Fingerprint,
                             contentDescription = "Toggle fingerprint unlock",
-                            tint = if (enableBiometric) MaterialTheme.colorScheme.primary else LOCK_TEXT_MUTED,
+                            tint = if (enableBiometric) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(20.dp)
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
                             text = if (enableBiometric) "Fingerprint Unlock: ON" else "Fingerprint Unlock: OFF",
                             style = MaterialTheme.typography.labelLarge,
-                            color = if (enableBiometric) MaterialTheme.colorScheme.primary else LOCK_TEXT_MUTED
+                            color = if (enableBiometric) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 }
@@ -453,7 +455,7 @@ private fun PinDotIndicatorRow(
                     .clip(CircleShape)
                     .background(
                         if (filled) MaterialTheme.colorScheme.primary
-                        else Color(0xFF2B2B33)
+                        else MaterialTheme.colorScheme.outline
                     )
             )
         }
@@ -506,7 +508,7 @@ private fun KeypadCircleButton(
 ) {
     Surface(
         shape = CircleShape,
-        color = LOCK_KEY_BG,
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
         modifier = Modifier
             .size(68.dp)
             .clip(CircleShape)
@@ -516,7 +518,7 @@ private fun KeypadCircleButton(
             Text(
                 text = label,
                 style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Medium),
-                color = Color.White
+                color = MaterialTheme.colorScheme.onSurface
             )
         }
     }
@@ -526,13 +528,13 @@ private fun KeypadCircleButton(
 private fun KeypadIconButton(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     contentDescription: String,
-    tint: Color = Color.White,
+    tint: Color = MaterialTheme.colorScheme.onSurface,
     enabled: Boolean = true,
     onClick: () -> Unit
 ) {
     Surface(
         shape = CircleShape,
-        color = LOCK_KEY_BG,
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
         modifier = Modifier
             .size(68.dp)
             .clip(CircleShape)

@@ -8,10 +8,13 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.ovsplay.app.core.permissions.MediaPermissionState
 import com.ovsplay.app.core.permissions.MediaPermissionStatus
+import com.ovsplay.app.core.preferences.BadgePreferences
 import com.ovsplay.app.core.preferences.ResumePositionEntry
 import com.ovsplay.app.core.preferences.UserPreferencesRepository
 import com.ovsplay.app.core.preferences.UserPlaylist
 import com.ovsplay.app.core.preferences.UserSettings
+import com.ovsplay.app.ui.theme.LayoutPreset
+import com.ovsplay.app.ui.theme.ThumbnailSize
 import com.ovsplay.app.core.security.AppLockManager
 import com.ovsplay.app.core.updater.GitHubUpdateManager
 import com.ovsplay.app.core.updater.UpdateCheckState
@@ -54,6 +57,7 @@ enum class HomeTab(val label: String) {
     VIDEOS("Videos"),
     FOLDERS("Folders"),
     AUDIO("Audio"),
+    MORE("More"),
     VAULT("Vault")
 }
 
@@ -68,10 +72,84 @@ enum class VideoFilterPreset(val label: String) {
 
 enum class AudioSubTab(val label: String) {
     SONGS("Songs"),
+    ALBUMS("Albums"),
+    ARTISTS("Artists"),
     FOLDERS("Folders"),
-    FAVORITES("Favorites"),
     PLAYLISTS("Playlists"),
+    FAVORITES("Favorites"),
     RECENT("Recent")
+}
+
+fun shouldIncludeAudioItem(
+    durationMs: Long,
+    folderKey: String,
+    hideShortClips: Boolean,
+    excludedFolderKeys: Set<String>,
+    minDurationMs: Long = 30_000L
+): Boolean {
+    val notExcluded = folderKey !in excludedFolderKeys
+    val passesDuration = !hideShortClips || durationMs <= 0L || durationMs >= minDurationMs
+    return notExcluded && passesDuration
+}
+
+fun filterLibraryAudios(
+    audios: List<AudioItem>,
+    hideShortClips: Boolean,
+    excludedFolderKeys: Set<String>,
+    minDurationMs: Long = 30_000L
+): List<AudioItem> {
+    return audios.filter { audio ->
+        shouldIncludeAudioItem(
+            durationMs = audio.durationMs,
+            folderKey = audio.folderKey,
+            hideShortClips = hideShortClips,
+            excludedFolderKeys = excludedFolderKeys,
+            minDurationMs = minDurationMs
+        )
+    }
+}
+
+data class AudioCollectionGroup(
+    val key: String,
+    val title: String,
+    val subtitle: String?,
+    val audios: List<AudioItem>
+)
+
+enum class HomeBackAction {
+    DISMISS_MODAL_OR_DIALOG,
+    EXIT_MULTI_SELECT,
+    CLOSE_SEARCH,
+    EXIT_PRIVATE_VAULT_FOLDER,
+    EXIT_PRIVATE_VAULT,
+    POP_SERIES_DETAIL,
+    POP_FOLDER_DETAIL,
+    POP_AUDIO_SUB_DETAIL,
+    RETURN_TO_VIDEOS_TAB,
+    ALLOW_SYSTEM_EXIT
+}
+
+fun resolveHomeBackAction(
+    hasActiveModalOrDialog: Boolean,
+    isSelectionMode: Boolean,
+    isSearchOpen: Boolean,
+    isPrivateVaultUnlocked: Boolean,
+    hasPrivateVaultFolder: Boolean,
+    hasActiveSeries: Boolean,
+    hasActiveFolder: Boolean,
+    hasActiveAudioDetail: Boolean,
+    selectedTab: HomeTab
+): HomeBackAction = when {
+    hasActiveModalOrDialog -> HomeBackAction.DISMISS_MODAL_OR_DIALOG
+    isSelectionMode -> HomeBackAction.EXIT_MULTI_SELECT
+    isSearchOpen -> HomeBackAction.CLOSE_SEARCH
+    isPrivateVaultUnlocked && hasPrivateVaultFolder -> HomeBackAction.EXIT_PRIVATE_VAULT_FOLDER
+    isPrivateVaultUnlocked -> HomeBackAction.EXIT_PRIVATE_VAULT
+    selectedTab == HomeTab.VIDEOS && hasActiveSeries -> HomeBackAction.POP_SERIES_DETAIL
+    hasActiveFolder -> HomeBackAction.POP_FOLDER_DETAIL
+    selectedTab == HomeTab.AUDIO && hasActiveAudioDetail -> HomeBackAction.POP_AUDIO_SUB_DETAIL
+    selectedTab != HomeTab.VIDEOS -> HomeBackAction.RETURN_TO_VIDEOS_TAB
+    else -> HomeBackAction.ALLOW_SYSTEM_EXIT
 }
 
 enum class HomeViewMode {
@@ -155,6 +233,8 @@ data class HomeUiState(
     val audioSubTab: AudioSubTab = AudioSubTab.SONGS,
     val selectedFolderKey: String? = null,
     val selectedAudioFolderKey: String? = null,
+    val selectedAudioAlbumKey: String? = null,
+    val selectedAudioArtistKey: String? = null,
     val selectedPlaylistId: String? = null,
     val selectedSeriesKey: String? = null,
     val continueWatching: List<ContinueWatchingItem> = emptyList(),
@@ -164,7 +244,12 @@ data class HomeUiState(
     val videoProgressByUri: Map<String, ResumePositionEntry> = emptyMap(),
     val audios: List<AudioItem> = emptyList(),
     val audioFolders: List<FolderGroup> = emptyList(),
+    val allAudioFolders: List<FolderGroup> = emptyList(),
     val activeAudioFolder: FolderGroup? = null,
+    val audioAlbums: List<AudioCollectionGroup> = emptyList(),
+    val activeAudioAlbum: AudioCollectionGroup? = null,
+    val audioArtists: List<AudioCollectionGroup> = emptyList(),
+    val activeAudioArtist: AudioCollectionGroup? = null,
     val favoriteAudios: List<AudioItem> = emptyList(),
     val recentAudios: List<AudioItem> = emptyList(),
     val activeAudioPlaylist: UserPlaylist? = null,
@@ -214,6 +299,8 @@ private data class HomeFilterControls(
     val audioSubTab: AudioSubTab = AudioSubTab.SONGS,
     val selectedFolderKey: String? = null,
     val selectedAudioFolderKey: String? = null,
+    val selectedAudioAlbumKey: String? = null,
+    val selectedAudioArtistKey: String? = null,
     val selectedPlaylistId: String? = null,
     val selectedSeriesKey: String? = null,
     val isPrivateVaultUnlocked: Boolean = false,
@@ -342,16 +429,45 @@ class HomeViewModel(
             else -> sortVideos(rawFilteredVideos, ctrl.sortConfig)
         }
 
+        val publicUnfilteredAudios = lib.audios.filter { audio ->
+            audio.folderKey !in lockedFolderSet && audio.contentUri.toString() !in lockedMediaSet
+        }
+        val allAudioFolders = sortFolders(
+            publicUnfilteredAudios
+                .groupBy { it.folderKey }
+                .map { (folderKey, tracks) ->
+                    val first = tracks.first()
+                    FolderGroup(
+                        folderKey = folderKey,
+                        name = first.folderName,
+                        origin = first.sourceInfo.origin,
+                        relativePath = first.sourceInfo.relativePath,
+                        safTreeUri = first.sourceInfo.safTreeUri,
+                        videoCount = 0,
+                        audioCount = tracks.size,
+                        totalSizeBytes = tracks.sumOf { it.sizeBytes },
+                        latestModifiedSec = tracks.maxOfOrNull { it.dateModifiedSec } ?: 0L,
+                        isSafUnavailable = false,
+                        safErrorReason = null,
+                        videos = emptyList(),
+                        audios = tracks
+                    )
+                },
+            ctrl.sortConfig
+        )
+
         val filteredAudios = sortAudios(
-            lib.audios.filter { audio ->
-                audio.folderKey !in lockedFolderSet &&
-                    audio.contentUri.toString() !in lockedMediaSet &&
-                    (query.isEmpty() ||
-                        audio.title.contains(query, ignoreCase = true) ||
-                        audio.displayName.contains(query, ignoreCase = true) ||
-                        (audio.artist?.contains(query, ignoreCase = true) == true) ||
-                        (audio.album?.contains(query, ignoreCase = true) == true) ||
-                        audio.folderName.contains(query, ignoreCase = true))
+            filterLibraryAudios(
+                audios = publicUnfilteredAudios,
+                hideShortClips = settings.hideShortAudioClips,
+                excludedFolderKeys = settings.excludedAudioFolderKeys
+            ).filter { audio ->
+                query.isEmpty() ||
+                    audio.title.contains(query, ignoreCase = true) ||
+                    audio.displayName.contains(query, ignoreCase = true) ||
+                    (audio.artist?.contains(query, ignoreCase = true) == true) ||
+                    (audio.album?.contains(query, ignoreCase = true) == true) ||
+                    audio.folderName.contains(query, ignoreCase = true)
             },
             ctrl.sortConfig
         )
@@ -523,6 +639,43 @@ class HomeViewModel(
                 lib.hiddenAudios.map { MediaEntry.Audio(it) }
             ).sortedBy { it.title.lowercase() }
 
+        val audioAlbums = filteredAudios
+            .groupBy { it.album?.trim()?.takeIf { a -> a.isNotBlank() } ?: "Unknown Album" }
+            .map { (albumName, tracks) ->
+                val artistLabel = tracks.mapNotNull { it.artist?.trim()?.takeIf { a -> a.isNotBlank() } }
+                    .distinct()
+                    .take(2)
+                    .joinToString(", ")
+                    .ifBlank { null }
+                AudioCollectionGroup(
+                    key = "album_${albumName.lowercase()}",
+                    title = albumName,
+                    subtitle = artistLabel,
+                    audios = tracks
+                )
+            }
+            .sortedBy { it.title.lowercase() }
+        val activeAudioAlbum = ctrl.selectedAudioAlbumKey?.let { key ->
+            audioAlbums.firstOrNull { it.key == key }
+        }
+
+        val audioArtists = filteredAudios
+            .groupBy { it.artist?.trim()?.takeIf { a -> a.isNotBlank() } ?: "Unknown Artist" }
+            .map { (artistName, tracks) ->
+                val albumCount = tracks.mapNotNull { it.album?.trim()?.takeIf { a -> a.isNotBlank() } }.distinct().size
+                val sub = if (albumCount > 0) "$albumCount album${if (albumCount == 1) "" else "s"}" else null
+                AudioCollectionGroup(
+                    key = "artist_${artistName.lowercase()}",
+                    title = artistName,
+                    subtitle = sub,
+                    audios = tracks
+                )
+            }
+            .sortedBy { it.title.lowercase() }
+        val activeAudioArtist = ctrl.selectedAudioArtistKey?.let { key ->
+            audioArtists.firstOrNull { it.key == key }
+        }
+
         return HomeUiState(
             permissionStatus = lib.permissionStatus,
             selectedTab = ctrl.selectedTab,
@@ -533,6 +686,8 @@ class HomeViewModel(
             audioSubTab = ctrl.audioSubTab,
             selectedFolderKey = if (rawActiveFolder != null) ctrl.selectedFolderKey else null,
             selectedAudioFolderKey = activeAudioFolder?.folderKey,
+            selectedAudioAlbumKey = activeAudioAlbum?.key,
+            selectedAudioArtistKey = activeAudioArtist?.key,
             selectedPlaylistId = activeAudioPlaylist?.id,
             selectedSeriesKey = activeSeries?.seriesKey,
             continueWatching = continueWatching,
@@ -542,7 +697,12 @@ class HomeViewModel(
             videoProgressByUri = videoProgressByUri,
             audios = filteredAudios,
             audioFolders = audioFolders,
+            allAudioFolders = allAudioFolders,
             activeAudioFolder = activeAudioFolder,
+            audioAlbums = audioAlbums,
+            activeAudioAlbum = activeAudioAlbum,
+            audioArtists = audioArtists,
+            activeAudioArtist = activeAudioArtist,
             favoriteAudios = favoriteAudios,
             recentAudios = recentAudios,
             activeAudioPlaylist = activeAudioPlaylist,
@@ -591,6 +751,8 @@ class HomeViewModel(
             it.copy(
                 audioSubTab = subTab,
                 selectedAudioFolderKey = null,
+                selectedAudioAlbumKey = null,
+                selectedAudioArtistKey = null,
                 selectedPlaylistId = null
             )
         }
@@ -604,6 +766,44 @@ class HomeViewModel(
         controls.update { it.copy(selectedAudioFolderKey = null) }
     }
 
+    fun onAudioAlbumClicked(albumKey: String) {
+        controls.update { it.copy(selectedAudioAlbumKey = albumKey) }
+    }
+
+    fun onBackFromAudioAlbum() {
+        controls.update { it.copy(selectedAudioAlbumKey = null) }
+    }
+
+    fun onAudioArtistClicked(artistKey: String) {
+        controls.update { it.copy(selectedAudioArtistKey = artistKey) }
+    }
+
+    fun onBackFromAudioArtist() {
+        controls.update { it.copy(selectedAudioArtistKey = null) }
+    }
+
+    fun onToggleHideShortAudioClips(enabled: Boolean) {
+        viewModelScope.launch {
+            preferencesRepository.updateHideShortAudioClips(enabled)
+        }
+    }
+
+    fun onToggleExcludedAudioFolder(folderKey: String) {
+        viewModelScope.launch {
+            preferencesRepository.toggleExcludedAudioFolderKey(folderKey)
+        }
+    }
+
+    suspend fun exportPlaylistsJson(): String = preferencesRepository.exportPlaylistsJson()
+
+    fun importPlaylistsJson(rawJson: String) {
+        viewModelScope.launch {
+            val count = preferencesRepository.importPlaylistsJson(rawJson)
+            val msg = if (count > 0) "Imported $count playlist(s)." else "No valid playlists found in file."
+            _events.emit(HomeEvent.ShowMessage(msg))
+        }
+    }
+
     fun onPlaylistClicked(playlistId: String) {
         controls.update { it.copy(selectedPlaylistId = playlistId) }
     }
@@ -615,6 +815,51 @@ class HomeViewModel(
     fun onShowVaultInBottomBarToggled(enabled: Boolean) {
         viewModelScope.launch {
             preferencesRepository.updateShowVaultInBottomBar(enabled)
+        }
+    }
+
+    fun updateShowTopBarLogo(show: Boolean) {
+        viewModelScope.launch {
+            preferencesRepository.updateShowTopBarLogo(show)
+        }
+    }
+
+    fun updateShowTopBarBrandName(show: Boolean) {
+        viewModelScope.launch {
+            preferencesRepository.updateShowTopBarBrandName(show)
+        }
+    }
+
+    fun onVideosLayoutSelected(layout: LayoutPreset) {
+        controls.update {
+            it.copy(viewMode = if (layout == LayoutPreset.GRID) HomeViewMode.GRID else HomeViewMode.LIST)
+        }
+        viewModelScope.launch {
+            preferencesRepository.updateVideosLayout(layout)
+        }
+    }
+
+    fun onFoldersLayoutSelected(layout: LayoutPreset) {
+        viewModelScope.launch {
+            preferencesRepository.updateFoldersLayout(layout)
+        }
+    }
+
+    fun onAudioLayoutSelected(layout: LayoutPreset) {
+        viewModelScope.launch {
+            preferencesRepository.updateAudioLayout(layout)
+        }
+    }
+
+    fun onThumbnailSizeSelected(size: ThumbnailSize) {
+        viewModelScope.launch {
+            preferencesRepository.updateThumbnailSize(size)
+        }
+    }
+
+    fun onBadgePreferencesChanged(badges: BadgePreferences) {
+        viewModelScope.launch {
+            preferencesRepository.updateBadgePreferences(badges)
         }
     }
 
@@ -688,9 +933,32 @@ class HomeViewModel(
     }
 
     fun onToggleViewMode() {
+        val currentState = uiState.value
+        val appearance = currentState.userSettings.appearance
+        val activeLayout = when (currentState.selectedTab) {
+            HomeTab.FOLDERS -> appearance.foldersLayout
+            HomeTab.AUDIO -> appearance.audioLayout
+            else -> appearance.videosLayout
+        }
+        val nextLayout = if (activeLayout == com.ovsplay.app.ui.theme.LayoutPreset.GRID) {
+            com.ovsplay.app.ui.theme.LayoutPreset.LIST
+        } else {
+            com.ovsplay.app.ui.theme.LayoutPreset.GRID
+        }
         controls.update {
-            val next = if (it.viewMode == HomeViewMode.LIST) HomeViewMode.GRID else HomeViewMode.LIST
-            it.copy(viewMode = next)
+            val nextMode = if (nextLayout == com.ovsplay.app.ui.theme.LayoutPreset.GRID) {
+                HomeViewMode.GRID
+            } else {
+                HomeViewMode.LIST
+            }
+            it.copy(viewMode = nextMode)
+        }
+        viewModelScope.launch {
+            when (currentState.selectedTab) {
+                HomeTab.FOLDERS -> preferencesRepository.updateFoldersLayout(nextLayout)
+                HomeTab.AUDIO -> preferencesRepository.updateAudioLayout(nextLayout)
+                else -> preferencesRepository.updateVideosLayout(nextLayout)
+            }
         }
     }
 

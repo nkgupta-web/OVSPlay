@@ -3,7 +3,7 @@ package com.ovsplay.app.ui.screens.player
 import android.content.pm.ActivityInfo
 import android.graphics.Bitmap
 import android.net.Uri
-import android.view.SurfaceView
+import android.view.TextureView
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -13,6 +13,8 @@ import com.ovsplay.app.core.preferences.SoundProfilePreset
 import com.ovsplay.app.core.preferences.UserPreferencesRepository
 import com.ovsplay.app.core.preferences.UserSettings
 import com.ovsplay.app.playback.engine.DecoderMode
+import com.ovsplay.app.playback.engine.SubtitleAppearanceOverrides
+import com.ovsplay.app.playback.engine.SubtitleCueSyncEngine
 import com.ovsplay.app.playback.model.AspectRatioMode
 import com.ovsplay.app.playback.repository.AbRepeatState
 import com.ovsplay.app.playback.repository.PlaybackRepository
@@ -42,6 +44,8 @@ private data class PlayerViewControls(
     val lockOverlayVisible: Boolean = false,
     val isHold2xActive: Boolean = false,
     val isInPictureInPictureMode: Boolean = false,
+    val isUserScrubbing: Boolean = false,
+    val frozenScrubPositionMs: Long? = null,
     val sessionOrientationOverride: PlayerOrientationPreference? = null
 )
 
@@ -118,9 +122,14 @@ class PlayerViewModel(
         preferencesRepository.settingsFlow,
         viewControls
     ) { snap, isMinimized, settings: UserSettings, ctrls ->
+        val effectiveEngineState = if (ctrls.isUserScrubbing && ctrls.frozenScrubPositionMs != null) {
+            snap.engineState.copy(positionMs = ctrls.frozenScrubPositionMs)
+        } else {
+            snap.engineState
+        }
         PlayerUiState(
             media = snap.media,
-            engineState = snap.engineState,
+            engineState = effectiveEngineState,
             hasPrevious = playbackRepository.hasPrevious(),
             hasNext = playbackRepository.hasNext(),
             pendingResumePromptMs = snap.resumePromptMs,
@@ -140,10 +149,11 @@ class PlayerViewModel(
             sessionOrientationOverride = ctrls.sessionOrientationOverride,
             soundSettings = snap.engineState.soundSettings,
             subtitlesEnabled = settings.subtitlesEnabled,
+            subtitleStyle = settings.subtitleStyle,
             isHold2xActive = ctrls.isHold2xActive,
             isMinimized = isMinimized,
             isCurrentMediaPrivate = snap.media?.isPrivate == true ||
-                (snap.media != null && snap.media.uri.toString() in settings.lockedMediaUris),
+                    (snap.media != null && snap.media.uri.toString() in settings.lockedMediaUris),
             isInPictureInPictureMode = ctrls.isInPictureInPictureMode,
             isFullscreen = ctrls.isFullscreen,
             isLocked = ctrls.isLocked,
@@ -179,11 +189,32 @@ class PlayerViewModel(
         playbackRepository.togglePlayPause()
     }
 
+    fun onScrubbingChanged(scrubbing: Boolean) {
+        val currentPos = playbackRepository.engineState.value.positionMs
+        viewControls.update {
+            it.copy(
+                isUserScrubbing = scrubbing,
+                frozenScrubPositionMs = if (scrubbing) (it.frozenScrubPositionMs ?: currentPos) else null
+            )
+        }
+    }
+
     fun onSeekTo(positionMs: Long) {
+        viewControls.update { it.copy(isUserScrubbing = false, frozenScrubPositionMs = null) }
         playbackRepository.seekTo(positionMs, exact = false)
     }
 
+    fun onSkipCorruptedSection(nextValidPosMs: Long) {
+        viewControls.update { it.copy(isUserScrubbing = false, frozenScrubPositionMs = null) }
+        playbackRepository.seekRecovery(nextValidPosMs)
+    }
+
+    fun onDismissCorruptedSectionDialog() {
+        playbackRepository.dismissCorruptionRecoveryDialog()
+    }
+
     fun onJumpToTime(positionMs: Long) {
+        viewControls.update { it.copy(isUserScrubbing = false, frozenScrubPositionMs = null) }
         playbackRepository.seekTo(positionMs, exact = true)
     }
 
@@ -233,24 +264,24 @@ class PlayerViewModel(
         }
     }
 
-    fun onRegisterSurfaceView(surfaceView: SurfaceView) {
-        playbackRepository.registerSurfaceView(surfaceView)
+    fun onRegisterSurfaceView(textureView: TextureView) {
+        playbackRepository.registerSurfaceView(textureView)
     }
 
-    fun onUnregisterSurfaceView(surfaceView: SurfaceView) {
-        playbackRepository.unregisterSurfaceView(surfaceView)
+    fun onUnregisterSurfaceView(textureView: TextureView) {
+        playbackRepository.unregisterSurfaceView(textureView)
     }
 
-    fun onSurfaceViewCreated(surfaceView: SurfaceView, width: Int, height: Int) {
-        playbackRepository.onSurfaceViewCreated(surfaceView, width, height)
+    fun onSurfaceViewCreated(textureView: TextureView, width: Int, height: Int) {
+        playbackRepository.onSurfaceViewCreated(textureView, width, height)
     }
 
-    fun onSurfaceViewChanged(surfaceView: SurfaceView, width: Int, height: Int, source: String) {
-        playbackRepository.onSurfaceViewChanged(surfaceView, width, height, source)
+    fun onSurfaceViewChanged(textureView: TextureView, width: Int, height: Int, source: String) {
+        playbackRepository.onSurfaceViewChanged(textureView, width, height, source)
     }
 
-    fun onSurfaceViewDestroyed(surfaceView: SurfaceView) {
-        playbackRepository.onSurfaceViewDestroyed(surfaceView)
+    fun onSurfaceViewDestroyed(textureView: TextureView) {
+        playbackRepository.onSurfaceViewDestroyed(textureView)
     }
 
     fun onTextureFrameRendered() {
@@ -290,6 +321,14 @@ class PlayerViewModel(
         viewControls.update { it.copy(isHold2xActive = false) }
         playbackRepository.setSpeed(speed)
         onDismissPanel()
+    }
+
+    fun onPitchCorrectionToggled(enabled: Boolean) {
+        playbackRepository.setPitchCorrectionEnabled(enabled)
+    }
+
+    fun onSaveQueueAsPlaylist(name: String) {
+        playbackRepository.saveActiveQueueAsPlaylist(name)
     }
 
     fun onStartHold2x() {
@@ -408,19 +447,62 @@ class PlayerViewModel(
             return
         }
         viewModelScope.launch {
-            val loaded = playbackRepository.addExternalSubtitle(uri)
-            val msg = if (loaded) {
-                "External subtitle loaded."
-            } else {
-                "Unable to load external subtitle file."
-            }
+            val result = playbackRepository.addExternalSubtitle(uri)
+            val msg = result.fold(
+                onSuccess = { name -> "External subtitle loaded: $name" },
+                onFailure = { err -> err.message ?: "Unable to load external subtitle file." }
+            )
             _events.emit(PlayerEvent.ShowMessage(msg))
         }
     }
 
+    fun onRemoveExternalSubtitle() {
+        viewModelScope.launch {
+            val removed = playbackRepository.removeExternalSubtitle()
+            if (removed) {
+                _events.emit(PlayerEvent.ShowMessage("External subtitle removed."))
+            }
+        }
+    }
+
+    fun onSubtitleAppearanceChanged(overrides: SubtitleAppearanceOverrides) {
+        viewModelScope.launch {
+            playbackRepository.updateSubtitleAppearance(overrides)
+        }
+    }
+
+    fun onExternalAudioPicked(uri: Uri?) {
+        if (uri == null) {
+            _events.tryEmit(PlayerEvent.ShowMessage("Audio track selection cancelled."))
+            return
+        }
+        viewModelScope.launch {
+            val result = playbackRepository.addExternalAudio(uri)
+            val msg = result.fold(
+                onSuccess = { name -> "External audio loaded: $name" },
+                onFailure = { err -> err.message ?: "Unable to load external audio file." }
+            )
+            _events.emit(PlayerEvent.ShowMessage(msg))
+        }
+    }
+
+    fun onRemoveExternalAudio() {
+        viewModelScope.launch {
+            val removed = playbackRepository.removeExternalAudio()
+            if (removed) {
+                _events.emit(PlayerEvent.ShowMessage("External audio removed. Embedded audio restored."))
+            }
+        }
+    }
+
     fun onAudioDelayChanged(deltaMs: Long) {
-        val next = playbackRepository.engineState.value.audioDelayMs + deltaMs
+        val next = (playbackRepository.engineState.value.audioDelayMs + deltaMs)
+            .coerceIn(-5_000L, 5_000L)
         playbackRepository.setAudioDelayMs(next)
+    }
+
+    fun onAudioDelaySet(delayMs: Long) {
+        playbackRepository.setAudioDelayMs(delayMs.coerceIn(-5_000L, 5_000L))
     }
 
     fun onAudioDelayReset() {
@@ -428,8 +510,14 @@ class PlayerViewModel(
     }
 
     fun onSubtitleDelayChanged(deltaMs: Long) {
-        val next = playbackRepository.engineState.value.subtitleDelayMs + deltaMs
+        val next = SubtitleCueSyncEngine.clampDelayMs(
+            playbackRepository.engineState.value.subtitleDelayMs + deltaMs
+        )
         playbackRepository.setSubtitleDelayMs(next)
+    }
+
+    fun onSubtitleDelaySet(delayMs: Long) {
+        playbackRepository.setSubtitleDelayMs(SubtitleCueSyncEngine.clampDelayMs(delayMs))
     }
 
     fun onSubtitleDelayReset() {

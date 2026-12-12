@@ -105,7 +105,7 @@ fun AudioArtworkBox(
                 Brush.radialGradient(
                     colors = listOf(
                         MaterialTheme.colorScheme.primary.copy(alpha = 0.22f),
-                        Color(0xFF141821)
+                        MaterialTheme.colorScheme.surfaceContainerHigh
                     )
                 )
             ),

@@ -2,6 +2,7 @@ package com.ovsplay.app
 
 import com.ovsplay.app.domain.VideoSeriesParser
 import com.ovsplay.app.ui.screens.home.VideoFilterPreset
+import com.ovsplay.app.ui.screens.home.formatResolutionTag
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -89,5 +90,14 @@ class VideoSeriesParserTest {
             listOf("All", "Continue", "Recent", "Unwatched", "Series", "4K"),
             VideoFilterPreset.entries.map { it.label }
         )
+    }
+
+    @Test
+    fun formatResolutionTag_snapsWidescreenEncodesCleanly() {
+        assertEquals("4K", formatResolutionTag(3840, 1600))
+        assertEquals("1080p", formatResolutionTag(1920, 800))
+        assertEquals("720p", formatResolutionTag(1280, 534))
+        assertEquals("480p", formatResolutionTag(854, 358))
+        assertEquals("360p", formatResolutionTag(640, 360))
     }
 }

@@ -32,7 +32,7 @@ class SeekControllerTest {
                 onPreviewPosition = { currentPosMs = it },
                 onSeekingChanged = {},
                 onReopenAtTarget = { _, _ -> },
-                onExecuteSeek = { target, fast -> executed += target to fast },
+                onExecuteSeek = { target, fast, _ -> executed += target to fast },
                 readElapsedMs = { elapsedMs }
             )
 
@@ -79,7 +79,7 @@ class SeekControllerTest {
                 onPreviewPosition = {},
                 onSeekingChanged = {},
                 onReopenAtTarget = { _, _ -> },
-                onExecuteSeek = { target, _ -> executed += target },
+                onExecuteSeek = { target, _, _ -> executed += target },
                 readElapsedMs = { 1_000L }
             )
 
@@ -120,7 +120,7 @@ class SeekControllerTest {
                 onPreviewPosition = {},
                 onSeekingChanged = { seeking = it },
                 onReopenAtTarget = { target, caller -> reopens += target to caller },
-                onExecuteSeek = { target, _ -> executed += target },
+                onExecuteSeek = { target, _, _ -> executed += target },
                 readElapsedMs = { 1_000L }
             )
 
@@ -134,6 +134,36 @@ class SeekControllerTest {
             status = PlaybackStatus.IDLE
             controller.submitSeek(120_000L, exact = true)
             assertTrue(reopens.size == 1 && reopens[0].first == 120_000L)
+            assertFalse(controller.hasQueuedSeek)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun recoverySeek_executesImmediatelyWithoutDebounce() {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            val executed = mutableListOf<Triple<Long, Boolean, Boolean>>()
+            val controller = SeekController(
+                scope = scope,
+                readStatus = { PlaybackStatus.PAUSED },
+                readIsSeekable = { true },
+                readDurationMs = { 600_000L },
+                readCurrentPositionMs = { 100_000L },
+                readUserWantsPlaying = { false },
+                onPreviewPosition = {},
+                onSeekingChanged = {},
+                onReopenAtTarget = { _, _ -> },
+                onExecuteSeek = { target, fast, prevSync -> executed += Triple(target, fast, prevSync) },
+                readElapsedMs = { 1_000L },
+                readIsSeekInFlight = { false }
+            )
+
+            controller.submitRecoverySeek(250_000L)
+            assertEquals(1, executed.size)
+            assertEquals(250_000L, executed[0].first)
+            assertFalse(executed[0].third)
             assertFalse(controller.hasQueuedSeek)
         } finally {
             scope.cancel()
